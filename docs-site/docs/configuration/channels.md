@@ -376,8 +376,10 @@ The quality to record for this channel, on both YouTube and Twitch.
   there is none lower, the best available. A `60` suffix prefers 60 fps at
   that height.
 - `audio_only` records only the audio. A YouTube stream served only as
-  HLS has no audio-only variant, so Moombox records its lowest-bandwidth
-  variant instead and logs a warning; a Twitch stream without an audio-only
+  HLS records its separate audio track when the playlist has one; an older
+  playlist that carries sound only inside its video variants has no
+  audio-only variant, so Moombox records its lowest-bandwidth variant
+  instead and logs a warning. A Twitch stream without an audio-only
   variant falls back to the lowest listed one.
 
 Edge cases:
