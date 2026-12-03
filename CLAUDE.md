@@ -167,6 +167,8 @@ The local `references/` folder (gitignored) contains upstream repos:
 
 Run `bash references/update-all.sh` to pull upstream and see relevant changes. Use `--diff` for verbose diffs. `docs/spec/upstream-ports.md` records where the last upstream review left off: the last-reviewed SHA in each repo, the last porting commit, and the open items. It is read first and updated last by the `moombox-upstream-porting` skill, and it carries clone URLs for sessions that have no `references/`.
 
+**Upstream is read-only. Never open a pull request, issue, discussion or comment on any upstream repo, and never push to one.** yt-dlp in particular refuses AI-generated contributions (https://github.com/yt-dlp/yt-dlp/blob/master/.NO_AI/README.md). Upstream work is ported into Moombox only; a bug found in upstream code is recorded under *Open upstream items* in `docs/spec/upstream-ports.md` for the owner, not reported upstream.
+
 ## Release Process
 
 1. **Generate `RELEASE_NOTES.md`** — `git log --oneline <prev-tag>..HEAD`, group by Features/Improvements/Bug Fixes/Internal (skip empty). No heading.
