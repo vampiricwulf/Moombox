@@ -13,11 +13,13 @@ import (
 
 // ejsVectorsFile holds the expected answers the Go port of ejs is checked
 // against (owner ruling RV-12): upstream ejs's own test pairs (its
-// src/yt/solver/test/tests.ts, at the vendored pin c47fb1b and at 6f8587b,
-// whose players the newer file no longer lists), and pairs recorded from the
-// sidecar's ejs on the cb017549 fixture, which no upstream file covers. It is
-// committed; the player bodies are not (YouTube's code): they are fetched by
-// .github/scripts/fetch-ejs-vector-players.sh into ejsVectorPlayersDir.
+// src/yt/solver/test/tests.ts at the vendored pin c47fb1b; at 6f8587b, whose
+// players the newer file no longer lists; and the two players e03e4a2 added,
+// 509ace55 and 52198420, a commit that changed no solver code), and pairs
+// recorded from the sidecar's ejs on the cb017549 fixture, which no upstream
+// file covers. It is committed; the player bodies are not (YouTube's code):
+// they are fetched by .github/scripts/fetch-ejs-vector-players.sh into
+// ejsVectorPlayersDir.
 const ejsVectorsFile = "ejs_vectors.json"
 
 // ejsVectorPlayersDir is where fetch-ejs-vector-players.sh puts the bodies,

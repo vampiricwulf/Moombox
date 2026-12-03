@@ -17,12 +17,12 @@ const ProjectRepoURL = "https://github.com/vampiricwulf/Moombox"
 // =============================================================================
 
 // Chrome-major window for the randomized desktop Web UA. Keep in lockstep
-// with yt-dlp's random_user_agent() range (utils/networking.py — 151-157 as
-// of 2026-11, d432ab874) so live Google/Twitch endpoints never see an
+// with yt-dlp's random_user_agent() range (utils/networking.py — 152-158 as
+// of 2026-12, 91171a9d1) so live Google/Twitch endpoints never see an
 // implausibly stale or not-yet-released browser. Bump both bounds when yt-dlp's window moves.
 const (
-	chromeMajorMin = 151
-	chromeMajorMax = 157
+	chromeMajorMin = 152
+	chromeMajorMax = 158
 )
 
 // randomizedWebUA builds the desktop Web UA with a Chrome major picked

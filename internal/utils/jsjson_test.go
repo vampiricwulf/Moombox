@@ -81,6 +81,14 @@ func TestJSToJSONLoads(t *testing.T) {
 		{"trailing_comma_array", `["abc", "def",]`, `["abc","def"]`},
 		{"block_comments_array", "[/*comment\n*/\"abc\"/*comment\n*/,/*comment\n*/\"def\",/*comment\n*/]", `["abc","def"]`},
 		{"line_comments_array", "[//comment\n\"abc\" //comment\n,//comment\n\"def\",//comment\n]", `["abc","def"]`},
+		// yt-dlp 0e4dc0b04 (#17845): a line comment ends at the end of the
+		// input or at any JS line terminator, not only at \n.
+		{"line_comment_at_eof", "[1]//comment", `[1]`},
+		{"line_comment_lf", "[1,//comment\n2,\n3]", `[1,2,3]`},
+		{"line_comment_crlf", "[1,//comment\r\n2,\n3]", `[1,2,3]`},
+		{"line_comment_cr", "[1,//comment\r2,\n3]", `[1,2,3]`},
+		{"line_comment_ls", "[1,//comment\u20282,\n3]", `[1,2,3]`},
+		{"line_comment_ps", "[1,//comment\u20292,\n3]", `[1,2,3]`},
 		{"trailing_comma_obj", `{"abc": "def",}`, `{"abc":"def"}`},
 		{"block_comments_obj", "{/*comment\n*/\"abc\"/*comment\n*/:/*comment\n*/\"def\"/*comment\n*/,/*comment\n*/}", `{"abc":"def"}`},
 		{"tricky_comment_key", "{ 0: /* \" \n */ \",]\" , }", `{"0": ",]"}`},

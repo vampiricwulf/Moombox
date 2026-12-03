@@ -35,7 +35,10 @@ const (
 	// standard lookahead-free C-comment idiom below has no such backtrack
 	// path: `\*+` followed by `/` is the only way out of the group, so the
 	// match cannot extend past the first close.
-	jsComment = `/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|//[^\n]*\n`
+	// The line-comment branch ends at any JS line terminator (\r\n, \r, \n,
+	// U+2028, U+2029) or at the end of the input, as upstream's COMMENT_RE
+	// does since yt-dlp 0e4dc0b04 (#17845); it used to need a trailing \n.
+	jsComment = `/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|//[^\r\n\x{2028}\x{2029}]*(?:\r\n|[\r\n\x{2028}\x{2029}]|$)`
 	jsSkip    = `\s*(?:` + jsComment + `)?\s*`
 )
 
