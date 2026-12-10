@@ -447,7 +447,7 @@ func DownloadManifestlessDash(
 		// DashStreamInfo copy was mutated with the resolved one.
 		if videoInfo.PlayerURL != "" && (routedSolver != nil || cipherSolver != nil) {
 			result.VideoDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, videoInfo.PlayerURL, cipherSolver, potProvider, "manifestless DASH video")
+				invalidate403Caches(job, formatByItag(videoInfo.Formats, videoItagChosen).SolverPlayerURL(videoInfo.PlayerURL), cipherSolver, potProvider, "manifestless DASH video")
 				fresh, err := resolveFormatURLByItag(ctx, videoInfo.Formats, videoItagChosen, routedSolver, cipherSolver, videoInfo.PlayerURL, job.Logger)
 				if err != nil {
 					job.Logger.Warn("manifestless DASH video: fresh URL re-resolve failed", "jobID", job.Job.ID, "err", err)
@@ -511,7 +511,7 @@ func DownloadManifestlessDash(
 		})
 		if videoInfo.PlayerURL != "" && (routedSolver != nil || cipherSolver != nil) {
 			result.AudioDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, videoInfo.PlayerURL, cipherSolver, potProvider, "manifestless DASH audio")
+				invalidate403Caches(job, formatByItag(videoInfo.Formats, audioItagChosen).SolverPlayerURL(videoInfo.PlayerURL), cipherSolver, potProvider, "manifestless DASH audio")
 				fresh, err := resolveFormatURLByItag(ctx, videoInfo.Formats, audioItagChosen, routedSolver, cipherSolver, videoInfo.PlayerURL, job.Logger)
 				if err != nil {
 					job.Logger.Warn("manifestless DASH audio: fresh URL re-resolve failed", "jobID", job.Job.ID, "err", err)

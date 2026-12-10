@@ -181,11 +181,11 @@ func TestClientRosterIsExactlyTheWiredClients(t *testing.T) {
 // nowhere else: yt-dlp's web and web_creator contexts carry none
 // (_base.py:102-109, 164-171). Upstream's web_embedded (_base.py:128) and
 // tv_downgraded (_base.py:361) do; web_embedded's stays off under the owner's
-// c7fb478d2 deferral, and tv_downgraded has no caller and is pinned as it
-// was. Each stated one is the client's own User-Agent header, so body and
+// c7fb478d2 deferral, and tv_downgraded, the signed-in cascade's lead since
+// yt-dlp 7912b5ffb, states upstream's. Each stated one is the client's own User-Agent header, so body and
 // header agree.
 //
-// Mutants: the userAgent entry dropped from any of the four contexts; the
+// Mutants: the userAgent entry dropped from any of the five contexts; the
 // web_safari UA left at Version/17.6 without ",gzip(gfe)"; a userAgent added
 // to WebClient.
 func TestInnertubeContextSnapshots(t *testing.T) {
@@ -201,7 +201,7 @@ func TestInnertubeContextSnapshots(t *testing.T) {
 		{"web", WebClient, `{"clientName":"WEB","clientVersion":"2.20260708.00.00","hl":"en","timeZone":"UTC","utcOffsetMinutes":0}`},
 		{"web_creator", WebCreatorClient, `{"clientName":"WEB_CREATOR","clientVersion":"1.20260708.06.00","hl":"en","timeZone":"UTC","utcOffsetMinutes":0}`},
 		{"web_embedded", WebEmbeddedClient, `{"clientName":"WEB_EMBEDDED_PLAYER","clientVersion":"2.20260708.00.00","hl":"en","timeZone":"UTC","utcOffsetMinutes":0}`},
-		{"tv_downgraded", TVDowngradedClient, `{"clientName":"TVHTML5","clientVersion":"5.20260707","hl":"en","timeZone":"UTC","utcOffsetMinutes":0}`},
+		{"tv_downgraded", TVDowngradedClient, `{"clientName":"TVHTML5","clientVersion":"5.20260707","hl":"en","timeZone":"UTC","userAgent":"Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version","utcOffsetMinutes":0}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, err := json.Marshal(tc.client.Context)

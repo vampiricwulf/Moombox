@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/cipher"
@@ -16,10 +15,11 @@ import (
 // source (jsURLRegex), so one failed or player-less page left the whole
 // extraction without one: STS 0, the DASH and HLS strategies skipping n, and
 // every VOD and manifest-free resolve failing (audit G2). yt-dlp reads it off
-// whichever ytcfg names one first — the watch page's, then each client's own
-// config page (_video.py:3066-3068) — and only when none does fetches the
-// iframe API for it (_download_player_url, b6de707d1 / #860;
-// _video.py:2157-2171, 3074-3076).
+// each client's own config page, else the watch page's, and until 129be0853
+// (#18135) fetched the iframe API when none named one (_download_player_url,
+// b6de707d1 / #860). Upstream dropped that fetch with the rework, its
+// per-client config pages standing in for it; Moombox, which has no such
+// pages, keeps it.
 //
 // Moombox fetches no per-client config pages, so the sources it has are, in
 // resolvePlayerURL's order: the watch page; a player URL a page named
@@ -55,7 +55,7 @@ const playerURLFreshFor = 6 * time.Hour
 // it.
 var fetchIframePlayerURL = fetchPlayerURLFromIframeAPI
 
-// fetchPlayerURLFromIframeAPI is yt-dlp's _download_player_url: GET
+// fetchPlayerURLFromIframeAPI is yt-dlp's former _download_player_url: GET
 // /iframe_api (through fetchYouTubePage's retries, as upstream's
 // _download_webpage_with_retries), read the player id off it, and build that
 // player's main-variant URL (cipher.PlayerURLForID, upstream's
@@ -89,8 +89,8 @@ func fetchPlayerURLFromIframeAPI(ctx context.Context, cookieHeader string) (stri
 // pagePlayerURL reads the player URL off a page — the homepage, an embed
 // page, and the watch page through watchPagePlayerURL — as yt-dlp's
 // _extract_player_url reads one off any client's ytcfg: the first jsUrl /
-// PLAYER_JS_URL / scriptSrc that names a player (cipher.PlayerIDOf), on the
-// main variant (normalizePlayerJSURL). "" when none does. A URL from any of
+// PLAYER_JS_URL / scriptSrc that names a player (cipher.PlayerIDOf), on its
+// family's one variant (normalizePlayerJSURL). "" when none does. A URL from any of
 // these is remembered and handed to extractions that never saw the page, so
 // one that names no player — a leading desktop_polymer scriptSrc — must not
 // get that far; nor can it serve the page's own extraction, whose solver
@@ -106,19 +106,6 @@ func pagePlayerURL(page string) string {
 	return ""
 }
 
-// tclPlayerPathRe matches a player URL whose file is one of the `tcl`
-// variants: player_ias_tcl.vflset/..., player_es6_tcl.vflset/...,
-// tv-player-ias-tcl.vflset/tv-player-ias-tcl.js. The variant is named in the
-// first path segment below the player id.
-var tclPlayerPathRe = regexp.MustCompile(`/s/player/[a-fA-F0-9]{8,}/[^/]*[_-]tcl\b`)
-
-// playerPathIsTCL reports whether a player URL, as a page states it
-// (JSON-escaped or not, before normalizePlayerJSURL rewrites it to the main
-// variant), names a `tcl` variant of its player.
-func playerPathIsTCL(raw string) bool {
-	return tclPlayerPathRe.MatchString(strings.ReplaceAll(raw, `\/`, "/"))
-}
-
 // watchPagePlayerURL is pagePlayerURL over the watch page's bytes. It walks
 // the matches one at a time rather than collecting them, and never turns the
 // ~5 MB page into a string: on a page whose first match names the player it
@@ -127,19 +114,14 @@ func playerPathIsTCL(raw string) bool {
 // leading with a non-player scriptSrc ran its extraction on that script and
 // had it remembered for six hours as the fallback (resolvePlayerURL), over
 // the homepage's real player.
-//
-// tcl says whether the page named that player on a `tcl` variant
-// (playerPathIsTCL), read off the URL as the page gave it: the URL returned
-// is already the main variant's, and no longer says.
-func watchPagePlayerURL(page []byte) (playerURL string, tcl bool) {
+func watchPagePlayerURL(page []byte) string {
 	for rest := page; ; {
 		loc := jsURLRegex.FindSubmatchIndex(rest)
 		if loc == nil {
-			return "", false
+			return ""
 		}
-		raw := string(rest[loc[2]:loc[3]])
-		if u := normalizePlayerJSURL(raw); cipher.PlayerIDOf(u) != "" {
-			return u, playerPathIsTCL(raw)
+		if u := normalizePlayerJSURL(string(rest[loc[2]:loc[3]])); cipher.PlayerIDOf(u) != "" {
+			return u
 		}
 		rest = rest[loc[1]:]
 	}

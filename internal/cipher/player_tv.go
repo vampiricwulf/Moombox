@@ -8,7 +8,8 @@ import (
 )
 
 // TVPlayerSource is the optional half of a PlayerSource that can also yield
-// the tv body of a player (tvVariantPath), for the sidecar solver's retry
+// the tv body of a player (tvVariantPath, or tvTCLVariantPath for a `tcl`
+// player), for the sidecar solver's retry
 // when ejs cannot solve with the main one. A source without it gets no tv
 // retry. *GojaResolver is the production one.
 type TVPlayerSource interface {
@@ -34,10 +35,15 @@ func (s *GojaResolver) TVPlayerJS(ctx context.Context, playerID string) (string,
 // One GET with no validators, bounded by ctx and the client's 30s. A failure
 // wraps ErrPlayerJSFetch, with the HTTP status when there was an answer.
 func fetchTVPlayerJS(ctx context.Context, playerID string) (string, error) {
-	tvURL := playerVariantURL(playerID, tvVariantPath)
+	// The tv body of the player's own family: tv_tcl for a `tcl` player.
+	bare, tcl := splitPlayerID(playerID)
+	tvURL := playerVariantURL(bare, tvVariantPath)
+	if tcl {
+		tvURL = playerVariantURL(bare, tvTCLVariantPath)
+	}
 	// A player id that is not one (PlayerIDFromURL's hash of a URL it could
 	// not read) names no tv file.
-	if PlayerIDOf(tvURL) != playerID {
+	if PlayerIDOf(tvURL) != bare {
 		return "", fmt.Errorf("%w: %q is not a player id, so it has no tv variant", ErrPlayerJSFetch, playerID)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tvURL, nil)

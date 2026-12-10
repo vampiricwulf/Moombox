@@ -299,9 +299,9 @@ func (s *sidecarSolver) solveTV(ctx context.Context, playerID string, sigs, ns [
 //   - otherwise the sidecar is asked as usual, without the JS first (it
 //     holds the body the recovery sent), and a stale-JS error ends in
 //     ErrPlayerJSStale with nothing evicted. The ask is still made because
-//     "no solutions" can be one challenge's failure (a `tcl` page's n on
-//     the main function): the player's other solves must keep being
-//     answered.
+//     "no solutions" can be one challenge's failure (an n built for the
+//     other variant family's player): the player's other solves must keep
+//     being answered.
 //
 // A recovery whose retry ended in anything but an answer or a stale-JS error
 // opens no window (cancelEviction): the next solve runs it again.

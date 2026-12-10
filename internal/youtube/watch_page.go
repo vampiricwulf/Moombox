@@ -802,18 +802,21 @@ func extractPremiumSubscriber(page []byte) bool {
 
 // normalizePlayerJSURL un-escapes a JSON-encoded URL (YouTube emits forward
 // slashes as \/ inside its JSON blobs), prefixes the YouTube base URL for
-// absolute-path URLs, and rewrites the result to the player's main variant
-// (cipher.CanonicalPlayerURL). Keeps cipher compilation robust against
-// literal backslashes that can trip some parsers downstream.
+// absolute-path URLs, and rewrites the result to the one variant of its
+// family Moombox fetches (cipher.CanonicalPlayerURL): the main variant for a
+// regular one, player_ias_tcl for a `tcl` one. Keeps cipher compilation
+// robust against literal backslashes that can trip some parsers downstream.
 //
 // The variant rewrite is yt-dlp's _construct_player_url, which every page's
-// player URL goes through (_extract_player_url, _video.py:2149-2155; the
-// rewrite from b7b7910d9 / #14430, the default variant 'main' as of
-// 04d6974f5 / #16269). The page's own variant — es6, tce — used to be what
-// STS and the goja fallback fetched while the sidecar fetched main, under one
-// disk entry keyed by player id, so each overwrote the other's in turn
-// (audit G50). A locale other than en_US is rewritten as well, which goes
-// beyond upstream (it keeps the page's locale): see CanonicalPlayerURL.
+// player URL goes through (_extract_player_url; the rewrite from b7b7910d9 /
+// #14430, keeping the page's variant family since 129be0853 / #18135). The
+// family is kept because the page's STS and its own player response's
+// challenges belong to it. The page's own build within the family — es6,
+// tce — used to be what STS and the goja fallback fetched while the sidecar
+// fetched main, under one disk entry keyed by player id, so each overwrote
+// the other's in turn (audit G50). A locale other than en_US is rewritten as
+// well, which goes beyond upstream (it keeps the page's locale): see
+// CanonicalPlayerURL.
 //
 // The final Clone matters: raw is a regexp submatch of the full ~5 MB watch
 // page, and when the URL needs no un-escaping, no base prefix and no rewrite,
@@ -877,7 +880,7 @@ func extractYtcfgAndPlayerResponse(page []byte) (*YtcfgData, map[string]any) {
 	ytcfg := &YtcfgData{}
 
 	// Extract player URL: the first one that names a player
-	ytcfg.PlayerURL, ytcfg.PlayerOnTCL = watchPagePlayerURL(page)
+	ytcfg.PlayerURL = watchPagePlayerURL(page)
 
 	// The signature timestamp ytcfg states for that player. yt-dlp reads it
 	// before ever opening the player JS (_extract_signature_timestamp:

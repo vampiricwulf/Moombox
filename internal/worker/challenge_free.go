@@ -58,7 +58,7 @@ func systemicResolveFailure(err error, f *youtube.Format, playerURL string) bool
 	if err == nil || f == nil || !f.NeedsPlayerJS() {
 		return false
 	}
-	return playerURL == "" ||
+	return f.SolverPlayerURL(playerURL) == "" ||
 		errors.Is(err, cipher.ErrSidecarUnavailable) ||
 		errors.Is(err, cipher.ErrPlayerJSStale) ||
 		errors.Is(err, cipher.ErrPlayerJSFetch) ||
@@ -208,6 +208,7 @@ func challengeFreeHlsInfo(ctx context.Context, job *JobContext, info *youtube.Vi
 	}
 	cf := *info
 	cf.HlsManifestURL, cf.HlsManifestSource = manifestURL, source
+	cf.HlsManifestPlayerURL = "" // a playlist that needs no player JS has no player
 	job.Logger.Info("[Cipher] HLS: using the master playlist that needs no player JS",
 		"jobID", job.Job.ID, "source", source)
 	return &cf, nil

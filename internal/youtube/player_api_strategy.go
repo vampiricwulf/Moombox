@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/vampiricwulf/Moombox/internal/cipher"
 	"github.com/vampiricwulf/Moombox/internal/constants"
 	"github.com/vampiricwulf/Moombox/internal/cookies"
 	"github.com/vampiricwulf/Moombox/internal/utils"
@@ -579,6 +580,29 @@ func ageGateRetryWitness(tv *VideoInfo, tvFailed bool, others ...ageGateWitness)
 	return ""
 }
 
+// signInGateWitness is ageGateRetryWitness for the bare sign-in request
+// (VideoInfo.signInGated, yt-dlp's _is_gated_community): "tv" when TV's
+// answer is that refusal, the label of the first of others that is when TV
+// failed at the HTTP level, "" otherwise. It keeps the age gate's line
+// (owner decision D24): an answer TV gave stands over another client's.
+// Upstream evaluates it on every player response it holds and adds
+// web_embedded on any; the public cascade asks web_embedded on this, and the
+// authenticated one asks it on every extraction already.
+func signInGateWitness(tv *VideoInfo, tvFailed bool, others ...ageGateWitness) string {
+	if tv != nil && tv.signInGated {
+		return "tv"
+	}
+	if !tvFailed {
+		return ""
+	}
+	for _, w := range others {
+		if w.info != nil && w.info.signInGated {
+			return w.label
+		}
+	}
+	return ""
+}
+
 // GetVideoInfoAuthenticated fetches video info using the full multi-client strategy.
 func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID string) (*VideoInfo, error) {
 	// One extraction's scratch state, shared by every player response this
@@ -657,15 +681,19 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 			p.logger.Warn("[PlayerApi] watch-page player response rejected", slog.String("error", wpErr.Error()))
 			wpParsed = nil
 		} else if wpParsed != nil {
-			p.dropOtherVariantMedia(wpParsed, ytcfg)
 			collectFormats(&formatPool, wpParsed.Formats, "watch_page", AuthLevelWatchPageAuth)
 			stampManifestSources(wpParsed, "watch_page")
 		}
 	}
 
-	// Try TV client first — yt-dlp's lead authenticated client
-	// (_DEFAULT_AUTHED_CLIENTS = tv_samsung, web_embedded, web).
-	result, err := tally.note(p.fetchWithClient(ctx, videoID, constants.TVSamsungClient, ytcfg, sts))
+	// Try TV client first — yt-dlp's lead authenticated client, for a
+	// Premium session too (_DEFAULT_AUTHED_CLIENTS and
+	// _DEFAULT_PREMIUM_CLIENTS = tv_downgraded, web since 7912b5ffb, #18187;
+	// tv_samsung led both before). It is answered only on the `tcl` variant
+	// family, so its call goes out on that player and its eight-digit STS
+	// whatever the page's own (playerForClient), and its formats are solved
+	// by that player (Format.PlayerURL).
+	result, err := tally.note(p.fetchWithClient(ctx, videoID, constants.TVDowngradedClient, ytcfg, sts))
 	tvFailed := err != nil // read by the age-gate retry below (ageGateRetryWitness)
 	if err != nil {
 		// HTTP error (not a playability error) — log warning and continue to try
@@ -680,7 +708,7 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 		// from — name the client AND the verdict together, or a log reader
 		// cannot tell which of five clients produced "members_only".
 		p.logger.Debug("[PlayerApi] TV client result",
-			"client", constants.TVSamsungClient.ClientName,
+			"client", constants.TVDowngradedClient.ClientName,
 			"formats", len(result.Formats),
 			// A client YouTube forced onto SABR reports "formats 0" and so
 			// does an empty streamingData; these two fields are what tells
@@ -693,9 +721,10 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 			"playability", string(result.PlayabilityError))
 	}
 
-	// Then web_embedded — second of yt-dlp's authenticated clients
-	// (_DEFAULT_AUTHED_CLIENTS = tv_samsung, web_embedded, web since
-	// ee2559128, #18051, which moved it behind tv; it led from 2026.08.19).
+	// Then web_embedded — second of yt-dlp's authenticated clients from
+	// ee2559128 (#18051, which moved it behind tv; it led from 2026.08.19)
+	// until 7912b5ffb (#18187) took it out of upstream's defaults. It stays
+	// here as a contributor.
 	// Upstream gives it the web family's PO token policies in the same
 	// commit, so its URLs take the GVS token (GvsTokenRequired). Lightweight
 	// shape (no embed-page fetch — encryptedHostFlags is only needed on the
@@ -743,13 +772,14 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 		if webResult.DashManifestURL != "" && result.DashManifestURL == "" {
 			p.logger.Info("[PlayerApi] Got DASH manifest URL from web client", "videoID", videoID)
 			result.DashManifestURL, result.DashManifestSource, result.DashManifestAvailableAt = webResult.DashManifestURL, webLabel, webResult.DashManifestAvailableAt
+			result.DashManifestPlayerURL = webResult.DashManifestPlayerURL
 		}
 	}
 
 	// A Premium subscriber's web_creator answer joins the pool (owner
-	// decision D11, 2026-10-31). Upstream leads a Premium session with
-	// web_creator (_DEFAULT_PREMIUM_CLIENTS = web_creator, tv_samsung, web;
-	// _video.py:147, 2973-2974); here it is a contributor, not the lead: its
+	// decision D11, 2026-10-31). Upstream led a Premium session with
+	// web_creator until 7912b5ffb (#18187: _DEFAULT_PREMIUM_CLIENTS =
+	// tv_downgraded, web); here it is a contributor, never the lead: its
 	// formats are pooled at AuthLevelWebCreator, behind the web family, so a
 	// stream another client returned keeps that copy and web_creator fills
 	// only what the others did not — the Premium renditions among them. Its
@@ -785,6 +815,7 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 		authEmb.PlayabilityError == PlayabilityOK && authEmb.DashManifestURL != "" {
 		p.logger.Info("[PlayerApi] Got DASH manifest URL from web_embedded", "videoID", videoID)
 		result.DashManifestURL, result.DashManifestSource, result.DashManifestAvailableAt = authEmb.DashManifestURL, "web_embedded", authEmb.DashManifestAvailableAt
+		result.DashManifestPlayerURL = authEmb.DashManifestPlayerURL
 	}
 
 	// ANDROID_VR DASH workaround for the YouTube account experiment that
@@ -835,6 +866,7 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 			p.logger.Info("[PlayerApi] DASH manifest sourced via ANDROID_VR fallback",
 				"videoID", videoID, "vrFormats", len(vrResult.Formats))
 			result.DashManifestURL, result.DashManifestSource, result.DashManifestAvailableAt = vrResult.DashManifestURL, "android_vr_dash_fallback", vrResult.DashManifestAvailableAt
+			result.DashManifestPlayerURL = vrResult.DashManifestPlayerURL
 			// Merge ANDROID_VR formats with auth-level dedup. TV/WEB formats
 			// win same-itag ties via deduplicateFormats — this comment
 			// claimed that from the start, but until 2026-08-15 the ranking
@@ -987,7 +1019,9 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 			// client handed result, or the watch page, is the one kept.
 			lead := *wcResult
 			lead.DashManifestURL, lead.DashManifestSource, lead.DashManifestAvailableAt = result.DashManifestURL, result.DashManifestSource, result.DashManifestAvailableAt
+			lead.DashManifestPlayerURL = result.DashManifestPlayerURL
 			lead.HlsManifestURL, lead.HlsManifestSource, lead.HlsManifestAvailableAt = result.HlsManifestURL, result.HlsManifestSource, result.HlsManifestAvailableAt
+			lead.HlsManifestPlayerURL = result.HlsManifestPlayerURL
 			wcResult = &lead
 		}
 		if wpParsed != nil {
@@ -1008,9 +1042,9 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 // FC): web_creator joins a Premium session's cascade as a format contributor
 // (D11), and its manifests are the fallback — adopted last, after every other
 // client's and the watch page's, so a manifest any of those returned is the
-// one kept. Upstream leads a Premium session with web_creator
-// (_DEFAULT_PREMIUM_CLIENTS, _video.py:147, 2973-2974) and takes its manifests
-// as any client's; here it stays behind the others, as its formats do. Each
+// one kept. Upstream led a Premium session with web_creator until 7912b5ffb
+// and took its manifests as any client's; here it stays behind the others,
+// as its formats do. Each
 // moves with its client's label and its own pre-roll instant, as at every
 // other adoption site, and Premium makes its token recommended, not required
 // (GvsTokenMandatory), so a failed mint fetches it bare. A web_creator answer
@@ -1024,10 +1058,12 @@ func (p *PlayerAPI) adoptPremiumManifests(target, premium *VideoInfo, videoID st
 	if target.DashManifestURL == "" && premium.DashManifestURL != "" {
 		p.logger.Info("[PlayerApi] Got DASH manifest URL from web_creator (Premium fallback)", "videoID", videoID)
 		target.DashManifestURL, target.DashManifestSource, target.DashManifestAvailableAt = premium.DashManifestURL, "web_creator", premium.DashManifestAvailableAt
+		target.DashManifestPlayerURL = premium.DashManifestPlayerURL
 	}
 	if target.HlsManifestURL == "" && premium.HlsManifestURL != "" {
 		p.logger.Info("[PlayerApi] Got HLS manifest URL from web_creator (Premium fallback)", "videoID", videoID)
 		target.HlsManifestURL, target.HlsManifestSource, target.HlsManifestAvailableAt = premium.HlsManifestURL, "web_creator", premium.HlsManifestAvailableAt
+		target.HlsManifestPlayerURL = premium.HlsManifestPlayerURL
 	}
 }
 
@@ -1129,7 +1165,6 @@ func (p *PlayerAPI) GetVideoInfoPublic(ctx context.Context, videoID string) (*Vi
 			p.logger.Warn("[PlayerApi] watch-page player response rejected", slog.String("error", wpErr.Error()))
 			wpParsed = nil
 		} else if wpParsed != nil {
-			p.dropOtherVariantMedia(wpParsed, wp.Ytcfg)
 			collectFormats(&formatPool, wpParsed.Formats, "watch_page", AuthLevelWatchPagePublic)
 			stampManifestSources(wpParsed, "watch_page")
 		}
@@ -1177,13 +1212,27 @@ func (p *PlayerAPI) GetVideoInfoPublic(ctx context.Context, videoID string) (*Vi
 	// result empty, the cookieless chain below — which cannot serve an
 	// age-gated video — ran, and the watch page's age-restricted parse was
 	// returned with web_embedded never asked.
-	if witness := ageGateRetryWitness(result, tvFailed, ageGateWitness{"watch_page", wpParsed}); witness != "" {
-		p.logger.Info("[PlayerApi] Age-restricted content detected (public), trying web_embedded", "videoID", videoID, "by", witness)
+	//
+	// And for a video behind the bare sign-in request ("Please sign in",
+	// signInGateWitness): web_embedded serves some of those signed out too
+	// (yt-dlp 29fd6035d, #18188). The line is upstream's notice, kept as
+	// vague as upstream keeps it: other cases lead to that refusal.
+	embWitness, embWhy := ageGateRetryWitness(result, tvFailed, ageGateWitness{"watch_page", wpParsed}), "age-restricted"
+	if embWitness == "" {
+		embWitness, embWhy = signInGateWitness(result, tvFailed, ageGateWitness{"watch_page", wpParsed}), "sign-in required"
+	}
+	if witness := embWitness; witness != "" {
+		if embWhy == "age-restricted" {
+			p.logger.Info("[PlayerApi] Age-restricted content detected (public), trying web_embedded", "videoID", videoID, "by", witness)
+		} else {
+			p.logger.Info("[PlayerApi] A player client is being asked to sign in; some or all formats may be missing without cookies — trying web_embedded",
+				"videoID", videoID, "by", witness)
+		}
 		embResult, embErr := tally.note(p.fetchWithEmbedded(ctx, videoID, wp.Ytcfg, stsPublic, true))
 		if embErr != nil {
 			p.logger.Warn("[PlayerApi] web_embedded failed", slog.String("error", embErr.Error()))
 		} else if embResult.PlayabilityError == PlayabilityOK && hasAdequateFormats(embResult) {
-			p.logger.Info("[PlayerApi] web_embedded succeeded for age-restricted content", "videoID", videoID)
+			p.logger.Info("[PlayerApi] web_embedded succeeded for "+embWhy+" content", "videoID", videoID)
 			collectFormats(&formatPool, embResult.Formats, "web_embedded", AuthLevelWebEmbedded)
 			mergeWatchPageMetadata(embResult, wpParsed)
 			embResult.Formats = deduplicateFormats(ctx, formatPool)
@@ -1245,6 +1294,7 @@ func (p *PlayerAPI) GetVideoInfoPublic(ctx context.Context, videoID string) (*Vi
 			p.logger.Info("[PlayerApi] DASH manifest sourced via ANDROID_VR fallback (public)",
 				"videoID", videoID, "vrFormats", len(vrResult.Formats))
 			result.DashManifestURL, result.DashManifestSource, result.DashManifestAvailableAt = vrResult.DashManifestURL, "android_vr_dash_fallback", vrResult.DashManifestAvailableAt
+			result.DashManifestPlayerURL = vrResult.DashManifestPlayerURL
 			if !vrPooled {
 				collectFormats(&formatPool, vrResult.Formats, "android_vr_dash_fallback", AuthLevelAndroidVR)
 			}
@@ -1277,27 +1327,35 @@ func finalizeVideoInfo(ctx context.Context, result, wpParsed *VideoInfo, formatP
 	return result
 }
 
-// extractSTS is the signatureTimestamp an extraction's player calls carry:
-// the one ytcfg states, else the one read out of the player JS. 0 when there
-// is no player URL, or neither source has it (no cipher solver, an
-// extraction error).
+// extractSTS is the signatureTimestamp a player call carries for the player
+// ytcfg names: the one ytcfg states, else the one read out of that player's
+// JS. 0 when there is no player URL, or neither source has it (no cipher
+// solver, an extraction error).
 //
-// yt-dlp's order (_extract_signature_timestamp, _video.py:2239-2241): ytcfg's
-// "STS" first, the player only when ytcfg has none — which spares the
-// extraction a ~3 MB player fetch the page already answered. And like
-// upstream (`if player_url else None`, _video.py:2942) no player URL means no
-// STS at all: one would only ask for signatures nothing here can solve.
+// yt-dlp's order (_extract_signature_timestamp): ytcfg's "STS" first, the
+// player only when ytcfg has none — which spares the extraction a ~3 MB
+// player fetch the page already answered. And like upstream (`if player_url
+// else None`) no player URL means no STS at all: one would only ask for
+// signatures nothing here can solve.
 //
-// ytcfg's STS is cut to the main variant's (mainVariantSTS): the page may run
-// a player variant Moombox never solves with.
+// The STS is sent as stated, all its digits (yt-dlp 129be0853, #18135, which
+// reverted the five-digit cut of b2e6bb0dd): a page on a `tcl` variant states
+// an eight-digit one, and YouTube answers it with challenges the `tcl` player
+// solves, which is the player such a page's URL now stays on
+// (cipher.CanonicalPlayerURL). What ytcfg states is used only when it is of
+// the player's family (stsOfFamily). Upstream reads both off one config and
+// never checks; here the two can come apart — a client moved onto the other
+// family (playerForClient), a player URL from a fallback source
+// (resolvePlayerURL) under a page's STS — and a timestamp of the other family
+// asks for challenges the player cannot solve, so it is read from the player
+// instead.
 func (p *PlayerAPI) extractSTS(ctx context.Context, ytcfg *YtcfgData) int {
 	if ytcfg == nil || ytcfg.PlayerURL == "" {
 		return 0
 	}
-	if ytcfg.STS > 0 {
-		sts := mainVariantSTS(ytcfg.STS)
-		p.logger.Debug("[PlayerApi] Got signature timestamp from ytcfg", "sts", sts, "page_sts", ytcfg.STS)
-		return sts
+	if stsOfFamily(ytcfg.STS, ytcfg.PlayerURL) {
+		p.logger.Debug("[PlayerApi] Got signature timestamp from ytcfg", "sts", ytcfg.STS)
+		return ytcfg.STS
 	}
 	playerURL := ytcfg.PlayerURL
 	if p.cipherSolver == nil {
@@ -1311,74 +1369,45 @@ func (p *PlayerAPI) extractSTS(ctx context.Context, ytcfg *YtcfgData) int {
 	if err != nil {
 		return 0
 	}
-	p.logger.Debug("[PlayerApi] Got signature timestamp", "sts", n)
+	p.logger.Debug("[PlayerApi] Got signature timestamp", "sts", n, "page_sts", ytcfg.STS)
 	return n
 }
 
-// mainVariantSTSMax is the largest signature timestamp a regular player
-// variant states: five digits (20779). A page served one of the `tcl`
-// variants (player_ias_tcl, player_es6_tcl, ...) states its player's own,
-// the same five digits with three more behind them (20779001), and that
-// player's signature and n functions give other answers than the regular
-// variants of the same player id do.
-const mainVariantSTSMax = 99999
+// regularSTSMax is the largest signature timestamp a regular player variant
+// states: five digits (20797). A `tcl` variant states the same five with
+// three more behind them (20797001); yt-dlp names the two families
+// _PLAYER_JS_VARIANT_MAP_STS_V5 and _STS_V8.
+const regularSTSMax = 99999
 
-// mainVariantSTS is the signature timestamp of the player Moombox solves
-// with — always the main variant (cipher.CanonicalPlayerURL) — given the one
-// a page's ytcfg states: its first five digits. A page on a `tcl` variant
-// states an eight-digit one; sent as it is, YouTube answers with signatures
-// and n challenges for that variant, which the main variant's functions
-// solve wrongly, and every media URL is then refused.
-//
-// yt-dlp b2e6bb0dd (#18126), `return int(str(sts)[:5])` in
-// _extract_signature_timestamp, which upstream marks temporary: it holds
-// only while no regular variant states more than five digits. When upstream
-// reworks its STS and variant handling, this follows.
-func mainVariantSTS(sts int) int {
-	for sts > mainVariantSTSMax {
-		sts /= 10
-	}
-	return sts
+// stsOfFamily reports whether sts is a timestamp the player at playerURL
+// states: more than five digits exactly when the URL is on a `tcl` variant.
+// False for 0.
+func stsOfFamily(sts int, playerURL string) bool {
+	return sts > 0 && (sts > regularSTSMax) == cipher.IsTCLPlayerURL(playerURL)
 }
 
-// pageRunsOtherVariant reports whether the page ytcfg was read off runs a
-// player variant whose challenges the main variant does not answer. Either
-// sign says so: its STS is longer than a regular variant's (mainVariantSTS),
-// or the page named its player on a `tcl` path (YtcfgData.PlayerOnTCL). The
-// path covers a `tcl` page whose ytcfg states no STS, or one the regex did
-// not read: by its STS alone such a page kept its media, which the main
-// variant then solved wrongly. No capture of a `tcl` watch page exists
-// (docs/spec/upstream-ports.md); the path shapes are those of the player
-// files YouTube serves.
-func pageRunsOtherVariant(ytcfg *YtcfgData) bool {
-	return ytcfg != nil && (ytcfg.STS > mainVariantSTSMax || ytcfg.PlayerOnTCL)
-}
-
-// dropOtherVariantMedia takes the formats and manifests out of the watch
-// page's own player response when the page runs a player variant Moombox
-// does not solve with (pageRunsOtherVariant). YouTube built that response
-// for the page's player, so its signature and n challenges are that
-// variant's; the player calls, which go out with the main variant's STS,
-// are the ones whose formats can be solved. Everything else the page says —
-// the title, the live status, the playability verdict — stays.
+// playerForClient is the player a client's call goes out on, and the STS it
+// carries: the extraction's own (ytcfg, sts), unless the client is one
+// YouTube answers only on the `tcl` family (ForceSTSV8) and the extraction's
+// player is a regular one. That client gets the `tcl` variant of the same
+// player id and the timestamp read out of it — yt-dlp's
+// `_construct_player_url(player_id=..., variant='tcl')` for a FORCE_STS_V8
+// client (2dac3f3f7, #18199), whose STS upstream reads from the player too,
+// having discarded the client's config (DISCARD_FETCHED_CONFIG). The ytcfg
+// returned is a copy; everything in it but the player and its STS is the
+// extraction's.
 //
-// yt-dlp f31e4c27a (#18129) skips the webpage's player response altogether
-// while its STS workaround stands (_skipped_webpage_data); Moombox keeps the
-// response for what it reads off it besides media, and drops the media only
-// on a page that states the longer STS.
-func (p *PlayerAPI) dropOtherVariantMedia(info *VideoInfo, ytcfg *YtcfgData) {
-	if info == nil || !pageRunsOtherVariant(ytcfg) {
-		return
+// Upstream reads each client's player off that client's own config page
+// (/tv for the tv clients) and falls back on the webpage's; Moombox fetches
+// no per-client config pages, so the webpage's player is every client's.
+func (p *PlayerAPI) playerForClient(ctx context.Context, client constants.YouTubeClientConfig, ytcfg *YtcfgData, sts int) (*YtcfgData, int) {
+	if !client.ForceSTSV8 || ytcfg == nil || ytcfg.PlayerURL == "" || cipher.IsTCLPlayerURL(ytcfg.PlayerURL) {
+		return ytcfg, sts
 	}
-	// Info: an operator should be able to see why a job's formats came from
-	// the player calls alone. Once per extraction, on such a page only.
-	p.logger.Info("[PlayerApi] watch page runs another player variant; its formats and manifests are not used",
-		"page_sts", ytcfg.STS, "tcl_player_path", ytcfg.PlayerOnTCL, "formats", len(info.Formats))
-	info.Formats = nil
-	info.DashManifestURL = ""
-	info.HlsManifestURL = ""
-	info.DashManifestAvailableAt = time.Time{}
-	info.HlsManifestAvailableAt = time.Time{}
+	forced := *ytcfg
+	forced.PlayerURL = cipher.TCLPlayerURL(ytcfg.PlayerURL)
+	forced.STS = 0
+	return &forced, p.extractSTS(ctx, &forced)
 }
 
 // fetchWithClientProbe is fetchWithClient for PROBE-ONLY calls — the monitor's
@@ -1407,6 +1436,9 @@ func (p *PlayerAPI) fetchWithClientOpts(ctx context.Context, videoID string, cli
 	if probeOnly {
 		ctx = withProbeOnlyCall(ctx)
 	}
+	// The client's own player and STS, where YouTube answers it on one
+	// variant family only; the response is then parsed against that player.
+	ytcfg, sts = p.playerForClient(ctx, client, ytcfg, sts)
 	apiURL := innertubeURL(constants.YouTubeURLs.API+"/player", p.APIKey())
 	headers := p.auth.GenerateAPIHeaders(client, ytcfg)
 
@@ -1660,6 +1692,7 @@ func (p *PlayerAPI) tryCookielessFallbacks(ctx context.Context, videoID, visitor
 				p.logger.Info("[PlayerApi] DASH manifest sourced from cookieless fallback",
 					"videoID", videoID, "client", fb.label)
 				chosen.DashManifestURL, chosen.DashManifestSource, chosen.DashManifestAvailableAt = fbResult.DashManifestURL, fb.label, fbResult.DashManifestAvailableAt
+				chosen.DashManifestPlayerURL = fbResult.DashManifestPlayerURL
 				break
 			}
 			continue
@@ -2203,11 +2236,13 @@ func mergeWatchPageMetadata(target *VideoInfo, source *VideoInfo) {
 		target.DashManifestURL = source.DashManifestURL
 		target.DashManifestSource = source.DashManifestSource
 		target.DashManifestAvailableAt = source.DashManifestAvailableAt
+		target.DashManifestPlayerURL = source.DashManifestPlayerURL
 	}
 	if target.HlsManifestURL == "" {
 		target.HlsManifestURL = source.HlsManifestURL
 		target.HlsManifestSource = source.HlsManifestSource
 		target.HlsManifestAvailableAt = source.HlsManifestAvailableAt
+		target.HlsManifestPlayerURL = source.HlsManifestPlayerURL
 	}
 	if target.PlayerURL == "" {
 		target.PlayerURL = source.PlayerURL

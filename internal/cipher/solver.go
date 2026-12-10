@@ -564,7 +564,12 @@ func getFromPrepared(code string) (solvers *Solvers, err error) {
 // path scheme), this helper and any cache identity that flows through
 // it (CacheKey playerID-hash, sidecar's per-player cache keyed on
 // playerID) will need to learn about the new shape.
+//
+// A `tcl`-family id (tclIDSuffix) gives that player's `tcl` variant.
 func playerURLForID(playerID string) string {
+	if bare, tcl := splitPlayerID(playerID); tcl {
+		return playerVariantURL(bare, tclVariantPath)
+	}
 	return playerVariantURL(playerID, mainVariantPath)
 }
 

@@ -106,7 +106,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 	// yt-dlp skips the manifest before either; the job ends the same way.
 	resolved, err := cipher.RoutedResolveURL(ctx, routedSolver, cipherSolver, cipher.ResolveURLRequest{
 		StreamURL: dashURL,
-		PlayerURL: videoInfo.PlayerURL,
+		PlayerURL: videoInfo.DashPlayerURL(),
 	})
 	switch {
 	case errors.Is(err, cipher.ErrNUnsolved):
@@ -255,7 +255,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		// downloaders/youtube/dash_manifest.py), so this is for the one that
 		// does.
 		if streams[i].Initialization != "" {
-			init, err := cipher.RoutedDecryptNInURL(ctx, routedSolver, cipherSolver, videoInfo.PlayerURL, streams[i].Initialization)
+			init, err := cipher.RoutedDecryptNInURL(ctx, routedSolver, cipherSolver, videoInfo.DashPlayerURL(), streams[i].Initialization)
 			if err != nil {
 				return nil, fmt.Errorf("DASH: n challenge unsolved in the initialization URL for itag %d — its init segment would be refused: %w", streams[i].Itag, err)
 			}
@@ -264,7 +264,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		if streams[i].BaseURL == "" {
 			continue
 		}
-		decrypted, err := cipher.RoutedDecryptNInURL(ctx, routedSolver, cipherSolver, videoInfo.PlayerURL, streams[i].BaseURL)
+		decrypted, err := cipher.RoutedDecryptNInURL(ctx, routedSolver, cipherSolver, videoInfo.DashPlayerURL(), streams[i].BaseURL)
 		if err != nil {
 			return nil, fmt.Errorf("DASH: n challenge unsolved for itag %d — the manifest's segments would be refused: %w", streams[i].Itag, err)
 		}
@@ -424,11 +424,11 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		if routedSolver != nil || cipherSolver != nil {
 			origURL := originalBaseURLs[videoStream.Itag]
 			result.VideoDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, videoInfo.PlayerURL, cipherSolver, potProvider, "DASH video")
-				if videoInfo.PlayerURL == "" {
+				invalidate403Caches(job, videoInfo.DashPlayerURL(), cipherSolver, potProvider, "DASH video")
+				if videoInfo.DashPlayerURL() == "" {
 					return ""
 				}
-				return resolveFreshDashURL(ctx, job.Job.ID, routedSolver, cipherSolver, videoInfo.PlayerURL, origURL, job.Logger)
+				return resolveFreshDashURL(ctx, job.Job.ID, routedSolver, cipherSolver, videoInfo.DashPlayerURL(), origURL, job.Logger)
 			}
 		}
 	}
@@ -462,11 +462,11 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		if routedSolver != nil || cipherSolver != nil {
 			origURL := originalBaseURLs[audioStream.Itag]
 			result.AudioDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, videoInfo.PlayerURL, cipherSolver, potProvider, "DASH audio")
-				if videoInfo.PlayerURL == "" {
+				invalidate403Caches(job, videoInfo.DashPlayerURL(), cipherSolver, potProvider, "DASH audio")
+				if videoInfo.DashPlayerURL() == "" {
 					return ""
 				}
-				return resolveFreshDashURL(ctx, job.Job.ID, routedSolver, cipherSolver, videoInfo.PlayerURL, origURL, job.Logger)
+				return resolveFreshDashURL(ctx, job.Job.ID, routedSolver, cipherSolver, videoInfo.DashPlayerURL(), origURL, job.Logger)
 			}
 		}
 	}

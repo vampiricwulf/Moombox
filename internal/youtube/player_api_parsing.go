@@ -237,12 +237,23 @@ func (p *PlayerAPI) parsePlayerResponse(ctx context.Context, data map[string]any
 	info.SetStatus(streamStatus)
 	if info.DashManifestURL != "" {
 		info.DashManifestAvailableAt = availableAt
+		info.DashManifestPlayerURL = playerURL
 	}
 	if info.HlsManifestURL != "" {
 		info.HlsManifestAvailableAt = availableAt
+		info.HlsManifestPlayerURL = playerURL
+	}
+	// Each format is solved by the player its client's call went out on
+	// (Format.PlayerURL).
+	for i := range info.Formats {
+		info.Formats[i].PlayerURL = playerURL
 	}
 	info.liveFlagsStated = statusLiveFlagsStated(videoDetails, microformat)
 	info.PlayabilityStatus = getStr(playabilityStatus, "status")
+	// Only while the verdict is the sign-in one: a private video ANDROID_VR
+	// refuses in the same words (its messages[] say private) is private, and
+	// no client serves it.
+	info.signInGated = playErr == PlayabilityLoginRequired && isSignInGate(playabilityStatus)
 	return info, nil
 }
 
@@ -1098,6 +1109,17 @@ func withSentence(reason, sentence string) string {
 		return sentence
 	}
 	return reason + ". " + sentence
+}
+
+// isSignInGate is yt-dlp's _is_gated_community (29fd6035d, #18188): the
+// player response refuses with LOGIN_REQUIRED and the reason exactly "Please
+// sign in". That is another refusal than "Sign in to confirm you're not a
+// bot" (an IP verdict no client gets around) and than the age gate, and
+// web_embedded serves some of the videos it is put on without a session.
+// The reason is read as YouTube stated it, not through readPlayabilityText:
+// upstream compares the bare field.
+func isSignInGate(status map[string]any) bool {
+	return getStr(status, "status") == "LOGIN_REQUIRED" && getStr(status, "reason") == "Please sign in"
 }
 
 func parsePlayabilityStatus(status map[string]any) (PlayabilityError, string) {

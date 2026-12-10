@@ -133,10 +133,18 @@ func NewPlayerCache(cacheDir string, logger interface {
 // extraction to derive a playerID-stable key).
 //
 // e.g. "https://www.youtube.com/s/player/abcdef12/player_ias.vflset/en_US/base.js" -> "abcdef12"
+//
+// The id is family-qualified: a URL on one of the `tcl` variants gives
+// "abcdef12-tcl" (tclIDSuffix), so every key derived from it — CacheKey, the
+// solver and STS caches, the sidecar's player key — keeps the two families of
+// one player apart.
 func extractPlayerIDFromURL(playerURL string) string {
 	parts := strings.Split(playerURL, "/")
 	for i, p := range parts {
 		if p == "player" && i+1 < len(parts) {
+			if IsTCLPlayerURL(playerURL) {
+				return parts[i+1] + tclIDSuffix
+			}
 			return parts[i+1]
 		}
 	}

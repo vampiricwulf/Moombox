@@ -131,9 +131,8 @@ const SignedOutYouTubePageCookie = "PREF=hl=en&tz=UTC; SOCS=CAI"
 // the User-Agent header cannot disagree. web and web_creator state none
 // upstream (their header UA comes from yt-dlp's default), and none here.
 // Upstream's web_embedded states the Safari UA (_base.py:128); it stays off
-// here under the owner's c7fb478d2 deferral. Upstream's tv_downgraded states
-// "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version" (_base.py:361);
-// nothing calls TVDowngradedClient, so it is left as it was.
+// here under the owner's c7fb478d2 deferral. tv_downgraded states the bare
+// Cobalt one (_base.py), as here.
 
 // YouTubeClientConfig holds configuration for a YouTube API client.
 type YouTubeClientConfig struct {
@@ -142,21 +141,25 @@ type YouTubeClientConfig struct {
 	ClientID      string
 	UserAgent     string
 	Context       map[string]any
+	// ForceSTSV8 is yt-dlp's FORCE_STS_V8 (2dac3f3f7, #18199): YouTube
+	// answers this client only when its player call states the eight-digit
+	// signature timestamp of a `tcl` player variant, and refuses a five-digit
+	// one with "The page needs to be reloaded". Its call goes out on the
+	// `tcl` variant of the extraction's player (youtube's playerForClient).
+	// Upstream marks tv, tv_downgraded and tv_simply; re-evaluate it on any
+	// change to the client's Context, as upstream's own note says.
+	ForceSTSV8 bool
 }
 
-// TVSamsungClient is the primary authenticated client: TVHTML5 identifying
-// itself as a 2016 Samsung Tizen set (yt-dlp's tv_samsung, #17723; a default
-// client since #17805, leading _DEFAULT_CLIENTS and second in the authed and
-// premium tuples). The bare TVHTML5 identity
-// (TVDowngradedClient) is answered "The page needs to be reloaded" for a
-// signed-in session — YouTube now forces that identity onto a player JS
-// variant the player call cannot satisfy — with no formats, on every
-// video: verified 2026-10-14 against a public, a members-only and an
-// age-gated VOD with the operator's cookies (TestLiveTVSamsung, since
-// removed), where this identity answered ok with 30–42 formats to each.
-// Upstream calls it a workaround until the JS variant is handled; the
-// device fields are what YouTube keys on, and they are sent in the
-// Innertube context as well as the User-Agent.
+// TVSamsungClient is the lead client of a signed-out extraction and of the
+// authenticated status probe: TVHTML5 identifying itself as a 2016 Samsung
+// Tizen set (yt-dlp's tv_samsung, #17723; first of _DEFAULT_CLIENTS since
+// #17805). It led the signed-in cascade too until upstream moved that to
+// tv_downgraded (7912b5ffb, #18187; TVDowngradedClient). Unlike the bare
+// TVHTML5 identity it is answered on a five-digit STS as well as an
+// eight-digit one (checked signed out, 2026-12-10); the device fields are
+// what YouTube keys on, and they are sent in the Innertube context as well
+// as the User-Agent.
 var TVSamsungClient = YouTubeClientConfig{
 	ClientName:    "TVHTML5",
 	ClientVersion: "5.20260707",
@@ -178,16 +181,23 @@ var TVSamsungClient = YouTubeClientConfig{
 }
 
 // TVDowngradedClient is TVHTML5 under the bare Cobalt identity — yt-dlp's
-// tv_downgraded, the primary authenticated client until TVSamsungClient
-// replaced it. Kept as the definition upstream keeps; nothing calls it.
+// tv_downgraded, the lead client of a signed-in extraction, Premium or not
+// (_DEFAULT_AUTHED_CLIENTS and _DEFAULT_PREMIUM_CLIENTS since 7912b5ffb,
+// #18187). YouTube forces this identity onto the `tcl` player variants: a
+// call stating a five-digit STS is answered "The page needs to be reloaded"
+// with no formats, one stating the `tcl` player's eight-digit STS is answered
+// in full (checked signed out, 2026-12-10), which is what ForceSTSV8 has
+// every call of it state.
 var TVDowngradedClient = YouTubeClientConfig{
 	ClientName:    "TVHTML5",
 	ClientVersion: "5.20260707",
 	ClientID:      "7",
 	UserAgent:     UserAgents.TV,
+	ForceSTSV8:    true,
 	Context: map[string]any{
 		"clientName":    "TVHTML5",
 		"clientVersion": "5.20260707",
+		"userAgent":     UserAgents.TV,
 		"hl":            "en",
 
 		"timeZone":         "UTC",

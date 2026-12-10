@@ -554,7 +554,7 @@ func renewGvsCredentials(
 	defer cancel()
 
 	if recovering {
-		invalidate403Caches(job, videoInfo.PlayerURL, cipherSolver, asPotProvider(potProvider), tag)
+		invalidate403Caches(job, formatByItag(videoInfo.Formats, itag).SolverPlayerURL(videoInfo.PlayerURL), cipherSolver, asPotProvider(potProvider), tag)
 	}
 
 	// Mint FIRST — before the URL half spends any of the shared refreshCtx

@@ -1,6 +1,9 @@
 package cipher
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 // mainVariantPath is the player JS path below /s/player/<id>/ of yt-dlp's
 // 'main' variant, _PLAYER_JS_VARIANT_MAP['main'] in
@@ -11,12 +14,13 @@ import "regexp"
 // (#18124) made it 'tv' once more, because the ejs release yt-dlp ships
 // (0.8.0) throws on the main variant of the players from 05a4ffc0 on; the ejs
 // vendored here since 2026-11-26 (c47fb1b, with 40b7a7d's prototype helpers)
-// solves it, so Moombox stays on main (owner ruling RV-11). A page may itself
-// run another variant, one of the `tcl` ones, whose STS and answers differ:
-// youtube.mainVariantSTS. The main variant is the shape every Moombox player
-// fetch takes but one (tvVariantPath) — the sidecar's first
-// (playerURLForID), and since the watch page's URL is rewritten to it
-// (CanonicalPlayerURL), STS's and the goja fallback's too.
+// solves it, so Moombox stays on main (owner ruling RV-11). 129be0853
+// (#18135) made upstream's default 'recommended': 'tv' for a page on a
+// regular variant, 'tcl' for a page on a `tcl` one (tclVariantPath). The main
+// variant is the body every fetch of a regular player takes but the
+// sidecar's retry (tvVariantPath): the sidecar's first (playerURLForID), and
+// since a page's URL is rewritten to it (CanonicalPlayerURL), STS's and the
+// goja fallback's too.
 const mainVariantPath = "player_ias.vflset/en_US/base.js"
 
 // tvVariantPath is yt-dlp's 'tv' variant of the same player
@@ -28,6 +32,51 @@ const mainVariantPath = "player_ias.vflset/en_US/base.js"
 // left the other. The path has no locale. Only fetchTVPlayerJS fetches it,
 // and never through PlayerCache, whose entries are keyed by player id alone.
 const tvVariantPath = "tv-player-ias.vflset/tv-player-ias.js"
+
+// tclVariantPath and tvTCLVariantPath are the same two variants in the `tcl`
+// family: yt-dlp's 'tcl' (its _DEFAULT_PLAYER_JS_VARIANT_STS_V8) and
+// 'tv_tcl'. A player id is published in two families. The regular variants
+// (main, tv, es6, tce, ...) state a five-digit signature timestamp and give
+// one answer to a challenge; the `tcl` ones (_PLAYER_JS_VARIANT_MAP_STS_V8)
+// state that timestamp with three more digits behind it and give another.
+// YouTube builds a response's challenges for the family whose timestamp the
+// request stated, so a response is solved on a body of that family and no
+// other (yt-dlp 129be0853, #18135; checked against YouTube 2026-12-10: an n
+// solved on the other family's body is refused with a 403).
+const (
+	tclVariantPath   = "player_ias_tcl.vflset/en_US/base.js"
+	tvTCLVariantPath = "tv-player-ias-tcl.vflset/tv-player-ias-tcl.js"
+)
+
+// tclIDSuffix marks the player id of a `tcl`-family player wherever this
+// package knows a player by its id: "<id>-tcl". The Solver interface, the
+// disk and solver caches (CacheKey), the STS cache, the sig spec store, the
+// player memory and the sidecar's own player key all take that one string, so
+// the two families of one player are two players to every one of them and
+// never stand in for each other. PlayerIDFromURL reads it off a URL and
+// playerURLForID turns it back into one; a URL never carries it.
+const tclIDSuffix = "-tcl"
+
+// tclPathRe matches a player URL whose file is one of the `tcl` variants:
+// player_ias_tcl.vflset/..., player_es6_tcl.vflset/...,
+// tv-player-ias-tcl.vflset/..., player-plasma-ias-phone-tcl-en_US.vflset/...
+// (yt-dlp's _PLAYER_JS_VARIANT_MAP_STS_V8). The variant is named in the first
+// path segment below the player id.
+var tclPathRe = regexp.MustCompile(`/s/player/[a-fA-F0-9]{8,}/[^/]*[_-]tcl\b`)
+
+// IsTCLPlayerURL reports whether a player URL names a `tcl`-family variant.
+func IsTCLPlayerURL(playerURL string) bool {
+	return tclPathRe.MatchString(playerURL)
+}
+
+// splitPlayerID takes a family-qualified player id apart: the id YouTube
+// publishes the player under, and whether it is the `tcl` family's.
+func splitPlayerID(playerID string) (bare string, tcl bool) {
+	if b, ok := strings.CutSuffix(playerID, tclIDSuffix); ok {
+		return b, true
+	}
+	return playerID, false
+}
 
 // playerVariantURL is the URL of one variant of a player on YouTube's host.
 func playerVariantURL(playerID, variantPath string) string {
@@ -53,30 +102,53 @@ func PlayerIDOf(playerURL string) string {
 	return m[1]
 }
 
-// PlayerURLForID is the main-variant player JS URL for a player id — the URL
-// yt-dlp's _construct_player_url(player_id=...) builds, and the one a
+// PlayerURLForID is the player JS URL for a player id: the main variant, or
+// the `tcl` one for a `tcl`-family id (tclIDSuffix) — the URL yt-dlp's
+// _construct_player_url(player_id=..., variant=...) builds, and the one a
 // fallback source that names only the id (the iframe API) is turned into.
 func PlayerURLForID(playerID string) string {
 	return playerURLForID(playerID)
 }
 
-// CanonicalPlayerURL rewrites a player JS URL to the main variant of the same
-// player, keeping its scheme and host: .../s/player/<id>/<anything> becomes
-// .../s/player/<id>/player_ias.vflset/en_US/base.js. A URL with no
+// TCLPlayerURL is the `tcl` variant of the player a URL names, whatever
+// variant the URL is on, keeping its scheme and host: what yt-dlp builds for
+// a client it forces onto the eight-digit signature timestamp (FORCE_STS_V8,
+// _construct_player_url(player_id=..., variant='tcl'); 2dac3f3f7, #18199). A
+// URL with no /s/player/<id>/ segment comes back unchanged.
+func TCLPlayerURL(playerURL string) string {
+	loc := playerPathIDRe.FindStringIndex(playerURL)
+	if loc == nil {
+		return playerURL
+	}
+	return playerURL[:loc[1]] + tclVariantPath
+}
+
+// CanonicalPlayerURL rewrites a player JS URL to the one variant of its
+// family this package fetches, keeping its scheme and host:
+// .../s/player/<id>/<a regular variant> becomes
+// .../s/player/<id>/player_ias.vflset/en_US/base.js, and
+// .../s/player/<id>/<a tcl variant> becomes
+// .../s/player/<id>/player_ias_tcl.vflset/en_US/base.js. A URL with no
 // /s/player/<id>/ segment comes back unchanged.
 //
-// yt-dlp rewrites every player URL it reads off a page to its default
-// variant the same way (_construct_player_url, b7b7910d9 / #14430; 'main'
-// since 04d6974f5 / #16269, unless the player_js_variant extractor-arg asks
-// otherwise): es6, tce, tv and the rest become player_ias. Moombox did not:
-// the page's variant was fetched as given by STS and the goja fallback, while
-// the sidecar fetched the main one — and the disk cache keys both by player
-// id alone (CacheKey). The two therefore overwrote each other's ~3 MB file in
-// turn, each body-length change read as a rotation that dropped the
-// preprocessed copy and the compiled solver, and a main fetch replayed the
-// other variant's If-Modified-Since / ETag, so a 304 handed the sidecar the
-// other variant's body (audit G50). One variant means one body under the one
-// key.
+// yt-dlp rewrites every player URL it reads off a page the same way
+// (_construct_player_url with the default 'recommended' variant, 129be0853 /
+// #18135): the family is the page's and is kept, because the page's
+// timestamp and challenges belong to it; the build within the family is
+// substituted. Upstream's regular substitute is 'tv'; Moombox's is 'main',
+// with 'tv' as the sidecar's retry (owner ruling RV-11). Upstream's `tcl`
+// substitute is 'tcl' (player_ias_tcl), and so is Moombox's, with 'tv_tcl'
+// as the retry.
+//
+// One variant per family means one body under each cache key. Moombox once
+// fetched the page's variant as given for STS and the goja fallback while
+// the sidecar fetched the main one, and the disk cache keys a player by its
+// id: the two overwrote each other's ~3 MB file in turn, each body-length
+// change read as a rotation that dropped the preprocessed copy and the
+// compiled solver, and a main fetch replayed the other variant's
+// If-Modified-Since / ETag, so a 304 handed the sidecar the other variant's
+// body (audit G50). The two families do not meet that way: a `tcl` player's
+// id carries tclIDSuffix into every key.
 //
 // The locale goes BEYOND upstream: yt-dlp reads player_ias.vflset/de_DE as
 // the main variant already (its variant match takes any locale in place of
@@ -91,6 +163,9 @@ func CanonicalPlayerURL(playerURL string) string {
 	loc := playerPathIDRe.FindStringIndex(playerURL)
 	if loc == nil {
 		return playerURL
+	}
+	if IsTCLPlayerURL(playerURL) {
+		return playerURL[:loc[1]] + tclVariantPath
 	}
 	return playerURL[:loc[1]] + mainVariantPath
 }

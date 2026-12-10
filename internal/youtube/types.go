@@ -133,6 +133,10 @@ type VideoInfo struct {
 	HlsManifestURL     string           `json:"hlsManifestUrl,omitempty"`
 	PlayabilityError   PlayabilityError `json:"playabilityError,omitempty"`
 	PlayabilityReason  string           `json:"playabilityReason,omitempty"`
+	// signInGated is set when the response refused with the bare sign-in
+	// request (isSignInGate), the refusal the public cascade answers by
+	// asking web_embedded. Read within the extraction only.
+	signInGated bool
 
 	// DashManifestSource / HlsManifestSource name the client that served
 	// the manifest URL of the same kind, in the Format.Source vocabulary
@@ -145,6 +149,15 @@ type VideoInfo struct {
 	// default.
 	DashManifestSource string `json:"dashManifestSource,omitempty"`
 	HlsManifestSource  string `json:"hlsManifestSource,omitempty"`
+
+	// DashManifestPlayerURL / HlsManifestPlayerURL are Format.PlayerURL for
+	// the manifest URL of the same kind: the player its client's call went
+	// out on, whose n function solves the manifest's and its segments' n.
+	// They move with the manifest wherever one is adopted from another
+	// client's answer. "" reads as the extraction's own (DashPlayerURL,
+	// HlsPlayerURL).
+	DashManifestPlayerURL string `json:"dashManifestPlayerUrl,omitempty"`
+	HlsManifestPlayerURL  string `json:"hlsManifestPlayerUrl,omitempty"`
 
 	// DashManifestAvailableAt / HlsManifestAvailableAt are Format.AvailableAt
 	// for the manifest URL of the same kind: the pre-roll wait of the response
@@ -437,6 +450,14 @@ type Format struct {
 	Fps             *int   `json:"fps,omitempty"`
 	Source          string `json:"source,omitempty"`
 	AuthLevel       *int   `json:"authLevel,omitempty"`
+	// PlayerURL is the player JS whose functions solve this format's
+	// signature and n challenges: the one its client's player call went out
+	// on (parsePlayerResponse). One extraction can hold two — a client
+	// YouTube answers only on the `tcl` variant family (ForceSTSV8) beside
+	// the page's regular one — and each answer is solved by its own (yt-dlp's
+	// player_url_map, 129be0853 / #18135). "" for a format parsed with none;
+	// the worker then uses the extraction's (VideoInfo.PlayerURL).
+	PlayerURL string `json:"playerUrl,omitempty"`
 	// TokenFreeAlternate is the best copy of this same stream from a client
 	// whose URLs need no GVS token (youtube.GvsTokenRequired false), kept by
 	// deduplicateFormats only when THIS copy won the stream and its own client
@@ -578,6 +599,33 @@ func (f *Format) CapDimension() int {
 	return utils.CapDimension(w, h)
 }
 
+// DashPlayerURL is the player that solves the DASH manifest's n challenges:
+// the manifest's own client's (DashManifestPlayerURL), else the
+// extraction's.
+func (v *VideoInfo) DashPlayerURL() string {
+	if v.DashManifestPlayerURL != "" {
+		return v.DashManifestPlayerURL
+	}
+	return v.PlayerURL
+}
+
+// HlsPlayerURL is DashPlayerURL for the HLS manifest.
+func (v *VideoInfo) HlsPlayerURL() string {
+	if v.HlsManifestPlayerURL != "" {
+		return v.HlsManifestPlayerURL
+	}
+	return v.PlayerURL
+}
+
+// SolverPlayerURL is the player that solves this format's challenges: its
+// own client's (PlayerURL), else fallback, the extraction's.
+func (f *Format) SolverPlayerURL(fallback string) string {
+	if f != nil && f.PlayerURL != "" {
+		return f.PlayerURL
+	}
+	return fallback
+}
+
 // YtcfgData holds configuration extracted from YouTube watch page.
 type YtcfgData struct {
 	PlayerURL          string
@@ -612,14 +660,10 @@ type YtcfgData struct {
 	// (PlayerAPI.captureVisitorData), where a page stating nothing leaves it.
 	LoginState SessionAuthState
 	// STS is the signature timestamp the page's ytcfg states, or 0; the one
-	// extractSTS prefers to reading the player JS for it.
+	// extractSTS prefers to reading the player JS for it, when it is of
+	// PlayerURL's variant family (five digits for a regular variant, eight
+	// for a `tcl` one).
 	STS int
-	// PlayerOnTCL is set when the watch page named its player on a `tcl`
-	// variant (playerPathIsTCL). PlayerURL cannot say: it is rewritten to the
-	// main variant. With a long STS it is one of the two signs that the
-	// page's own formats are not for the player Moombox solves with
-	// (pageRunsOtherVariant).
-	PlayerOnTCL bool
 	// GvsBindToVideoID mirrors yt-dlp's gvs_bind_to_video_id: true when the
 	// page's player configs carry html5_generate_content_po_token=true, the
 	// experiment under which GVS PO tokens bind to the video ID instead of
@@ -682,8 +726,14 @@ type YtcfgData struct {
 // POT (except for subtitles)"), else a signed-in session the authed one,
 // else an install with no JS runtime the jsless one, else the default; a
 // signed-in session also drops every client that does not support cookies.
-// So upstream leads with tv_samsung signed out and signed in, and
+// So upstream led with tv_samsung signed out and signed in, and
 // web_creator for Premium; visionos leads only the no-JS-runtime fallback.
+// 7912b5ffb (#18187, 2026-12-06) made the authed and the premium tuple both
+// (tv_downgraded, web): tv still leads, on the other TV identity, and
+// upstream's defaults ask neither web_embedded nor web_creator any more.
+// Moombox's signed-in cascade follows the lead (constants.TVDowngradedClient)
+// and keeps its web_embedded call and its Premium web_creator contributor,
+// ranked as below.
 //
 // The ranking follows that tuple order where the two paths can be matched
 // (owner decision, 2026-10-14): yt-dlp PICKS one client's response, while
@@ -785,8 +835,9 @@ const (
 	// token (GvsTokenRequired is false).
 	AuthLevelTVPublic = 0
 	// Authed cascade: tv leads, web_embedded second, as in
-	// _DEFAULT_AUTHED_CLIENTS (tv_samsung, web_embedded, web since yt-dlp
-	// ee2559128, #18051). tv needs no GVS token, so it carries no token-free
+	// _DEFAULT_AUTHED_CLIENTS as it stood from yt-dlp ee2559128, #18051
+	// (tv_samsung, web_embedded, web); tv is tv_downgraded since 7912b5ffb.
+	// tv needs no GVS token, so it carries no token-free
 	// shadow — it carries the token-carrying one instead, when a web-family
 	// client returned the stream too — and it outranks the web family.
 	AuthLevelTVAuth = 1

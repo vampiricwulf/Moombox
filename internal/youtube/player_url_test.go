@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vampiricwulf/Moombox/internal/cipher"
 	"github.com/vampiricwulf/Moombox/internal/constants"
 	"github.com/vampiricwulf/Moombox/internal/cookies"
 )
@@ -220,7 +221,10 @@ func TestResolvePlayerURLFallbackOrder(t *testing.T) {
 // no longer leaves the extraction without one. Both cascades resolve it
 // before STS, so the page's ytcfg STS goes out on every player call and the
 // winner carries the iframe API's URL — where both used to be empty, every
-// signature and n solve failing behind them.
+// signature and n solve failing behind them. The signed-in cascade's lead,
+// tv_downgraded, is asked on the `tcl` variant of that player
+// (playerForClient), so its answer carries that one and its call never the
+// page's five-digit STS; the web client's call carries it.
 //
 // Mutants: either cascade's resolvePlayerURL call dropped, or moved after
 // extractSTS (no STS on the call; PlayerURL empty).
@@ -239,12 +243,19 @@ func TestCascadesCarryTheResolvedPlayerURL(t *testing.T) {
 			if err != nil {
 				t.Fatalf("extraction: %v", err)
 			}
-			if info.PlayerURL != iframePlayerURL {
-				t.Errorf("PlayerURL = %q, want the iframe API's %q", info.PlayerURL, iframePlayerURL)
+			want, stsClient := iframePlayerURL, "7"
+			if path == "authenticated" {
+				want, stsClient = cipher.TCLPlayerURL(iframePlayerURL), constants.WebClient.ClientID
+				if tv := tr.of("7"); len(tv) == 0 || strings.Contains(tv[0], `"signatureTimestamp":20381`) {
+					t.Errorf("TV request bodies %q, want a tv_downgraded call without the page's five-digit STS", tv)
+				}
 			}
-			tv := tr.of("7")
-			if len(tv) == 0 || !strings.Contains(tv[0], `"signatureTimestamp":20381`) {
-				t.Errorf("TV request bodies %q, want the ytcfg STS on the call", tv)
+			if info.PlayerURL != want {
+				t.Errorf("PlayerURL = %q, want %q (the iframe API's player)", info.PlayerURL, want)
+			}
+			calls := tr.of(stsClient)
+			if len(calls) == 0 || !strings.Contains(calls[0], `"signatureTimestamp":20381`) {
+				t.Errorf("client %s request bodies %q, want the ytcfg STS on the call", stsClient, calls)
 			}
 		})
 	}

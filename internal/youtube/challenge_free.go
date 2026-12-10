@@ -214,6 +214,7 @@ func (p *PlayerAPI) rankJSLess(ctx context.Context, info *VideoInfo, wp *WatchPa
 	if m := st.jsl.hls.Load(); m != nil && info.HlsManifestURL != "" &&
 		cipher.HasNChallenge(info.HlsManifestURL) && !cipher.HasNChallenge(m.url) {
 		info.HlsManifestURL, info.HlsManifestSource, info.HlsManifestAvailableAt = m.url, "visionos", m.at
+		info.HlsManifestPlayerURL = "" // a playlist with no n challenge has no player
 	}
 	p.logger.Debug("[PlayerApi] JS-less ranking: no player JS challenge can be solved, visionos ranked first",
 		"videoID", videoID, "formats", len(info.Formats), "hlsSource", info.HlsManifestSource)

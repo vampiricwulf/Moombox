@@ -71,7 +71,7 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	// is, and one with an n but no player or solver to answer it is as
 	// unsolved as one the solvers failed. Only a player URL and a solver used
 	// to let this run; without either, the n went out as sent.
-	decrypted, err := cipher.RoutedDecryptNInURL(ctx, routedSolver, cipherSolver, videoInfo.PlayerURL, hlsURL)
+	decrypted, err := cipher.RoutedDecryptNInURL(ctx, routedSolver, cipherSolver, videoInfo.HlsPlayerURL(), hlsURL)
 	if err != nil {
 		// A master whose n no solver answers is passed over for the next
 		// client's, as yt-dlp passes it over (`if solved_n or not
@@ -215,7 +215,7 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 				tag = "HLS audio"
 			}
 			d.OnCipherFailure = func() string {
-				invalidate403Caches(job, videoInfo.PlayerURL, cipherSolver, potProvider, tag)
+				invalidate403Caches(job, videoInfo.HlsPlayerURL(), cipherSolver, potProvider, tag)
 				return ""
 			}
 		}

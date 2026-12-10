@@ -60,16 +60,18 @@ func TestAuthenticatedTVProbeIsTheSamsungIdentity(t *testing.T) {
 	assertSamsungIdentity(t, "probe", tr.bodies[0], tr.headers[0])
 }
 
-// The cascades' TV call is the Samsung identity too, on both paths: it is
-// the status authority of the authenticated cascade and the lead client of
-// the public one, and on the bare identity every full extraction got "The
-// page needs to be reloaded" with no formats from it — the failure the
-// Samsung identity was adopted to end. The probe test above runs neither
-// cascade.
+// The public cascade's TV call is the Samsung identity too: it is that
+// cascade's lead client (yt-dlp's _DEFAULT_CLIENTS = tv_samsung, visionos).
+// The authenticated cascade's is tv_downgraded, the bare Cobalt identity
+// with no device fields (yt-dlp's _DEFAULT_AUTHED_CLIENTS since 7912b5ffb,
+// #18187): YouTube answers it once the call states a `tcl` player's
+// eight-digit STS, which is what "The page needs to be reloaded" was asking
+// for (TestSignedInLeadClientIsAskedOnTheTCLPlayer). The probe test above
+// runs neither cascade.
 //
-// Mutants: TVDowngradedClient put back in GetVideoInfoAuthenticated's TV
-// call ("authenticated" fails), or in GetVideoInfoPublic's ("public" fails).
-func TestBothCascadesCallTheSamsungTV(t *testing.T) {
+// Mutants: the two cascades' TV clients swapped, or either put on the
+// other's.
+func TestCascadeTVIdentities(t *testing.T) {
 	for _, path := range []string{"authenticated", "public"} {
 		t.Run(path, func(t *testing.T) {
 			stubWatchPage(t)
@@ -94,7 +96,14 @@ func TestBothCascadesCallTheSamsungTV(t *testing.T) {
 					continue
 				}
 				tvCalls++
-				assertSamsungIdentity(t, path+" cascade TV call", tr.bodies[i], h)
+				if path == "public" {
+					assertSamsungIdentity(t, path+" cascade TV call", tr.bodies[i], h)
+					continue
+				}
+				client, _ := tr.bodies[i]["context"].(map[string]any)["client"].(map[string]any)
+				if client["deviceMake"] != nil || client["userAgent"] != constants.UserAgents.TV || h.Get("User-Agent") != constants.UserAgents.TV {
+					t.Errorf("authenticated cascade TV call: client context %v, User-Agent %q; want tv_downgraded's bare Cobalt identity", client, h.Get("User-Agent"))
+				}
 			}
 			if tvCalls == 0 {
 				t.Fatalf("the %s cascade made no TV call", path)
