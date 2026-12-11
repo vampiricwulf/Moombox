@@ -43,19 +43,20 @@ type earlyRig struct {
 	f     *twitchGapFiller
 	e     *earlyGapFetcher
 
-	mu        sync.Mutex
-	segs      int
-	recording bool
-	slip      func(i int) float64
-	findVod   func(n int) (string, error)
-	finds     int
-	fetched   []string // segment names, in order
-	sleeps    []time.Duration
-	onSleep   func(d time.Duration) bool
-	onFetch   func(name string)
-	refuse    map[string]bool // segment names answered with a 403
-	online    bool
-	critical  bool
+	mu         sync.Mutex
+	segs       int
+	recording  bool
+	slip       func(i int) float64
+	findVod    func(n int) (string, error)
+	finds      int
+	fetched    []string // segment names, in order
+	sleeps     []time.Duration
+	onSleep    func(d time.Duration) bool
+	onFetch    func(name string)
+	refuse     map[string]bool // segment names answered with a 403
+	probeFails int             // the first this many reads of a part's timestamp fail
+	online     bool
+	critical   bool
 }
 
 func newEarlyRig(t *testing.T) *earlyRig {
@@ -122,6 +123,13 @@ func newEarlyRig(t *testing.T) *earlyRig {
 				return 0, err
 			}
 			if x, ok := strings.CutPrefix(string(data), "pts="); ok {
+				r.mu.Lock()
+				fail := r.probeFails > 0
+				r.probeFails--
+				r.mu.Unlock()
+				if fail {
+					return 0, errors.New("ffprobe: no packet yet")
+				}
 				return strconv.ParseFloat(x, 64)
 			}
 			var i int
@@ -856,5 +864,155 @@ func TestEarlyFetchStopsAtARefusedSegmentAndComesBack(t *testing.T) {
 	}
 	if n := count(earlyStartedMsg); n != 2 {
 		t.Errorf("%d start lines, want one per span", n)
+	}
+}
+
+// TestEarlyFetchRetriesAPlacementThatCanPass: a span placed inexactly because
+// a part's first timestamp could not be read yet, or because the growing VOD
+// refused the segments to align with, waits on the backoff and is fetched at
+// a later look, though no part starts in between.
+//
+// Mutant: an inexact placement skipped for good (the opening is never
+// fetched early on a capture that never splits).
+func TestEarlyFetchRetriesAPlacementThatCanPass(t *testing.T) {
+	t.Run("a failed probe", func(t *testing.T) {
+		r := newEarlyRig(t)
+		r.segs = 9       // the first look's VOD stops short of the span
+		r.probeFails = 2 // the first two looks cannot read part 0's timestamp
+		r.onSleep = func(time.Duration) bool {
+			r.mu.Lock()
+			r.segs = 30
+			r.mu.Unlock()
+			return true
+		}
+		r.part(0, 85, 145)
+		r.begin(t)
+		r.e.partStarted()
+		waitFor(t, "the opening", func() bool { return len(r.completeSpans()) == 1 })
+		if got := r.backoffs(); fmt.Sprint(got) != fmt.Sprint([]time.Duration{time.Minute, 2 * time.Minute}) {
+			t.Errorf("waits %v, want 1m (VOD short), then 2m (no timestamp)", got)
+		}
+		if got := stagedMedia(t, r.completeSpans()[0]); got != segMedia(0, 8) {
+			t.Errorf("opening holds %q, want segments 0-8", got)
+		}
+	})
+	t.Run("refused alignment segments", func(t *testing.T) {
+		r := newEarlyRig(t)
+		r.refuse = map[string]bool{}
+		for i := 6; i <= 12; i++ { // every segment that could place part 0
+			r.refuse[strconv.Itoa(i)] = true
+		}
+		r.onSleep = func(time.Duration) bool {
+			r.mu.Lock()
+			r.refuse = nil
+			r.mu.Unlock()
+			return true
+		}
+		r.part(0, 85, 145)
+		r.begin(t)
+		r.e.partStarted()
+		waitFor(t, "the opening", func() bool { return len(r.completeSpans()) == 1 })
+		if got := r.backoffs(); fmt.Sprint(got) != fmt.Sprint([]time.Duration{time.Minute}) {
+			t.Errorf("waits %v, want one of 1m", got)
+		}
+		if dirs := r.spanDirs(); len(dirs) != 1 {
+			t.Errorf("span dirs %v, want one: nothing is staged from a placement by the wall clock", dirs)
+		}
+	})
+}
+
+// TestEarlyFetchGoesPastAStuckSpan: an oldest span stuck at a segment the VOD
+// refuses does not hold up a later hole, which is fetched in the same look.
+//
+// Mutant: the look ended at the first span that waits.
+func TestEarlyFetchGoesPastAStuckSpan(t *testing.T) {
+	r := newEarlyRig(t)
+	r.refuse = map[string]bool{"4": true}
+	var holeDone, openingPartial bool
+	waited := make(chan struct{})
+	var once sync.Once
+	r.onSleep = func(time.Duration) bool {
+		once.Do(func() {
+			for _, s := range readStagedSpans(r.dir, r.start.Format(time.RFC3339)).Spans {
+				switch s.Span.Kind {
+				case gapKindLost:
+					holeDone = s.Complete
+				case gapKindLateStart:
+					openingPartial = !s.Complete && s.Bytes > 0
+				}
+			}
+			close(waited)
+		})
+		return false
+	}
+	r.part(0, 85, 145)
+	r.part(1, 165, 200)
+	r.begin(t)
+	r.e.partStarted()
+	within(t, waited, "the backoff")
+	if !holeDone || !openingPartial {
+		t.Errorf("at the first backoff: hole complete %v, opening partial %v; want both", holeDone, openingPartial)
+	}
+}
+
+// TestEarlyFetchStopLineNamesItsSpans: a capture that ends during the first
+// look says why each span it leaves was not fetched, the one in flight and
+// the one not reached alike.
+//
+// Mutants: the line's reason left as the last one set; the cancelled lookup
+// logged as a failure.
+func TestEarlyFetchStopLineNamesItsSpans(t *testing.T) {
+	r := newEarlyRig(t)
+	inFlight := make(chan struct{})
+	r.f.findVod = func(ctx context.Context, _ string, _, _ time.Time) (string, error) {
+		close(inFlight)
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	r.part(0, 85, 145)
+	r.part(1, 165, 200)
+	r.begin(t)
+	r.e.partStarted()
+	within(t, inFlight, "the lookup")
+	r.e.stop()
+	spans, _ := r.jlog.field(earlyLeftMsg, "spans")
+	reason, _ := r.jlog.field(earlyLeftMsg, "reason")
+	if _, failed := r.jlog.field("gap-fill: the early fetch failed; it tries again later", "err"); failed {
+		t.Error("the stop was logged as a failure")
+	}
+	if spans != 2 || !strings.Contains(fmt.Sprint(reason), earlyInterrupted) || !strings.Contains(fmt.Sprint(reason), earlyNotReached) {
+		t.Errorf("stop's line: %v spans, reason %q; want 2, naming the span in flight and the one not reached", spans, reason)
+	}
+}
+
+// TestPlacementCanPass: an inexact placement is worth another look unless a
+// part beside the span has neither a first timestamp nor the media to read
+// one from.
+//
+// Mutants: always true (a span that can never be placed backs off for the
+// rest of the stream); the media check dropped (a failed probe ends the
+// span's early fetch); a part not beside the span consulted.
+func TestPlacementCanPass(t *testing.T) {
+	pts := 1.0
+	hole := gapSpan{FromMs: ms(10 * time.Second), ToMs: ms(20 * time.Second), Kind: gapKindLost, AfterPart: 0}
+	part := func(idx int, from time.Duration, media bool, p *float64) stagedPartCoverage {
+		c := covPart(idx, from, from+5*time.Second, false)
+		c.HasMedia, c.StartPTS = media, p
+		return c
+	}
+	for _, tc := range []struct {
+		name  string
+		parts []stagedPartCoverage
+		want  bool
+	}{
+		{"both read", []stagedPartCoverage{part(0, 5*time.Second, true, &pts), part(1, 20*time.Second, true, &pts)}, true},
+		{"next not read yet", []stagedPartCoverage{part(0, 5*time.Second, true, &pts), part(1, 20*time.Second, true, nil)}, true},
+		{"previous muxed away unread", []stagedPartCoverage{part(0, 5*time.Second, false, nil), part(1, 20*time.Second, true, &pts)}, false},
+		{"next muxed away unread", []stagedPartCoverage{part(0, 5*time.Second, true, &pts), part(1, 20*time.Second, false, nil)}, false},
+		{"an unrelated part unread", []stagedPartCoverage{part(0, 5*time.Second, true, &pts), part(1, 20*time.Second, true, &pts), part(2, 40*time.Second, false, nil)}, true},
+	} {
+		if got := placementCanPass(hole, tc.parts); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

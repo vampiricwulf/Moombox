@@ -8,6 +8,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -124,9 +126,18 @@ type earlyGapFetcher struct {
 	told       map[string]bool     // skip lines already logged
 	announced  map[string]bool     // span directories whose start was logged
 	lastFail   string              // the failure last logged
-	left       int                 // spans not fetched at the last look
-	reason     string              // why, for stop's line
+	reason     string              // why the span being taken is not fetched
+	// left holds, for each span the current look works on, why it is not
+	// fetched yet ("" once it is), for stop's line.
+	left []string
 }
+
+// Reasons for stop's line about spans the capture ended before.
+const (
+	earlyNotReached    = "the capture ended before the early fetch reached it"
+	earlyInterrupted   = "the capture ended while it was being fetched"
+	earlyInternalError = "the early fetch stopped on an internal error"
+)
 
 // ptsKey names a part by index and start: a discarded short part's directory
 // is reused under the same index by a part with another first timestamp.
@@ -241,7 +252,11 @@ func (e *earlyGapFetcher) run(ctx context.Context) {
 	defer e.logLeft()
 	defer func() {
 		if r := recover(); r != nil {
-			e.reason = "the early fetch stopped on an internal error"
+			for i, why := range e.left {
+				if why != "" {
+					e.left[i] = earlyInternalError
+				}
+			}
 			e.log.Error("panic in the Twitch early gap-fill", "panic", fmt.Sprint(r), "jobID", e.jobID)
 		}
 	}()
@@ -275,11 +290,23 @@ func (e *earlyGapFetcher) run(ctx context.Context) {
 	}
 }
 
-// logLeft says what the after-stream fill is left with, and why.
+// logLeft says what the after-stream fill is left with, and why: each
+// distinct reason of the spans it lists, oldest span's first.
 func (e *earlyGapFetcher) logLeft() {
-	if e.left > 0 {
+	n := 0
+	var reasons []string
+	for _, why := range e.left {
+		if why == "" {
+			continue
+		}
+		n++
+		if !slices.Contains(reasons, why) {
+			reasons = append(reasons, why)
+		}
+	}
+	if n > 0 {
 		e.log.Info("gap-fill: missed stretches are left to the fill after the stream",
-			"jobID", e.jobID, "spans", e.left, "reason", e.reason)
+			"jobID", e.jobID, "spans", n, "reason", strings.Join(reasons, "; "))
 	}
 }
 
@@ -319,7 +346,7 @@ func (e *earlyGapFetcher) look(ctx context.Context) lookResult {
 	parts := e.parts(ctx, look)
 	spans := gapSpansFor(e.start, parts, e.adBreaks, false)
 	if len(spans) == 0 {
-		e.left = 0
+		e.left = nil
 		return res
 	}
 	if err := writeWantedSpans(e.stagingDir, spans); err != nil {
@@ -327,25 +354,31 @@ func (e *earlyGapFetcher) look(ctx context.Context) lookResult {
 	}
 	read := readStagedSpans(e.stagingDir, e.startText)
 	if read.Err != nil {
-		e.left = len(spans)
 		e.failed(fmt.Errorf("the staged stretches could not be listed: %w", read.Err))
+		e.left = slices.Repeat([]string{e.reason}, len(spans))
 		res.backoff = true
 		return res
 	}
 	work := remainingSpans(spans, read.Spans)
-	e.left = len(work)
-	for _, w := range work {
+	e.left = slices.Repeat([]string{earlyNotReached}, len(work))
+	// Every span is tried once per look: one that is stuck or not ready
+	// arms the backoff without holding up the ones after it.
+	for i, w := range work {
+		e.reason = ""
 		out := e.take(ctx, look, w, parts, read.Spans)
 		if ctx.Err() != nil {
+			e.left[i] = earlyInterrupted
 			return res
 		}
 		switch out {
 		case spanDone:
 			res.completed = true
-			e.left--
+			e.left[i] = ""
 		case spanWaiting:
 			res.backoff = true
-			return res
+			e.left[i] = e.reason
+		case spanSkipped:
+			e.left[i] = e.reason
 		}
 	}
 	return res
@@ -474,7 +507,7 @@ func (e *earlyGapFetcher) newSpan(ctx context.Context, look *twitchGapFiller, w 
 	}
 	key := spanVodKey{id, sp.FromMs, sp.ToMs}
 	if e.misaligned[key] {
-		return nil, "", nil, spanSkipped
+		return nil, "", nil, e.skip(sp, errVodMisaligned.Error())
 	}
 	scratch := filepath.Join(e.stagingDir, gapFillDir)
 	if err := os.MkdirAll(scratch, 0o755); err != nil {
@@ -487,8 +520,12 @@ func (e *earlyGapFetcher) newSpan(ctx context.Context, look *twitchGapFiller, w 
 		return nil, "", nil, e.skip(sp, errVodMisaligned.Error())
 	case err != nil:
 		return nil, "", nil, e.failed(err)
+	case !exact && placementCanPass(sp, parts):
+		// A first timestamp not read yet, or the segments to align with
+		// refused: at the head of a growing VOD that may mean "not yet".
+		return nil, "", nil, e.notYet("a part beside it could not be placed by its timestamps yet")
 	case !exact:
-		return nil, "", nil, e.skip(sp, "a part beside it could not be placed by its timestamps")
+		return nil, "", nil, e.skip(sp, "a part beside it has no timestamp to place it by")
 	}
 	shift := r.To - approxTo
 	// The piece a hole grew by begins where the staged piece before it ends:
@@ -515,6 +552,20 @@ func (e *earlyGapFetcher) newSpan(ctx context.Context, look *twitchGapFiller, w 
 	e.log.Info("gap-fill: fetching a missed stretch from the archive VOD while the stream is live",
 		"jobID", e.jobID, "kind", sp.Kind, "vodID", id, "seconds", math.Round(r.To-r.From))
 	return s, pick.URL, pl, spanDone
+}
+
+// placementCanPass reports whether a span spanRange could not place exactly
+// may be placed later: unless a part beside it has neither a first timestamp
+// nor the media to read one from, the cause was a probe or an alignment
+// segment that failed, and either may succeed at the next look.
+func placementCanPass(sp gapSpan, parts []stagedPartCoverage) bool {
+	for _, p := range parts {
+		beside := (sp.AfterPart >= 0 && p.Index == sp.AfterPart) || (sp.ToMs > 0 && p.Cov.StartMs == sp.ToMs)
+		if beside && p.StartPTS == nil && !p.HasMedia {
+			return false
+		}
+	}
+	return true
 }
 
 // rendition is vodID's rendition named name, or, with fallback (a new span)
@@ -551,6 +602,10 @@ func (e *earlyGapFetcher) notYet(reason string) spanOutcome {
 // failed logs a failure, once while it repeats, and backs off. err names no
 // URL.
 func (e *earlyGapFetcher) failed(err error) spanOutcome {
+	if errors.Is(err, context.Canceled) { // stop(), not a failure
+		e.reason = earlyInterrupted
+		return spanWaiting
+	}
 	msg := withoutURLs(err).Error()
 	e.reason = msg
 	if msg != e.lastFail {
