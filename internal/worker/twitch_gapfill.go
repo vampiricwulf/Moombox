@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -276,6 +277,9 @@ type twitchGapFiller struct {
 	mux func(ctx context.Context, tsPath, outPath string) error
 	// startPTS reads a media file's first timestamp (probeStartPTS).
 	startPTS func(ctx context.Context, path string) (float64, error)
+	// aligned caches each part's place in the VOD by part index, for one look
+	// (forOneLook); nil caches nothing.
+	aligned map[int]alignedPart
 	// diskCritical reports the output volume at the disk_critical threshold
 	// (production: DownloadWorker.readOutputDisk's reading, the output half
 	// of what the backlog scheduler's admission gate closes on); nil never is.
@@ -740,7 +744,7 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 		f.logger.Warn("gap-fill: the plan has no stream start; the archive is kept as recorded", "jobID", plan.JobID)
 		return kept("the plan has no stream start")
 	}
-	if f.findVod == nil || f.vodInfo == nil || f.vodVariants == nil || f.fetch == nil || f.mux == nil {
+	if f.findVod == nil || f.vodInfo == nil || f.vodVariants == nil || f.fetch == nil || f.mux == nil || f.startPTS == nil {
 		return nil, "no Twitch service to read the archive VOD with"
 	}
 	// A fill writes each span twice over (its TS, then its MP4) onto the
@@ -754,7 +758,7 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 		id, err := f.findVod(ctx, plan.Login, start, end)
 		if err != nil {
 			plan.unreached = true
-			return nil, fmt.Sprintf("the archive VOD lookup failed (%v)", err)
+			return nil, fmt.Sprintf("the archive VOD lookup failed (%v)", withoutURLs(err))
 		}
 		if id == "" {
 			// Nothing published within ArchiveVodStartTolerance of the
@@ -772,7 +776,7 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 			return nil, "the archive VOD is subscriber-only and this login has no access"
 		}
 		plan.unreached = true
-		return nil, fmt.Sprintf("the archive VOD %s could not be read (%v)", plan.VodID, err)
+		return nil, fmt.Sprintf("the archive VOD %s could not be read (%v)", plan.VodID, withoutURLs(err))
 	}
 	if info.IsRecording {
 		return nil, "the archive VOD is still recording"
@@ -783,7 +787,7 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 			return nil, "the archive VOD is subscriber-only and this login has no access"
 		}
 		plan.unreached = true
-		return nil, fmt.Sprintf("the archive VOD's playlist could not be read (%v)", err)
+		return nil, fmt.Sprintf("the archive VOD's playlist could not be read (%v)", withoutURLs(err))
 	}
 	var pick *twitch.TwitchHLSVariant
 	for i := range variants {
@@ -813,6 +817,11 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 	offsets := vodSegmentOffsets(segs)
 
 	outDir, base := gapFillOutputLocation(job)
+	if outDir == "" {
+		f.logger.Warn("gap-fill: the archive's location is unknown; it is kept as recorded", "jobID", plan.JobID)
+		return kept("the archive's location is unknown")
+	}
+	f = f.forOneLook()
 	// unplaced ends a look whose VOD could not be aligned with the recording:
 	// for good when their timelines disagree, until a later look when a
 	// segment could not be fetched or read (a cut's kind of failure: the VOD
@@ -829,16 +838,18 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 
 	// covered is how far into the VOD the capture's own recording should
 	// reach: the last part's exact offset and its length, or, without a
-	// timestamp to place it by, its end against the broadcast's createdAt.
+	// timestamp or a served segment to place it by, its end against the
+	// broadcast's createdAt.
 	var covered int64
 	if last := lastCoveredPart(plan.Parts); last != nil {
 		covered = last.Cov.EndMs - start.UnixMilli()
 		if last.StartPTS != nil && last.Cov.StartMs > 0 {
 			at, err := f.stagedPartOffset(ctx, last, start, segs, offsets, outDir)
-			if err != nil {
+			if err == nil {
+				covered = int64((at + last.recordedSeconds()) * 1000)
+			} else if !errors.Is(err, errAlignRefused) {
 				return unplaced(err)
 			}
-			covered = int64((at + last.recordedSeconds()) * 1000)
 		}
 	}
 
@@ -873,10 +884,6 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 	}
 	f.logger.Info("gap-fill: the archive VOD's length against the broadcast's", driftArgs...)
 
-	if outDir == "" {
-		f.logger.Warn("gap-fill: the archive's location is unknown; it is kept as recorded", "jobID", plan.JobID)
-		return kept("the archive's location is unknown")
-	}
 	release := claimOutputStem(job.ID, filepath.Join(outDir, base+" - recovered"))
 	defer release()
 
@@ -1059,8 +1066,14 @@ func isMutedVodSegment(u string) bool {
 // what the span has fetched so far kept meanwhile; a refusal
 // (refusedVodSegment) is tried again at once, and is the segment's lasting
 // answer once it has come gapFillSegmentAttempts times. The wait ends with
-// ctx.
+// ctx. The error names no URL (withoutURLs).
 func (f *twitchGapFiller) fetchRetry(ctx context.Context, url string) ([]byte, error) {
+	data, err := f.fetchTries(ctx, url)
+	return data, withoutURLs(err)
+}
+
+// fetchTries is fetchRetry with each error as the fetch gave it.
+func (f *twitchGapFiller) fetchTries(ctx context.Context, url string) ([]byte, error) {
 	refusals, failures := 0, 0
 	for {
 		data, err := f.fetch(ctx, url)
@@ -1091,6 +1104,29 @@ func (f *twitchGapFiller) fetchRetry(ctx context.Context, url string) ([]byte, e
 		}
 		failures++
 	}
+}
+
+// urlInText matches a URL inside an error's text.
+var urlInText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"]*`)
+
+// urlFreeError is an error whose text has its URLs cut out.
+type urlFreeError struct {
+	msg string
+	err error
+}
+
+func (e *urlFreeError) Error() string { return e.msg }
+func (e *urlFreeError) Unwrap() error { return e.err }
+
+// withoutURLs is err with every URL cut from its text, for a plan's reason and
+// the log: a VOD's URLs carry tokens, and a failed request quotes its own. The
+// cause is still err's, for errors.Is and errors.As. An error naming none, nil
+// included, is returned as it is.
+func withoutURLs(err error) error {
+	if err == nil || !urlInText.MatchString(err.Error()) {
+		return err
+	}
+	return &urlFreeError{msg: urlInText.ReplaceAllString(err.Error(), "<url>"), err: err}
 }
 
 // gapFillPause waits d, and reports false when ctx ended first.

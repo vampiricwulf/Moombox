@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/database"
 	"github.com/vampiricwulf/Moombox/internal/engine"
+	"github.com/vampiricwulf/Moombox/internal/twitch"
 )
 
 // alignBase is the timestamp of the test VOD's first frame: the streams
@@ -74,8 +77,7 @@ func assertEmptyDir(t *testing.T, dir string) {
 //
 // Mutants: the approximate offset returned (the first two rows); ptsDelta
 // without its fold (the wrapped row is 95443 s out); the temp segment left in
-// scratch; the part past the VOD's end not clamped to its last segment (a
-// panic).
+// scratch.
 func TestPartOffsetIsExactWhereWallClockIsNot(t *testing.T) {
 	f, segs, offsets := alignVod(10010, nil)
 	end := offsets[len(offsets)-1]
@@ -107,8 +109,7 @@ func TestPartOffsetIsExactWhereWallClockIsNot(t *testing.T) {
 // Mutants: the 10 s limit dropped or widened; the landing segment not checked;
 // its tolerance widened to 0.6 s or narrowed below 0.4 s; a fetch or probe
 // failure answered with errVodMisaligned (the fill would settle for good on a
-// network blip); the temp segment left behind when its probe fails; the fetch
-// error quoting the segment's URL.
+// network blip); the temp segment left behind when its probe fails.
 func TestPartOffsetRefusesASlippedTimeline(t *testing.T) {
 	ctx := context.Background()
 
@@ -145,19 +146,6 @@ func TestPartOffsetRefusesASlippedTimeline(t *testing.T) {
 	}
 	if _, err := f.partOffset(ctx, segs, offsets, 300, alignBase+300, t.TempDir()); err == nil || errors.Is(err, errVodMisaligned) {
 		t.Errorf("a 500 for the segment: err %v, want one that is not errVodMisaligned", err)
-	}
-
-	f.fetch = func(ctx context.Context, _ string) ([]byte, error) {
-		// What http.Client.Do fails with: a *url.Error quoting the request's URL.
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "nosuchscheme://vod.example/SECRET/30.ts", nil)
-		if err != nil {
-			return nil, err
-		}
-		_, err = (&http.Client{}).Do(req)
-		return nil, err
-	}
-	if _, err := f.partOffset(ctx, segs, offsets, 300, alignBase+300, t.TempDir()); err == nil || strings.Contains(err.Error(), "SECRET") {
-		t.Errorf("a transport failure: err %v, want one without the segment's URL", err)
 	}
 
 	f, segs, offsets = alignVod(60, nil)
@@ -294,8 +282,7 @@ func writeAlignTS(t *testing.T, ffmpegPath, path string, seconds, startSec int, 
 //
 // Mutants: the video probe dropped (the first file answers its audio's 99.5);
 // the audio probe dropped (an audio-only capture has none); an unreadable file
-// answered with 0; the file opened for itself alone, or read to its end before
-// it answers.
+// answered with 0.
 func TestProbeStartPTS(t *testing.T) {
 	ffmpegPath, ffprobePath := requireFFmpegTools(t)
 	dir := t.TempDir()
@@ -652,5 +639,296 @@ func TestPtsDeltaFoldsTheWrap(t *testing.T) {
 		if got := ptsDelta(c.live, c.vod); !near(got, c.want, 0.001) {
 			t.Errorf("ptsDelta(%v, %v) = %v, want %v", c.live, c.vod, got, c.want)
 		}
+	}
+}
+
+// refuseSegments makes the test VOD answer a lasting 403 for the segments
+// named, and records every segment asked for.
+func refuseSegments(f *twitchGapFiller, asked *[]string, refused ...int) {
+	serve := f.fetch
+	f.fetch = func(ctx context.Context, url string) ([]byte, error) {
+		name := strings.TrimSuffix(filepath.Base(url), ".ts")
+		if n := len(*asked); n == 0 || (*asked)[n-1] != name { // a refusal is asked for three times
+			*asked = append(*asked, name)
+		}
+		for _, i := range refused {
+			if name == strconv.Itoa(i) {
+				return nil, &httpError{StatusCode: http.StatusForbidden}
+			}
+		}
+		return serve(ctx, url)
+	}
+}
+
+// TestPartOffsetAlignsAgainstANeighbour: a segment Twitch refuses for good
+// says nothing about the part, and any segment near it gives the same answer,
+// so the nearest one served is used instead, up to three either side.
+//
+// Mutants: no neighbour tried; the farthest tried first; one side only; the
+// search one segment shorter or longer; the confirming segment left without
+// neighbours, or confirmed by the segment it is there to confirm; a 5xx passed
+// over like a refusal.
+func TestPartOffsetAlignsAgainstANeighbour(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name            string
+		approx, partSec float64
+		refused         []int
+		asked           string
+	}{
+		{"the one before", 305, 304, []int{30}, "30 29 30 31"},
+		{"the one after", 305, 312, []int{29, 30}, "30 29 31"},
+		{"the third before", 305, 296, []int{28, 29, 30, 31, 32}, "30 29 31 28 32 27 29 28 30 31 26"},
+		{"the third after", 305, 314, []int{27, 28, 29, 30, 31, 32}, "30 29 31 28 32 27 33 31 30 32 29 28 34"},
+		{"the confirming one refused", 298, 302, []int{30}, "29 30 31"},
+	} {
+		f, segs, offsets := alignVod(60, nil)
+		var asked []string
+		refuseSegments(f, &asked, c.refused...)
+		got, err := f.partOffset(ctx, segs, offsets, c.approx, alignBase+c.partSec, t.TempDir())
+		if err != nil || !near(got, c.partSec, 0.01) {
+			t.Errorf("%s: %v, %v; want %v", c.name, got, err, c.partSec)
+		}
+		if strings.Join(asked, " ") != c.asked {
+			t.Errorf("%s: asked for %v, want %s", c.name, asked, c.asked)
+		}
+	}
+
+	var asked []string
+	f, segs, offsets := alignVod(60, func(i int) float64 {
+		if i == 31 {
+			return 0.6
+		}
+		return 0
+	})
+	refuseSegments(f, &asked, 30)
+	if _, err := f.partOffset(ctx, segs, offsets, 298, alignBase+302, t.TempDir()); !errors.Is(err, errVodMisaligned) {
+		t.Errorf("the confirming neighbour 0.6 s out: err %v, want errVodMisaligned", err)
+	}
+
+	f, segs, offsets = alignVod(60, nil)
+	refuseSegments(f, &asked, 27, 28, 29, 30, 31, 32, 33)
+	if _, err := f.partOffset(ctx, segs, offsets, 305, alignBase+304, t.TempDir()); !errors.Is(err, errAlignRefused) {
+		t.Errorf("all seven refused: err %v, want errAlignRefused", err)
+	}
+
+	f, segs, offsets = alignVod(60, nil)
+	refuseSegments(f, &asked, 30)
+	refusing := f.fetch
+	f.fetch = func(ctx context.Context, url string) ([]byte, error) {
+		if strings.HasSuffix(url, "/29.ts") {
+			return nil, &httpError{StatusCode: http.StatusInternalServerError}
+		}
+		return refusing(ctx, url)
+	}
+	if _, err := f.partOffset(ctx, segs, offsets, 305, alignBase+304, t.TempDir()); err == nil || errors.Is(err, errAlignRefused) || errors.Is(err, errVodMisaligned) {
+		t.Errorf("a 500 from the neighbour: err %v, want the failure itself", err)
+	}
+}
+
+// TestSpanRangeWithoutAServedSegment: a span beside a part no served segment
+// can place falls back to the wall clock and its pad, unless the part on its
+// other side shows the VOD misaligned.
+//
+// Mutants: either part's refusal returned as an error (the fill would wait out
+// its window for a segment that never comes); the refused part answering
+// before the other one is read.
+func TestSpanRangeWithoutAServedSegment(t *testing.T) {
+	part := func(idx int, from, to time.Duration, slip float64) stagedPartCoverage {
+		p := covPart(idx, from, to, false)
+		pts := alignBase + from.Seconds() + slip
+		p.StartPTS = &pts
+		return p
+	}
+	hole := gapSpan{FromMs: ms(300 * time.Second), ToMs: ms(400 * time.Second), Kind: gapKindLost, AfterPart: 0}
+	before, after := []int{7, 8, 9, 10, 11, 12, 13}, []int{37, 38, 39, 40, 41, 42, 43}
+	for _, c := range []struct {
+		refused []int
+		slip    float64
+		want    error
+	}{{before, 0, nil}, {after, 0, nil}, {before, 20, errVodMisaligned}} {
+		var asked []string
+		f, segs, offsets := alignVod(60, nil)
+		refuseSegments(f, &asked, c.refused...)
+		parts := []stagedPartCoverage{part(0, 100*time.Second, 300*time.Second, 0), part(1, 400*time.Second, 500*time.Second, c.slip)}
+		r, exact, err := f.spanRange(context.Background(), hole, parts, gapStart, segs, offsets, t.TempDir())
+		if !errors.Is(err, c.want) || exact {
+			t.Errorf("segments %v refused, next part %v s out: exact %v, err %v; want %v", c.refused, c.slip, exact, err, c.want)
+		}
+		if c.want == nil && (!near(r.From, 299, 0.001) || !near(r.To, 401, 0.001)) {
+			t.Errorf("range %+v, want the wall clock's 299 to 401", r)
+		}
+	}
+}
+
+// TestGapFillFillsPastARefusedAlignmentSegment: Twitch refusing the segment a
+// part would be aligned with does not cost the fill its other footage: a
+// neighbour aligns it, and with every neighbour refused too the wall clock
+// places it, as before timestamps were read.
+//
+// Mutants: a refusal ending the look (the plan waits out its window); the last
+// part's refusal not falling back in the covered check.
+func TestGapFillFillsPastARefusedAlignmentSegment(t *testing.T) {
+	t.Run("one refused", func(t *testing.T) {
+		f := newGapFillFixture(t)
+		f.alignSeam(0)
+		f.refuse = map[string]bool{"https://vod.example/chunked/3.ts": true} // holds the part's 30.9 s
+		pts := alignBase + 25
+		f.lateVodPlan(t, &pts)
+		f.look(t)
+		if o := f.outcome(t); o == nil || o.State != GapFillFilled {
+			t.Fatalf("outcome %+v, want filled; logged %v", o, f.log.lines())
+		}
+		if data, _ := os.ReadFile(filepath.Join(f.dir, "Streamer - Big day - recovered1.mp4")); string(data) != "MP4[v0][v1][v2]" {
+			t.Errorf("recovered part holds %q, want the first three VOD segments", data)
+		}
+	})
+	t.Run("all refused around the last part", func(t *testing.T) {
+		f := newGapFillFixture(t)
+		f.alignSeam(0)
+		f.refuse = map[string]bool{}
+		for _, n := range []string{"2-muted", "3", "4", "5"} {
+			f.refuse["https://vod.example/chunked/"+n+".ts"] = true
+		}
+		first, last := covPart(0, 10*time.Second, 50*time.Second, false), covPart(1, 50*time.Second, time.Minute, false)
+		p0, p1 := alignBase+10, alignBase+50
+		first.StartPTS, last.StartPTS = &p0, &p1
+		f.plan(t, []stagedPartCoverage{first, last},
+			[]gapSpan{{FromMs: ms(0), ToMs: ms(10 * time.Second), Kind: gapKindLateStart, AfterPart: -1}},
+			gapStart.Add(25*time.Hour))
+		f.look(t)
+		if o := f.outcome(t); o == nil || o.State != GapFillFilled {
+			t.Fatalf("outcome %+v, want filled; logged %v", o, f.log.lines())
+		}
+	})
+}
+
+// TestGapFillAlignsEachPartOncePerLook: the covered check and the spans on
+// either side of a part share its offset, and the next look reads it again.
+//
+// Mutants: no cache (part 1 is read three times); parts sharing one entry;
+// the cache kept on the worker's filler (a second VOD would be cut by the
+// first one's offsets).
+func TestGapFillAlignsEachPartOncePerLook(t *testing.T) {
+	f := newGapFillFixture(t)
+	f.alignSeam(0)
+	reads := 0
+	seam := f.filler.startPTS
+	f.filler.startPTS = func(ctx context.Context, path string) (float64, error) { reads++; return seam(ctx, path) }
+	at := func(idx int, from, to time.Duration) stagedPartCoverage {
+		p := covPart(idx, from, to, false)
+		pts := alignBase + from.Seconds()
+		p.StartPTS = &pts
+		return p
+	}
+	f.plan(t, []stagedPartCoverage{at(0, 5*time.Second, 15*time.Second), at(1, 25*time.Second, 35*time.Second)},
+		[]gapSpan{
+			{FromMs: ms(15 * time.Second), ToMs: ms(25 * time.Second), Kind: gapKindLost, AfterPart: 0},
+			{FromMs: ms(35 * time.Second), Kind: gapKindTail, AfterPart: 1},
+		}, gapStart.Add(25*time.Hour))
+	f.filler.mux = func(context.Context, string, string) error { return errors.New("no space") }
+	f.look(t)
+	if reads != 2 {
+		t.Errorf("%d timestamps read for two parts, want 2", reads)
+	}
+	f.look(t)
+	if reads != 4 {
+		t.Errorf("%d timestamps read after a second look, want 4", reads)
+	}
+}
+
+// TestGapFillNeverQuotesAVodURL: a VOD's URLs carry tokens, and a transport
+// failure is a *url.Error that quotes the one it was for. Whichever request of
+// a look fails that way, neither the plan's reason nor any log line has it,
+// and the cause is still there to ask for.
+//
+// Mutants: the URL left in fetchRetry's error, or in any one of the three
+// lookups'; the cause dropped with the text.
+func TestGapFillNeverQuotesAVodURL(t *testing.T) {
+	gone := httptest.NewServer(http.NotFoundHandler())
+	base := gone.URL + "/SECRET/"
+	gone.Close()
+	fail := func(ctx context.Context) error {
+		_, err := gapFillFetch(ctx, base+"index-dvr.m3u8?token=SECRET")
+		return err
+	}
+	if _, ok := errors.AsType[*url.Error](fail(context.Background())); !ok {
+		t.Fatal("the test's failure is no *url.Error")
+	}
+	for name, breakIt := range map[string]func(f *gapFillFixture){
+		"vod lookup": func(f *gapFillFixture) {
+			f.filler.findVod = func(ctx context.Context, _ string, _, _ time.Time) (string, error) { return "", fail(ctx) }
+		},
+		"vod metadata": func(f *gapFillFixture) {
+			f.filler.vodInfo = func(ctx context.Context, _ string) (*twitch.TwitchVodInfo, error) { return nil, fail(ctx) }
+		},
+		"master playlist": func(f *gapFillFixture) {
+			f.filler.vodVariants = func(ctx context.Context, _ string) ([]twitch.TwitchHLSVariant, error) { return nil, fail(ctx) }
+		},
+		"media playlist":   func(f *gapFillFixture) { f.failFetch("index-dvr.m3u8", fail) },
+		"alignment":        func(f *gapFillFixture) { f.failFetch("/3.ts", fail) },
+		"a span's segment": func(f *gapFillFixture) { f.failFetch("/0.ts", fail) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newGapFillFixture(t)
+			f.alignSeam(0)
+			breakIt(f)
+			pts := alignBase + 25
+			f.lateVodPlan(t, &pts)
+			f.look(t)
+			p := f.row(t)
+			if p == nil || p.LastReason == "" {
+				t.Fatalf("plan %+v, want it waiting with a reason", p)
+			}
+			if said := p.LastReason + fmt.Sprint(f.log.lines()); strings.Contains(said, "SECRET") || strings.Contains(said, "://") {
+				t.Errorf("a VOD URL was written down: %s", said)
+			}
+		})
+	}
+
+	f := newGapFillFixture(t)
+	f.failFetch("/3.ts", fail)
+	_, err := f.filler.fetchRetry(context.Background(), "https://vod.example/chunked/3.ts")
+	if _, ok := errors.AsType[*url.Error](err); !ok {
+		t.Errorf("fetchRetry's error %v no longer holds its *url.Error", err)
+	}
+}
+
+// failFetch fails every fetch of a URL ending in suffix with fail's error.
+func (f *gapFillFixture) failFetch(suffix string, fail func(context.Context) error) {
+	serve := f.filler.fetch
+	f.filler.fetch = func(ctx context.Context, u string) ([]byte, error) {
+		if strings.HasSuffix(u, suffix) {
+			return nil, fail(ctx)
+		}
+		return serve(ctx, u)
+	}
+}
+
+// TestGapFillChecksItsPremisesBeforeAligning: an archive whose location is
+// unknown is kept without a segment read for it, and a filler that cannot read
+// timestamps is not run.
+//
+// Mutants: the location checked after the alignment (its temp segment lands in
+// the system's temp directory); startPTS left out of fill's guard (a panic).
+func TestGapFillChecksItsPremisesBeforeAligning(t *testing.T) {
+	pts := alignBase + 25
+
+	f := newGapFillFixture(t) // its startPTS fails the test when asked
+	if !f.db.UpdateJobFieldsIf("tw_1", database.StatusFinished, map[string]any{"output_file": ""}) {
+		t.Fatal("the job was not updated")
+	}
+	f.lateVodPlan(t, &pts)
+	f.look(t)
+	if o := f.outcome(t); o == nil || o.Reason != "the archive's location is unknown" {
+		t.Errorf("outcome %+v, want kept for the unknown location", o)
+	}
+
+	f = newGapFillFixture(t)
+	f.filler.startPTS = nil
+	f.lateVodPlan(t, &pts)
+	f.look(t)
+	if p := f.row(t); p == nil || p.LastReason != "no Twitch service to read the archive VOD with" {
+		t.Errorf("plan %+v, want it waiting for its service", p)
 	}
 }

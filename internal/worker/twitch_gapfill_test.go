@@ -230,6 +230,12 @@ func newGapFillFixture(t *testing.T) *gapFillFixture {
 			}
 			return os.WriteFile(out, append([]byte("MP4"), data...), 0o644)
 		},
+		// A plan without part timestamps is placed by the wall clock and
+		// reads none; a test whose plan has them replaces this (alignSeam).
+		startPTS: func(context.Context, string) (float64, error) {
+			t.Error("a timestamp was read for a plan without any")
+			return 0, errors.New("unexpected")
+		},
 	}
 	return f
 }
