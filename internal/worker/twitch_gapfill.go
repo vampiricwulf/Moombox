@@ -802,19 +802,14 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 	if pick == nil {
 		return nil, "the archive VOD offers no rendition"
 	}
-	body, err := f.fetchRetry(ctx, pick.URL)
+	vod, err := f.loadVodPlaylist(ctx, pick.URL)
 	if err != nil {
-		return nil, fmt.Sprintf("the archive VOD's media playlist could not be read (%v)", err)
+		return nil, err.Error()
 	}
-	parsed := engine.ParseHls(string(body), pick.URL)
-	if parsed == nil || parsed.Playlist == nil || len(parsed.Playlist.Segments) == 0 {
-		return nil, "the archive VOD's media playlist is empty"
-	}
-	if !parsed.Playlist.EndList {
+	if !vod.EndList {
 		return nil, "the archive VOD's playlist is not final yet"
 	}
-	segs := parsed.Playlist.Segments
-	offsets := vodSegmentOffsets(segs)
+	segs, offsets := vod.Segs, vod.Offsets
 
 	outDir, base := gapFillOutputLocation(job)
 	if outDir == "" {
