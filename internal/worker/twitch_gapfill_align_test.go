@@ -184,10 +184,9 @@ func TestPartOffsetProbesInitAndSegment(t *testing.T) {
 // createdAt throughout, so a part's wall-clock offset is 5.9 s past its exact
 // one.
 //
-// Mutants: the opening begun at the wall-clock offset or with the pad; the
-// hole begun without its 2 s, or at the previous part's start; the next part
-// looked up by index order instead of by the span's end; the tail given an
-// end short of the VOD's; a part without StartPTS placed by a zero timestamp;
+// Mutants: the opening begun with the pad; the hole begun without its 2 s, or
+// at the previous part's start; the next part looked up by index order instead
+// of by the span's end; the tail given an end short of the VOD's; a part without StartPTS placed by a zero timestamp;
 // the fallback without gapFillPad.
 func TestSpanRange(t *testing.T) {
 	const late = 5900 * time.Millisecond
@@ -532,7 +531,7 @@ func TestGapFillRetriesAFailedAlignment(t *testing.T) {
 // cannot read is planned without one, with a Debug line.
 //
 // Mutants: twitchMuxGapFillPlan not calling withStartPTS; a failed probe
-// dropping the plan or logged above Debug.
+// dropping the plan, or not logged.
 func TestTwitchMuxPlanReadsStartPTS(t *testing.T) {
 	ffmpegPath, _ := requireFFmpegTools(t)
 	log := &captureLogger{}
