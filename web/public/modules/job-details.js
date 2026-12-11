@@ -480,14 +480,16 @@ export class JobDetailsController {
     // The latency mode and the chat offset it suggests (owner ruling RV-19),
     // learnt at a capture's first extraction, so a row can gain it live.
     this.syncTextRow(content, "latency", "Latency:", latencyText(job));
-    if (job.gapFill?.state === "pending" && this.app.selectedJobId === job.id) {
-      this._fetchStagingFields(job.id);
-    }
-    // While the capture records, the fetched count moves with staging. Only
-    // the enriched job reads it off the disk, and this runs on every progress
-    // frame, so it asks again at most once per GAP_FILL_REASK_MS for a status.
-    if (job.gapFill?.state === "fetching" && this.app.selectedJobId === job.id) {
-      this._refreshFetchingGapFill(job);
+    // The state moves on the server: a pending plan ends, and a running
+    // capture's list of wanted stretches appears (often minutes in) and then
+    // fills. Only the enriched job reads it off the disk, and this runs on
+    // every progress frame, so each ask waits GAP_FILL_REASK_MS for a status.
+    if (this.app.selectedJobId === job.id) {
+      const recording = job.status === "Downloading" && job.platform === "twitch" && !job.isVod;
+      const state = job.gapFill?.state;
+      if (state === "pending" || state === "fetching" || (recording && !job.gapFill)) {
+        this._refreshGapFill(job);
+      }
     }
 
     // Update speed if present
@@ -1363,7 +1365,7 @@ export class JobDetailsController {
 
   /**
    * Note that the enriched job was asked for jobId under its current status,
-   * for _refreshFetchingGapFill's limit. Every ask counts, the open's included.
+   * for _refreshGapFill's limit. Every ask counts, the open's included.
    */
   _stampStagingAsk(jobId) {
     const job = this.app.jobs.find((j) => j.id === jobId) ||
@@ -1372,11 +1374,11 @@ export class JobDetailsController {
   }
 
   /**
-   * Ask the enriched job again for a fetching gap-fill, unless it was asked
+   * Ask the enriched job again for a gap-fill that can still change, unless it was asked
    * for under this status less than GAP_FILL_REASK_MS ago. A status change
    * is asked by _refreshFactsOnStatusChange, outside this limit.
    */
-  _refreshFetchingGapFill(job) {
+  _refreshGapFill(job) {
     const last = this._stagingAsk;
     if (last && last.key === `${job.id}\u0000${job.status}` && Date.now() - last.at < GAP_FILL_REASK_MS) return;
     this._fetchStagingFields(job.id);

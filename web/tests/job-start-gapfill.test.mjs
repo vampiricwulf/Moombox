@@ -131,9 +131,81 @@ test("the details dialog follows a pending gap-fill to its end", { skip }, async
   const { gapFill: _pending, ...raw } = h.app.jobs[0];
   h.app.details._preserveStagingFields(h.app.jobs, [raw]);
   h.app.jobs = [raw];
+  // The open's ask is under the ten-second limit: a frame inside it asks
+  // nothing, one after it does.
   h.app.details.updateJobDetails(raw);
   await h.flush();
+  assert.equal(field(h, "gap-fill"), "Gap-fill pending: 2 spans");
+  const realNow = Date.now;
+  Date.now = () => realNow() + 11_000;
+  try {
+    h.app.details.updateJobDetails(raw);
+    await h.flush();
+  } finally {
+    Date.now = realNow;
+  }
   assert.equal(field(h, "gap-fill"), gapFillText({ gapFill: state }));
+});
+
+// A pending plan's refresh is under the same limit as a fetching one.
+//
+// Mutant: the pending branch asking on every update again.
+test("the details dialog asks a pending gap-fill at most every ten seconds", { skip }, async () => {
+  const job = live({ id: "tw-4", platform: "twitch" });
+  let asks = 0;
+  const h = await harness.makeApp({ routes: { "GET /api/jobs/:id": () => { asks++; return { ...job, gapFill: { state: "pending", spans: 1 } }; } } });
+  h.app.jobs = [job];
+  h.app.selectedJobId = "tw-4";
+  h.el("details-dialog").open = true;
+  h.app.details.renderJobDetails(job);
+  await h.app.details._fetchStagingFields("tw-4");
+  for (let i = 0; i < 50; i++) {
+    const { gapFill: _g, ...raw } = h.app.jobs[0];
+    h.app.details._preserveStagingFields(h.app.jobs, [raw]);
+    h.app.jobs = [raw];
+    h.app.details.updateJobDetails(raw);
+  }
+  await h.flush();
+  assert.equal(asks, 1);
+});
+
+// A capture's list of wanted stretches appears minutes in: a Downloading
+// job whose first answer carried no gap-fill is asked again, under the limit.
+//
+// Mutants: a null gap-fill never re-asked; asked on every frame.
+test("the details dialog finds a gap-fill that appears while recording", { skip }, async () => {
+  const job = { ...inputs.JOBS.Downloading, id: "tw-5", platform: "twitch" };
+  let asks = 0;
+  let answer = null;
+  const h = await harness.makeApp({ routes: { "GET /api/jobs/:id": () => { asks++; return { ...job, gapFill: answer }; } } });
+  const realNow = Date.now;
+  let clock = 2_000_000;
+  Date.now = () => clock;
+  try {
+    h.app.jobs = [job];
+    h.app.selectedJobId = "tw-5";
+    h.el("details-dialog").open = true;
+    h.app.details.renderJobDetails(job);
+    await h.app.details._fetchStagingFields("tw-5");
+    assert.equal(field(h, "gap-fill"), null);
+    const frame = () => {
+      const { gapFill: _g, ...raw } = h.app.jobs[0];
+      h.app.details._preserveStagingFields(h.app.jobs, [raw]);
+      h.app.jobs = [raw];
+      h.app.details.updateJobDetails(raw);
+    };
+    for (let i = 0; i < 50; i++) { clock += 100; frame(); }
+    await h.flush();
+    assert.equal(asks, 1, "frames inside ten seconds asked again");
+    answer = { state: "fetching", spans: 1, done: 0 };
+    clock += 6_000;
+    frame();
+    await h.flush();
+    assert.equal(asks, 2);
+    assert.equal(field(h, "gap-fill"), "Gap-fill: 0 of 1 span fetched");
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 // The latency row (owner ruling RV-19): latencyText's value under
