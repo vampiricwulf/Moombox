@@ -1157,3 +1157,162 @@ func TestACommitWithUnlistedStagingWaits(t *testing.T) {
 		t.Error("gapfill/ is still there")
 	}
 }
+
+func planFileExists(staging string) bool {
+	_, err := os.Stat(filepath.Join(staging, gapFillDir, gapPlanFile))
+	return err == nil
+}
+
+// TestACommitRemovesThePlanFile: plan.json is written before the commit, so
+// once the commit has applied the file must go with it. Footage left in
+// gapfill/ (another broadcast's stretch here) keeps the folder, and a plan
+// file kept there would come back at boot after a failed settle and add the
+// committed stretches a second time. The fill's commit and the recovery of a
+// commit a crash cut off remove it too.
+//
+// Mutants: commit not removing the plan file (each case keeps it);
+// recoverCommit not removing it (the recovered case keeps it).
+func TestACommitRemovesThePlanFile(t *testing.T) {
+	foreign := func(t *testing.T, staging string) {
+		stageSpan(t, staging, stagedSpan{Span: finishLost, StreamStart: gapStart.Add(-time.Hour).Format(time.RFC3339),
+			VodID: "554", Variant: "chunked", VodFromSec: 39, VodToSec: 50}, "[x]")
+	}
+	t.Run("staged", func(t *testing.T) {
+		f, staging := stagedRig(t)
+		noTwitch(t, f)
+		f.plan(t, finishParts, []gapSpan{finishOpening}, gapStart.Add(25*time.Hour))
+		stageGap(t, staging, finishOpening, 0, 26, 26, "[o]", true)
+		foreign(t, staging)
+		if err := writeStagedPlan(staging, f.stored(t)); err != nil {
+			t.Fatal(err)
+		}
+		if !planFileExists(staging) {
+			t.Fatal("no plan.json to begin with")
+		}
+
+		f.lookAt(t, gapStart.Add(70*time.Minute))
+
+		if o := f.outcome(t); o == nil || o.State != GapFillFilled || o.Spans != 1 {
+			t.Fatalf("outcome %+v, want filled, 1 span", o)
+		}
+		if !gapDirExists(staging) {
+			t.Fatal("gapfill/ went with another broadcast's footage in it")
+		}
+		if planFileExists(staging) {
+			t.Error("plan.json is still there after the commit")
+		}
+	})
+	t.Run("fill", func(t *testing.T) {
+		f := newGapFillFixture(t)
+		staging := filepath.Join(t.TempDir(), "tw_1")
+		if err := os.MkdirAll(staging, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(staging, gapFillDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.filler.stagingDir = func(string) string { return staging }
+		lateStartPlan(t, f, gapStart.Add(25*time.Hour))
+		if err := writeStagedPlan(staging, f.stored(t)); err != nil {
+			t.Fatal(err)
+		}
+		if !planFileExists(staging) {
+			t.Fatal("no plan.json to begin with")
+		}
+
+		f.lookAt(t, gapStart.Add(70*time.Minute))
+
+		if o := f.outcome(t); o == nil || o.State != GapFillFilled {
+			t.Fatalf("outcome %+v, want filled", o)
+		}
+		if planFileExists(staging) {
+			t.Error("plan.json is still there after the fill's commit")
+		}
+	})
+	t.Run("recovered", func(t *testing.T) {
+		f, staging := stagedRig(t)
+		f.plan(t, finishParts, []gapSpan{finishOpening}, gapStart.Add(25*time.Hour))
+		stageGap(t, staging, finishOpening, 0, 26, 26, "[o]", true)
+		foreign(t, staging)
+		p := crashAfterRemoval(t, f, gapStart.Add(70*time.Minute))
+		// The file as the finalize wrote it, before any commit.
+		pre := *p
+		pre.Commit = nil
+		if err := writeStagedPlan(staging, &pre); err != nil {
+			t.Fatal(err)
+		}
+		noRecut(t, f)
+
+		f.lookAt(t, gapStart.Add(71*time.Minute))
+
+		if o := f.outcome(t); o == nil || o.State != GapFillFilled || o.Spans != 1 {
+			t.Fatalf("outcome %+v, want filled, 1 span", o)
+		}
+		if planFileExists(staging) {
+			t.Error("plan.json is still there after the commit was recovered")
+		}
+	})
+}
+
+// TestBootRefusesAPlanWhoseCommitTheJobHolds: the row was dropped after its
+// commit (the settle could not be written) and the pre-commit plan.json is
+// still in staging. The job holds a recovered part made after that plan's
+// finalize, so the plan is not restored: restored, it would be due at once
+// and cut the committed stretches again as duplicates. A recovered part
+// older than the plan (an earlier fill, kept through a re-finalize) is not
+// this plan's, and the plan comes back.
+//
+// Mutants: restoreStagedPlan not looking at the job's parts (the first case
+// restores); any recovered part refusing (the second case does not).
+func TestBootRefusesAPlanWhoseCommitTheJobHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		age      time.Duration // of the recovered part, against the plan's finalize
+		restored bool
+	}{
+		{"committed after the plan", time.Minute, false},
+		{"an earlier fill's part", -time.Hour, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, db := testWorkerSetup(t)
+			staging := finishWorkerJob(t, w, db, "tw_d", map[string]any{"status": database.StatusFinished, "download_started_at": gapStart.Format(time.RFC3339)})
+			ended := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+			plan := &twitchGapFillPlan{JobID: "tw_d", Login: "streamer", StreamStart: gapStart.Format(time.RFC3339),
+				EndedAt: ended.UTC().Format(time.RFC3339), Deadline: ended.Add(gapFillWindow).UTC().Format(time.RFC3339),
+				Spans: []gapSpan{{FromMs: ms(0), ToMs: ms(5 * time.Minute), Kind: gapKindLateStart, AfterPart: -1}}}
+			if err := writeStagedPlan(staging, plan); err != nil {
+				t.Fatal(err)
+			}
+			job, _ := db.GetJob("tw_d")
+			dir := job.OutputDirectory
+			recorded := filepath.Join(dir, "tw_d.mp4")
+			recovered := filepath.Join(dir, "tw_d - recovered1.mp4")
+			for _, p := range []string{recorded, recovered} {
+				if err := os.WriteFile(p, []byte("MP4"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			at := ended.Add(tc.age)
+			if err := os.Chtimes(recovered, at, at); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.ReplaceJobSegments("tw_d", []database.Segment{
+				{JobID: "tw_d", SegmentIndex: 0, UnixStart: gapStart.Unix(), Filename: filepath.Base(recovered), FilePath: recovered},
+				{JobID: "tw_d", SegmentIndex: 1, UnixStart: gapStart.Add(5 * time.Minute).Unix(), Filename: filepath.Base(recorded), FilePath: recorded},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			db.UpdateJobFields("tw_d", map[string]any{"output_file": recorded})
+
+			w.reclaimBootLeftovers()
+
+			g, _ := db.GetGapFill("tw_d")
+			if (g != nil) != tc.restored {
+				t.Fatalf("plan row restored = %v, want %v", g != nil, tc.restored)
+			}
+			if !stagedGapFootage(staging) {
+				t.Error("the boot sweep removed the staged footage")
+			}
+		})
+	}
+}

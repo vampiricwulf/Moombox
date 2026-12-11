@@ -71,6 +71,21 @@ func removeStagedPlan(stagingDir string) error {
 	return nil
 }
 
+// dropStagedPlan removes jobID's plan.json once a commit of its plan has
+// applied. The file was written before the commit and holds none, so if the
+// row were later dropped (a settle that cannot be written) the boot would
+// restore it, due at once, and add the committed stretches again. The staged
+// finish calls it under the job's staging claim; fill takes no claim.
+func (f *twitchGapFiller) dropStagedPlan(jobID string) {
+	stagingDir := f.jobStagingDir(jobID)
+	if stagingDir == "" {
+		return
+	}
+	if err := removeStagedPlan(stagingDir); err != nil {
+		f.logger.Warn("gap-fill: the plan file in staging could not be removed after the commit", "jobID", jobID, "err", err)
+	}
+}
+
 // stageGapFillPlan writes p to staging, or removes the file when there is no
 // plan. A failure is logged: the row is still written.
 func stageGapFillPlan(lg logger, jobID, stagingDir string, p *twitchGapFillPlan) {
@@ -122,6 +137,13 @@ func (w *DownloadWorker) restoreStagedPlan(job *database.Job, stagingDir string)
 	if p == nil || p.JobID != job.ID || !sameInstant(p.StreamStart, job.StreamStartTime) {
 		return false
 	}
+	if part := partCommittedSince(job, p); part != "" {
+		// The row was dropped after its commit (its settle could not be
+		// written): restored, it would add the same stretches again.
+		w.logger.Info("boot cleanup: not restoring a gap-fill plan from staging; the job already holds a recovered part made after it",
+			"jobID", job.ID, "part", part, "path", filepath.Join(stagingDir, gapFillDir))
+		return false
+	}
 	if err := saveTwitchGapFillPlan(w.db, p, time.Now()); err != nil {
 		w.logger.Warn("boot cleanup: the gap-fill plan in staging could not be restored", "jobID", job.ID, "err", err)
 		return false
@@ -129,6 +151,28 @@ func (w *DownloadWorker) restoreStagedPlan(job *database.Job, stagingDir string)
 	w.logger.Info("boot cleanup: restored a finished job's gap-fill plan from its staging",
 		"jobID", job.ID, "spans", len(p.Spans), "path", filepath.Join(stagingDir, gapFillDir, gapPlanFile))
 	return true
+}
+
+// partCommittedSince is the first of job's recovered parts that a commit of
+// p made, "" when there is none. A recovered part is one named as
+// recoveredPartPath names them, and it is p's when its file is no older than
+// p's finalize: one an earlier fill made, kept through a re-finalize, is
+// older. A part whose age cannot be read counts as p's, since a plan
+// restored over its own commit adds every stretch twice.
+func partCommittedSince(job *database.Job, p *twitchGapFillPlan) string {
+	ended, err := time.Parse(time.RFC3339, p.EndedAt)
+	for _, s := range job.Segments {
+		if !strings.Contains(s.Filename, " - recovered") {
+			continue
+		}
+		if err != nil {
+			return s.Filename
+		}
+		if fi, serr := os.Stat(s.FilePath); serr != nil || !fi.ModTime().Before(ended) {
+			return s.Filename
+		}
+	}
+	return ""
 }
 
 // claimGapFill is the filler's claim in production: the job's staging claim
@@ -232,6 +276,8 @@ func (f *twitchGapFiller) recoverCommit(plan *twitchGapFillPlan, job *database.J
 			f.cleanup(job.ID, stagingDir)
 		}
 	}
+	// A crash between the commit and its removal of plan.json left it.
+	f.dropStagedPlan(job.ID)
 	out := &gapFillOutcome{State: GapFillFilled, Spans: c.Parts}
 	if c.Staged {
 		sum := stagedSummary{folder: folder, why: c.Why, total: c.Total, made: c.Parts, partial: c.Partial, failed: c.Failed,

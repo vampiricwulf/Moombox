@@ -1485,6 +1485,7 @@ func (f *twitchGapFiller) commit(plan *twitchGapFillPlan, job *database.Job, mad
 		}
 		return fmt.Errorf("the job changed while its gap-fill ran")
 	}
+	f.dropStagedPlan(job.ID)
 	// A split archive's chapter list (owner decision FE-15) was laid on the
 	// parts as they stood; the recovered parts move every point after them.
 	madePaths := make(map[string]bool, len(made))
