@@ -188,10 +188,9 @@ func gapFillCutBackoff(failures int) time.Duration {
 	return min(d, time.Hour)
 }
 
-// gapFillPad widens each span on both sides before it is mapped onto the
-// VOD's segments: the live program date-times and the VOD's offset from the
-// broadcast's createdAt agree to within a second or so, and the owner's rule
-// is a small overlap over a hole (D17, timestamp mapping).
+// gapFillPad widens a span placed by the wall clock (one spanRange cannot
+// place exactly) on both sides before it is mapped onto the VOD's segments:
+// the owner's rule is a small overlap over a hole (D17, timestamp mapping).
 const gapFillPad = time.Second
 
 // gapFillSegmentAttempts is how many refusals (refusedVodSegment) make a VOD
@@ -208,14 +207,15 @@ var gapFillRetryPauses = []time.Duration{time.Second, 3 * time.Second, 10 * time
 // gapFillDriftLimit is how far the archive VOD's length may differ from the
 // broadcast's span (createdAt to the end the capture saw) before the VOD's
 // timeline is distrusted and nothing is cut from it (owner decision PR-R6).
-// The fill maps wall-clock time onto VOD offsets as "minus createdAt" and
-// pads each cut by gapFillPad: a VOD that dropped or gained time against
-// the wall clock (a broadcaster reconnect Twitch stitched over) is off by
-// that much at every span after it, and five seconds is past what the pad
-// and a segment boundary absorb. It is measured, and the fill skipped, only
-// when the broadcast's end is known (twitchGapFillPlan.EndKnown); otherwise
-// the drift is not measurable and only the coarse shorter-than-the-capture
-// check (gapFillTimelineSlack) applies.
+// A VOD that dropped or gained time against the wall clock (a broadcaster
+// reconnect Twitch stitched over) is off by that much at every span after it,
+// and five seconds is past what gapFillPad and a segment boundary absorb. The
+// broadcast's span is measured from the last part's exact offset where its
+// timestamp gives one, since the VOD itself starts up to some six seconds
+// after createdAt, and from createdAt otherwise. It is measured, and the fill
+// skipped, only when the broadcast's end is known (twitchGapFillPlan.EndKnown);
+// otherwise the drift is not measurable and only the coarse
+// shorter-than-the-capture check (gapFillTimelineSlack) applies.
 const gapFillDriftLimit = 5 * time.Second
 
 // newTwitchGapFillPlan builds the plan for a live capture that finalized at
@@ -274,6 +274,8 @@ type twitchGapFiller struct {
 	fetch func(ctx context.Context, url string) ([]byte, error)
 	// mux turns the cut span's MPEG-TS into the part's MP4.
 	mux func(ctx context.Context, tsPath, outPath string) error
+	// startPTS reads a media file's first timestamp (probeStartPTS).
+	startPTS func(ctx context.Context, path string) (float64, error)
 	// diskCritical reports the output volume at the disk_critical threshold
 	// (production: DownloadWorker.readOutputDisk's reading, the output half
 	// of what the backlog scheduler's admission gate closes on); nil never is.
@@ -304,6 +306,9 @@ func newTwitchGapFiller(db *database.Database, tw *twitch.Service, o *DownloadOr
 	if o != nil {
 		f.mux = func(ctx context.Context, tsPath, outPath string) error {
 			return o.mux().MuxCopy(ctx, tsPath, "", outPath)
+		}
+		f.startPTS = func(ctx context.Context, path string) (float64, error) {
+			return probeStartPTS(ctx, o.mux().FFprobePath(), path)
 		}
 	}
 	return f
@@ -682,14 +687,16 @@ type recoveredPart struct {
 // within a second or so.
 const gapFillTimelineSlack = time.Minute
 
-// coveredUntilMs is the latest end any part's coverage records (epoch ms), 0
-// for none.
-func coveredUntilMs(parts []stagedPartCoverage) int64 {
-	var end int64
-	for _, p := range parts {
-		end = max(end, p.Cov.EndMs)
+// lastCoveredPart is the part whose coverage ends last, nil when none records
+// an end.
+func lastCoveredPart(parts []stagedPartCoverage) *stagedPartCoverage {
+	var last *stagedPartCoverage
+	for i := range parts {
+		if p := &parts[i]; p.Cov.EndMs > 0 && (last == nil || p.Cov.EndMs > last.Cov.EndMs) {
+			last = p
+		}
 	}
-	return end
+	return last
 }
 
 // errSpanRefused is cutSpan's answer when the VOD refused every segment of
@@ -805,23 +812,51 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 	segs := parsed.Playlist.Segments
 	offsets := vodSegmentOffsets(segs)
 
-	// The mapping's premise is that the VOD's offset 0 is the broadcast's
-	// createdAt and that the VOD runs on with the wall clock. A VOD shorter
-	// than the stretch the capture itself covered breaks it — the VOD left
-	// something out, or does not start where the broadcast did — and every
-	// cut from it would hold the wrong footage, silently. Such a VOD is not
-	// used.
+	outDir, base := gapFillOutputLocation(job)
+	// unplaced ends a look whose VOD could not be aligned with the recording:
+	// for good when their timelines disagree, until a later look when a
+	// segment could not be fetched or read (a cut's kind of failure: the VOD
+	// was complete).
+	unplaced := func(err error) (*gapFillOutcome, string) {
+		if errors.Is(err, errVodMisaligned) {
+			f.logger.Info("gap-fill: the archive VOD's timestamps do not line up with the recording's, so its footage cannot be placed; the archive is kept as recorded",
+				"jobID", plan.JobID, "vodID", plan.VodID)
+			return kept(errVodMisaligned.Error())
+		}
+		plan.cutFailed = true
+		return nil, fmt.Sprintf("the archive VOD could not be aligned with the recording (%v)", err)
+	}
+
+	// covered is how far into the VOD the capture's own recording should
+	// reach: the last part's exact offset and its length, or, without a
+	// timestamp to place it by, its end against the broadcast's createdAt.
+	var covered int64
+	if last := lastCoveredPart(plan.Parts); last != nil {
+		covered = last.Cov.EndMs - start.UnixMilli()
+		if last.StartPTS != nil && last.Cov.StartMs > 0 {
+			at, err := f.stagedPartOffset(ctx, last, start, segs, offsets, outDir)
+			if err != nil {
+				return unplaced(err)
+			}
+			covered = int64((at + last.recordedSeconds()) * 1000)
+		}
+	}
+
+	// The mapping's premise is that the VOD runs on with the broadcast. A VOD
+	// shorter than the stretch the capture itself covered breaks it — the VOD
+	// left something out, or does not start where the broadcast did — and
+	// every cut from it would hold the wrong footage, silently. Such a VOD is
+	// not used.
 	vodMs := int64(offsets[len(offsets)-1] * 1000)
-	covered := coveredUntilMs(plan.Parts) - start.UnixMilli()
 	if covered > 0 && vodMs+gapFillTimelineSlack.Milliseconds() < covered {
 		f.logger.Info("gap-fill: the archive VOD is shorter than the capture's own recording, so its timeline cannot be placed; the archive is kept as recorded",
 			"jobID", plan.JobID, "vodID", plan.VodID, "vodSec", math.Round(float64(vodMs)/1000), "capturedSec", math.Round(float64(covered)/1000))
 		return kept("the archive VOD is shorter than the capture's own recording")
 	}
 	// The finer check (owner decision PR-R6): with the broadcast's end
-	// known, the VOD should run from createdAt to that end. The drift is
-	// logged with every fill, and past gapFillDriftLimit the VOD's timeline
-	// is not the wall clock's and nothing is cut from it.
+	// known, the VOD should run to that end. The drift is logged with every
+	// fill, and past gapFillDriftLimit the VOD's timeline is not the
+	// broadcast's and nothing is cut from it.
 	driftArgs := []any{"jobID", plan.JobID, "vodID", plan.VodID, "vodSec", roundTenth(float64(vodMs) / 1000)}
 	if plan.EndKnown && covered > 0 {
 		drift := time.Duration(vodMs-covered) * time.Millisecond
@@ -838,7 +873,6 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 	}
 	f.logger.Info("gap-fill: the archive VOD's length against the broadcast's", driftArgs...)
 
-	outDir, base := gapFillOutputLocation(job)
 	if outDir == "" {
 		f.logger.Warn("gap-fill: the archive's location is unknown; it is kept as recorded", "jobID", plan.JobID)
 		return kept("the archive's location is unknown")
@@ -846,19 +880,23 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 	release := claimOutputStem(job.ID, filepath.Join(outDir, base+" - recovered"))
 	defer release()
 
+	// Every span is placed before the first is cut, so a VOD that turns out
+	// misaligned for a later one leaves nothing to take back.
+	ranges := make([]vodRange, len(plan.Spans))
+	for i, sp := range plan.Spans {
+		if ranges[i], _, err = f.spanRange(ctx, sp, plan.Parts, start, segs, offsets, outDir); err != nil {
+			return unplaced(err)
+		}
+	}
+
 	var made []recoveredPart
 	undo := func() {
 		for _, p := range made {
 			_ = os.Remove(p.path)
 		}
 	}
-	startMs := start.UnixMilli()
-	for _, sp := range plan.Spans {
-		fromSec := float64(sp.FromMs-startMs)/1000 - gapFillPad.Seconds()
-		toSec := offsets[len(offsets)-1]
-		if sp.ToMs > 0 {
-			toSec = float64(sp.ToMs-startMs)/1000 + gapFillPad.Seconds()
-		}
+	for i, sp := range plan.Spans {
+		fromSec, toSec := ranges[i].From, ranges[i].To
 		first, last, ok := vodSegmentRange(offsets, max(fromSec, 0), toSec)
 		if !ok {
 			f.logger.Info("gap-fill: the archive VOD does not reach a lost span; it stays a gap",

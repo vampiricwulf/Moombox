@@ -1649,6 +1649,9 @@ sessionLoop:
 	if !isVod {
 		coverageFor(curStagingDir).close(false)
 		gapPlan = newTwitchGapFillPlan(jobCtx.Job, variant, stagedPartCoverages(jobCtx.StagingDir), outageFinalize, !outageFinalize, time.Now())
+		if gapPlan != nil {
+			gapPlan.Parts = withStartPTS(muxCtx, o.probeStagedStartPTS, jobCtx.StagingDir, gapPlan.Parts)
+		}
 	}
 
 	// Mux Twitch .ts → .mp4

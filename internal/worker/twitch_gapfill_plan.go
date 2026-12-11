@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -189,11 +190,14 @@ type gapSpan struct {
 // stagedPartCoverage is one part's coverage with the segment index its file
 // was muxed under. HasMedia reports that the part's dir held footage when the
 // plan was made (partHoldsMedia), so a part with footage and no coverage is
-// told from an empty one.
+// told from an empty one. StartPTS is the timestamp, in seconds, of the first
+// frame the file holds (withStartPTS), which places the part in the archive VOD
+// exactly; nil when it was never read, as in a plan an older build made.
 type stagedPartCoverage struct {
 	Index    int          `json:"index"`
 	Cov      partCoverage `json:"cov"`
 	HasMedia bool         `json:"hasMedia,omitempty"`
+	StartPTS *float64     `json:"startPts,omitempty"`
 }
 
 // gapSpansFor computes the spans a capture lacks from its parts' coverage (in
@@ -310,7 +314,7 @@ func stagedPartCoverages(stagingDir string) []stagedPartCoverage {
 // capture ran on is read back from the row (twitch_quality, the variant it
 // last recorded, and quality_preference) and the job context's snapshot of
 // the global selection settings, as newTwitchVariantInfo reads it.
-func (w *DownloadWorker) twitchMuxGapFillPlan(prior, job *database.Job, jobCtx *JobContext) *twitchGapFillPlan {
+func (w *DownloadWorker) twitchMuxGapFillPlan(ctx context.Context, prior, job *database.Job, jobCtx *JobContext) *twitchGapFillPlan {
 	if prior == nil || job == nil || jobCtx == nil || prior.Platform != "twitch" || prior.IsVod {
 		return nil
 	}
@@ -333,7 +337,11 @@ func (w *DownloadWorker) twitchMuxGapFillPlan(prior, job *database.Job, jobCtx *
 		variant.GapFillAdBreaks = twitchChannelGapFillAdBreaks(c.Channels, login)
 	})
 	tailOpen := twitchMuxTailOpen(prior)
-	return newTwitchGapFillPlan(job, variant, stagedPartCoverages(jobCtx.StagingDir), tailOpen, twitchMuxEndKnown(prior, tailOpen), time.Now())
+	plan := newTwitchGapFillPlan(job, variant, stagedPartCoverages(jobCtx.StagingDir), tailOpen, twitchMuxEndKnown(prior, tailOpen), time.Now())
+	if plan != nil {
+		plan.Parts = withStartPTS(ctx, w.orchestrator.probeStagedStartPTS, jobCtx.StagingDir, plan.Parts)
+	}
+	return plan
 }
 
 // twitchMuxEndKnown reports whether a live Twitch row muxed from its staging

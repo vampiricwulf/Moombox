@@ -413,17 +413,17 @@ func partOneStagingMedia(jobCtx *JobContext, segments []database.Segment) *Downl
 	if len(segments) == 0 || jobCtx.StagingDir == "" {
 		return nil
 	}
-	return discoverStagingMedia(partStagingDir(jobCtx, segments[0].SegmentIndex))
+	return discoverStagingMedia(partStagingDir(jobCtx.StagingDir, segments[0].SegmentIndex))
 }
 
-// partStagingDir is where the part at segment index idx was staged: the
-// job's staging root for part 0 (unless a seg_0 dir exists: rootIsPartZero),
-// else seg_<idx>.
-func partStagingDir(jobCtx *JobContext, idx int) string {
-	if idx == 0 && rootIsPartZero(jobCtx.StagingDir) {
-		return jobCtx.StagingDir
+// partStagingDir is where the part at segment index was staged: the job's
+// staging root for part 0 (unless a seg_0 dir exists: rootIsPartZero), else
+// seg_<index>.
+func partStagingDir(stagingDir string, index int) string {
+	if index == 0 && rootIsPartZero(stagingDir) {
+		return stagingDir
 	}
-	return filepath.Join(jobCtx.StagingDir, fmt.Sprintf("seg_%d", idx))
+	return filepath.Join(stagingDir, fmt.Sprintf("seg_%d", index))
 }
 
 // formatTargetDuration is the advertised per-segment duration of the format
@@ -539,7 +539,7 @@ func (o *DownloadOrchestrator) splitArchiveMissesAdvertisedAudio(ctx context.Con
 	missing := false
 	for i, seg := range segments {
 		advertised := false
-		for _, v := range readStagingRecord[bool](partStagingDir(jobCtx, seg.SegmentIndex), advertisedAudioFile) {
+		for _, v := range readStagingRecord[bool](partStagingDir(jobCtx.StagingDir, seg.SegmentIndex), advertisedAudioFile) {
 			advertised = advertised || v
 		}
 		if !advertised || seg.FilePath == "" {

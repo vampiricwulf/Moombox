@@ -721,7 +721,7 @@ func (w *DownloadWorker) muxJob(jobID string, failure func(error) string, bootRe
 		jobCtx.Refinalize = true
 		// Read from the staging's coverage before the mux reclaims it, kept
 		// once the row is Finished (owner decision D17).
-		gapPlan := w.twitchMuxGapFillPlan(prior, job, jobCtx)
+		gapPlan := w.twitchMuxGapFillPlan(ctx, prior, job, jobCtx)
 
 		// This mux takes the same download slot a queued job takes: a boot
 		// that finds N interrupted Muxing rows would otherwise start N
