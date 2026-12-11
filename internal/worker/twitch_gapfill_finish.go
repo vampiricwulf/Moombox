@@ -167,24 +167,17 @@ func (w *DownloadWorker) kickGapFills(jobID string) {
 
 // gapFillCommit is a commit of recovered parts as the plan's row records it,
 // written in the transaction that records the parts on the job (commit), so
-// a row that holds one is a commit that applied. The staged finish adds what
-// its outcome needs.
+// a row that holds one is a commit that applied: Parts is how many it added,
+// Dirs the staged spans' directory names under gapfill/ they were muxed
+// from. The staged finish adds what its outcome needs.
 type gapFillCommit struct {
-	Parts   []gapFillCommitPart `json:"parts"`
-	Staged  bool                `json:"staged,omitempty"`
-	Total   int                 `json:"total,omitempty"`
-	Partial int                 `json:"partial,omitempty"`
-	Failed  int                 `json:"failed,omitempty"`
-	Why     string              `json:"why,omitempty"`
-}
-
-// gapFillCommitPart is one part of a commit: the file, the unix second it
-// starts at, and the staged span's directory name under gapfill/ it was muxed
-// from ("" for a part cut from the VOD).
-type gapFillCommitPart struct {
-	Path  string `json:"path"`
-	Start int64  `json:"start"`
-	Dir   string `json:"dir,omitempty"`
+	Parts   int      `json:"parts"`
+	Dirs    []string `json:"dirs,omitempty"`
+	Staged  bool     `json:"staged,omitempty"`
+	Total   int      `json:"total,omitempty"`
+	Partial int      `json:"partial,omitempty"`
+	Failed  int      `json:"failed,omitempty"`
+	Why     string   `json:"why,omitempty"`
 }
 
 // recoverCommit finishes a look a crash cut off after its commit: it removes
@@ -198,14 +191,19 @@ func (f *twitchGapFiller) recoverCommit(plan *twitchGapFillPlan, job *database.J
 	stagingDir := f.jobStagingDir(job.ID)
 	folder := filepath.Join(stagingDir, gapFillDir)
 	dirs := map[string]bool{}
-	for _, p := range c.Parts {
-		if p.Dir != "" {
-			dirs[p.Dir] = true
-		}
+	for _, d := range c.Dirs {
+		dirs[d] = true
 	}
 	var read stagedGapRead
 	if stagingDir != "" {
 		read = readStagedSpans(stagingDir, plan.StreamStart)
+	}
+	if read.Err != nil {
+		// The committed spans cannot be told from the rest: settling now
+		// would keep footage already added as if it were not.
+		f.logger.Debug("gap-fill: the staged footage cannot be listed; the commit is recorded at the next sweep", "jobID", job.ID, "err", read.Err)
+		f.holdLastLook(plan, row, fmt.Sprintf("the staged footage in %s could not be listed (%v)", folder, read.Err))
+		return
 	}
 	var added []*stagedSpan
 	for _, s := range read.Spans {
@@ -234,9 +232,9 @@ func (f *twitchGapFiller) recoverCommit(plan *twitchGapFillPlan, job *database.J
 			f.cleanup(job.ID, stagingDir)
 		}
 	}
-	out := &gapFillOutcome{State: GapFillFilled, Spans: len(c.Parts)}
+	out := &gapFillOutcome{State: GapFillFilled, Spans: c.Parts}
 	if c.Staged {
-		sum := stagedSummary{folder: folder, why: c.Why, total: c.Total, made: len(c.Parts), partial: c.Partial, failed: c.Failed,
+		sum := stagedSummary{folder: folder, why: c.Why, total: c.Total, made: c.Parts, partial: c.Partial, failed: c.Failed,
 			unread: len(read.Unread)+len(read.Foreign) > 0}
 		out = sum.outcome(stagingDir != "" && stagedGapFootage(stagingDir))
 	}
@@ -562,9 +560,9 @@ func (f *twitchGapFiller) muxAll(ctx context.Context, spans []*stagedSpan, skip 
 	return made, added, nil, nil
 }
 
-// commitStaged commits made, then removes what it was muxed from: in that
-// order, and the commit is noted on the plan's row first, so a crash at any
-// point is read by recoverCommit and nothing is added twice.
+// commitStaged commits made, with the commit recorded on the plan's row in
+// the same transaction, then removes what it was muxed from: a crash after
+// the commit is read by recoverCommit, and nothing is added twice.
 func (f *twitchGapFiller) commitStaged(plan *twitchGapFillPlan, job *database.Job, stagingDir string, made []recoveredPart, added []*stagedSpan, sum stagedSummary) (*gapFillOutcome, string) {
 	for _, s := range added {
 		if !s.Complete {

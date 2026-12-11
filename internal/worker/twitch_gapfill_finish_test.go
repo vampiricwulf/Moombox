@@ -420,14 +420,14 @@ func TestCommitIsNotRepeatedAfterACrash(t *testing.T) {
 			f.plan(t, finishParts, tc.spans, gapStart.Add(25*time.Hour))
 			tc.stage(t, staging)
 			p := crashAfterRemoval(t, f, tc.at)
-			if p.Commit == nil || len(p.Commit.Parts) != 1 {
+			if p.Commit == nil || p.Commit.Parts != 1 {
 				t.Fatalf("the row holds commit %+v, want its one part", p.Commit)
 			}
 			if !tc.removed {
 				// A crash after the commit and before the removal: the
 				// staged span is still there.
 				s := stageGap(t, staging, finishOpening, 0, 26, 26, "[o]", true)
-				p.Commit.Parts[0].Dir = filepath.Base(s.dir)
+				p.Commit.Dirs = []string{filepath.Base(s.dir)}
 				if err := saveTwitchGapFillPlan(f.db, p, gapStart); err != nil {
 					t.Fatal(err)
 				}
@@ -1079,5 +1079,81 @@ func TestBootRemuxWithoutAUsablePlanFileStillPlansTheFootage(t *testing.T) {
 				t.Errorf("outcome %+v, want filled", p.Outcome)
 			}
 		})
+	}
+}
+
+// TestAFillCommitIsNotRepeatedAfterACrash: a plan with no staged footage,
+// whose parts fill cut from the VOD and committed, and a crash before the
+// plan settled. The commit is on the row, so the next look settles it filled
+// and cuts nothing again.
+//
+// Mutant: the fill's commit not written with its parts (the next look cuts
+// the opening again, a duplicate part).
+func TestAFillCommitIsNotRepeatedAfterACrash(t *testing.T) {
+	f := newGapFillFixture(t)
+	lateStartPlan(t, f, gapStart.Add(25*time.Hour))
+	var snap *database.GapFill
+	unsub := f.db.OnJobUpdate(func(j *database.Job) {
+		if snap == nil && j.ID == "tw_1" {
+			snap, _ = f.db.GetGapFill("tw_1")
+		}
+	})
+	f.lookAt(t, gapStart.Add(70*time.Minute))
+	unsub()
+	if snap == nil {
+		t.Fatalf("nothing was committed: %+v", f.outcome(t))
+	}
+	// The row as the crash left it: the commit recorded, no outcome.
+	if err := f.db.SaveGapFill(*snap); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := f.db.GetJob("tw_1")
+	noRecut(t, f)
+
+	f.lookAt(t, gapStart.Add(71*time.Minute))
+
+	job, _ := f.db.GetJob("tw_1")
+	if len(job.Segments) != len(before.Segments) || len(job.Segments) != 2 {
+		t.Errorf("parts %s, want the two already committed", partNames(job))
+	}
+	if o := f.outcome(t); o == nil || o.State != GapFillFilled || o.Spans != 1 {
+		t.Errorf("outcome %+v, want filled, 1 span", o)
+	}
+}
+
+// TestACommitWithUnlistedStagingWaits: a commit to recover, and gapfill/
+// cannot be listed. The spans it added cannot be told from the rest, so the
+// plan stays due, uncounted, and nothing is removed; once the listing works
+// the commit is recorded and the added span goes.
+//
+// Mutant: read.Err ignored (the plan settles naming footage left that was
+// added, and the span stays for good).
+func TestACommitWithUnlistedStagingWaits(t *testing.T) {
+	f, staging := stagedRig(t)
+	f.plan(t, finishParts, []gapSpan{finishOpening}, gapStart.Add(25*time.Hour))
+	stageGap(t, staging, finishOpening, 0, 26, 26, "[o]", true)
+	p := crashAfterRemoval(t, f, gapStart.Add(70*time.Minute))
+	s := stageGap(t, staging, finishOpening, 0, 26, 26, "[o]", true)
+	p.Commit.Dirs = []string{filepath.Base(s.dir)}
+	if err := saveTwitchGapFillPlan(f.db, p, gapStart); err != nil {
+		t.Fatal(err)
+	}
+	noRecut(t, f)
+	orig := readGapDir
+	t.Cleanup(func() { readGapDir = orig })
+	readGapDir = func(string) ([]os.DirEntry, error) { return nil, os.ErrPermission }
+
+	f.lookAt(t, gapStart.Add(71*time.Minute))
+
+	if r := f.row(t); r == nil || r.Attempts != 0 || r.CutFailures != 0 || r.Commit == nil {
+		t.Fatalf("plan %+v, want it due, uncounted, its commit kept", r)
+	}
+	readGapDir = orig
+	f.lookAt(t, gapStart.Add(72*time.Minute))
+	if o := f.outcome(t); o == nil || o.State != GapFillFilled || o.Spans != 1 || o.Reason != "" {
+		t.Errorf("outcome %+v, want filled, 1 span, nothing left", o)
+	}
+	if gapDirExists(staging) {
+		t.Error("gapfill/ is still there")
 	}
 }

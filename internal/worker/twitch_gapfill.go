@@ -82,11 +82,10 @@ type twitchGapFillPlan struct {
 	// (the staging busy, the volume full, the footage unlisted): the plan
 	// stays due, uncounted, and is never settled for it.
 	held bool
-	// Commit is a commit of recovered parts in flight, saved on the row
-	// before the parts are recorded and marked applied after: a look that
-	// finds it knows whether the parts are the job's already
-	// (recoverCommit), so nothing is added twice and nothing added is
-	// written off.
+	// Commit records the commit of recovered parts, written in the
+	// transaction that records them on the job: a look that finds it knows
+	// the parts are the job's already (recoverCommit), so nothing is added
+	// twice and nothing added is written off.
 	Commit *gapFillCommit `json:"commit,omitempty"`
 	// Outcome is set once the fill is over: the row then records it for the
 	// job's details (TwitchGapFillStateOf) and is no longer a plan to run.
@@ -1305,7 +1304,7 @@ func gapFillOutputLocation(job *database.Job) (dir, base string) {
 // size and first file updated to match. Only while the job is still Finished.
 func (f *twitchGapFiller) commit(plan *twitchGapFillPlan, job *database.Job, made []recoveredPart) error {
 	// The recorded parts are read fresh, and the job's status is checked by
-	// ReplaceJobSegmentsIf below, in the transaction that writes them: an
+	// ReplaceJobSegmentsWithGapFillIf below, in the transaction that writes them: an
 	// operator's re-run, reset or delete that lands while the fill ran is
 	// never written over.
 	fresh, err := f.db.GetJob(job.ID)
@@ -1396,9 +1395,11 @@ func (f *twitchGapFiller) commit(plan *twitchGapFillPlan, job *database.Job, mad
 	if plan.Commit == nil {
 		plan.Commit = &gapFillCommit{}
 	}
-	plan.Commit.Parts = plan.Commit.Parts[:0]
+	plan.Commit.Parts, plan.Commit.Dirs = len(made), nil
 	for _, p := range made {
-		plan.Commit.Parts = append(plan.Commit.Parts, gapFillCommitPart{Path: p.path, Start: p.span.FromMs / 1000, Dir: p.dir})
+		if p.dir != "" {
+			plan.Commit.Dirs = append(plan.Commit.Dirs, p.dir)
+		}
 	}
 	record, err := json.Marshal(plan)
 	if err != nil {
