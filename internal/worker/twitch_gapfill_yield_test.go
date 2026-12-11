@@ -47,6 +47,9 @@ func blockFetch(filler *twitchGapFiller, block string) *blockedLook {
 			b.returned.Store(true)
 			return []byte("[late]"), nil
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err // as a real request would
+		}
 		mu.Lock() // the fixture's fetch counts unguarded
 		defer mu.Unlock()
 		return orig(ctx, url)
@@ -240,6 +243,9 @@ func TestMuxInterruptsAGapDownload(t *testing.T) {
 	if got := recoveredParts(t, f.dir); len(got) > 0 {
 		t.Errorf("recovered parts %v added by the interrupted look", got)
 	}
+	if read := readStagedSpans(staging, gapStart.Format(time.RFC3339)); len(read.Spans) != 1 || read.Spans[0].Complete || read.Spans[0].NextSec != 20 {
+		t.Fatalf("staged after the Mux: %+v, want the opening partial, fetched to 20 s", read.Spans)
+	}
 
 	// The next look continues from the segment the cancel let through.
 	f.filler.fetch = look.unblocked
@@ -396,5 +402,38 @@ func TestADeleteJustBeforeTheDownloadIsSeen(t *testing.T) {
 	}
 	if !gapDirExists(staging) {
 		t.Error("the staged footage went")
+	}
+}
+
+// TestAWaitedClaimStopsAGapDownload: a verb that waited behind another
+// holder takes the claim through awaitStagingClaim, which stops a download
+// begun meanwhile and returns only after its end.
+//
+// Mutant: awaitStagingClaim taking the claim without yielding (it returns
+// while the download still runs).
+func TestAWaitedClaimStopsAGapDownload(t *testing.T) {
+	w, _ := testWorkerSetup(t)
+	dlCtx, end, ok := w.beginGapDownload(context.Background(), "tw_a")
+	if !ok {
+		t.Fatal("no download began")
+	}
+	var ended atomic.Bool
+	go func() {
+		<-dlCtx.Done()
+		time.Sleep(100 * time.Millisecond)
+		ended.Store(true)
+		end()
+	}()
+	release, ok := w.awaitStagingClaim(context.Background(), "tw_a", string(opResume), anyStagingClaim, true)
+	if !ok {
+		t.Fatal("the claim was not taken")
+	}
+	defer release()
+	if !ended.Load() {
+		end()
+		t.Error("the waited claim was handed over while the download still ran")
+	}
+	if got := gapDownloadYieldedTo(dlCtx); got != string(opResume) {
+		t.Errorf("the download gave way to %q, want the resume", got)
 	}
 }
