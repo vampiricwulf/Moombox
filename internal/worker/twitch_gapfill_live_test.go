@@ -26,7 +26,7 @@ import (
 // waits for the VOD to cover that moment, then asks partOffset (the code the
 // fetcher uses) where the part lies in the VOD. It asserts that placement
 // succeeds, lies within gapFillPtsMaxShift of the wall clock's guess, and that
-// the VOD segment it lands in carries the same timestamp, to within
+// two earlier VOD segments, which partOffset did not read, place it the same, to within
 // gapFillPtsTolerance. It also asserts the VOD passes the early fetch's
 // trust check (earlyVodVerdict).
 //
@@ -204,16 +204,29 @@ func TestLiveTwitchVodAlignsWithLive(t *testing.T) {
 		t.Errorf("the exact offset is %.1f s from the wall clock's, past the %.0f s limit", shift, gapFillPtsMaxShift)
 	}
 
-	// Read the VOD segment the part lands in on our own, and compare.
+	// Confirm with segments partOffset did not read: a timestamp less its
+	// segment's offset is the same all along the VOD, so earlier segments must
+	// give the same placement. Reading the segment it landed in would only
+	// repeat partOffset's own answer.
 	at := vodSegmentAt(pl.Offsets, exact)
-	vodPTS, err := f.vodSegmentPTS(ctx, pl.Segs[at], scratch)
-	if err != nil {
-		t.Skipf("the VOD segment at the placement could not be read to confirm it: %v", err)
+	checked := 0
+	for _, n := range []int{at - 1, at - 3} {
+		if n < 0 {
+			continue
+		}
+		vodPTS, err := f.vodSegmentPTS(ctx, pl.Segs[n], scratch)
+		if err != nil {
+			t.Logf("VOD segment %d could not be read to confirm the placement: %v", n, withoutURLs(err))
+			continue
+		}
+		checked++
+		diff := pl.Offsets[n] + ptsDelta(livePTS, vodPTS) - exact
+		t.Logf("VOD segment %d of %d: timestamp %.3f s, places the part %+.3f s from the answer", n, len(pl.Segs), vodPTS, diff)
+		if math.Abs(diff) > gapFillPtsTolerance {
+			t.Errorf("VOD segment %d places the part %.3f s from the answer, past the %.1f s tolerance", n, diff, gapFillPtsTolerance)
+		}
 	}
-	diff := pl.Offsets[at] + ptsDelta(livePTS, vodPTS) - exact
-	t.Logf("the VOD segment at the placement, %d of %d: timestamp %.3f s, differs from the placement by %+.3f s",
-		at, len(pl.Segs), vodPTS, diff)
-	if math.Abs(diff) > gapFillPtsTolerance {
-		t.Errorf("the VOD's timestamp at the placement is %.3f s from it, past the %.1f s tolerance", diff, gapFillPtsTolerance)
+	if checked == 0 {
+		t.Skip("no other VOD segment could be read to confirm the placement")
 	}
 }

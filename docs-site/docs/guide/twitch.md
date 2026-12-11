@@ -235,7 +235,7 @@ split. Moombox fills what is missing from the broadcast's archive VOD
   timing drifts more than 5 seconds from it. Segments Twitch has muted or
   will not serve are left as gaps.
 
-The job details show the state on a finished live Twitch job:
+The job details show the state on a live Twitch job:
 
 | Gap-fill line | Meaning |
 |---|---|
