@@ -1768,8 +1768,7 @@ func (w *DownloadWorker) cleanupStagingAfterMux(jobID, stagingDir string) {
 	case keepStagingForGapFill:
 		w.keepGapFootage(fresh, stagingDir)
 	case keepStagingForTail:
-		w.logger.Warn("preserving staging dir: recording tail incomplete; Resume will append the missing segments from the sidecar",
-			"path", stagingDir, "jobID", jobID)
+		w.warnTailKept(jobID, stagingDir)
 	case keepStagingChatOnly:
 		// Keep the chat capture, drop everything else: the media in here
 		// is already muxed into the output file, so shielding the whole
@@ -1791,21 +1790,40 @@ func (w *DownloadWorker) cleanupStagingAfterMux(jobID, stagingDir string) {
 	}
 }
 
-// keepGapFootage cuts a finished job's staging down to the Twitch gap footage
-// still to be added (keepStagingForGapFill), with the chat capture when that is
-// incomplete. This keep answers ahead of the tail and chat keeps and so has to
-// do their part: with an incomplete tail the recording is kept too, and nothing
-// is pruned.
+// keepGapFootage acts on keepStagingForGapFill after a mux: it prunes beside
+// the footage (pruneBesideGapFootage) and says what is kept. That keep answers
+// ahead of the tail keep, so an incomplete tail is reported here too.
 func (w *DownloadWorker) keepGapFootage(job *database.Job, stagingDir string) {
-	if !job.IncompleteTail {
-		if err := pruneToGapFill(stagingDir, job.ChatStatus == database.ChatIncomplete); err != nil {
-			w.logger.Warn("failed to prune staging dir down to the Twitch gap footage",
-				"path", stagingDir, "jobID", job.ID, "err", err)
-		}
+	w.pruneBesideGapFootage(job, stagingDir)
+	if job.IncompleteTail {
+		w.warnTailKept(job.ID, stagingDir)
 	}
 	w.logger.Info("keeping staged Twitch gap footage: it is waiting to be added to the finished job",
-		"path", filepath.Join(stagingDir, gapFillDir), "tailIncomplete", job.IncompleteTail,
+		"path", filepath.Join(stagingDir, gapFillDir),
 		"chatIncomplete", job.ChatStatus == database.ChatIncomplete, "jobID", job.ID)
+}
+
+// pruneBesideGapFootage cuts a finished job's staging down to the Twitch gap
+// footage still to be added, with the chat capture when that is incomplete, and
+// reports whether anything went. With an incomplete tail the recording is still
+// needed and nothing is pruned. The post-mux cleanup and the boot sweep share
+// it.
+func (w *DownloadWorker) pruneBesideGapFootage(job *database.Job, stagingDir string) bool {
+	if job.IncompleteTail {
+		return false
+	}
+	pruned, err := pruneToGapFill(stagingDir, job.ChatStatus == database.ChatIncomplete)
+	if err != nil {
+		w.logger.Warn("failed to prune staging dir down to the Twitch gap footage",
+			"path", stagingDir, "jobID", job.ID, "err", err)
+	}
+	return pruned
+}
+
+// warnTailKept is the line for staging kept for an incomplete tail.
+func (w *DownloadWorker) warnTailKept(jobID, stagingDir string) {
+	w.logger.Warn("preserving staging dir: recording tail incomplete; Resume will append the missing segments from the sidecar",
+		"path", stagingDir, "jobID", jobID)
 }
 
 // stagingKeep is what decideStagingCleanup concluded about a finalized job's
@@ -1856,7 +1874,7 @@ type stagingVerdict struct {
 // never on a looser copy of them. The shields are checked in the order the
 // cleanup has always checked them, so the Warn an operator reads names the
 // first that holds. fresh may be nil (the row read failed or the row is
-// gone): the tail and chat shields then do not apply, as they never did.
+// gone): the gap-footage, tail and chat shields then do not apply.
 // The orphan sweep derives its shield from this verdict (jobNeedsStaging),
 // lifting the expiring keeps on its age rule — so those two must stay LAST
 // here: a keep added after them could be hidden behind an expired one.
@@ -1920,16 +1938,17 @@ func decideStagingCleanup(db *database.Database, fresh *database.Job, jobID, sta
 // failures are collected, not fatal — the first is returned for the caller to
 // log, and anything that could not be removed simply stays.
 func keepOnlyChatCapture(dir string) error {
-	return pruneStaging(dir, false, true)
+	_, err := pruneStaging(dir, false, true)
+	return err
 }
 
 // pruneStaging deletes everything under a staging dir except gapfill/ at its
-// root (keepGap) and the chat capture at any depth (keepChat).
-func pruneStaging(dir string, keepGap, keepChat bool) error {
+// root (keepGap) and the chat capture at any depth (keepChat). pruned reports
+// whether anything went.
+func pruneStaging(dir string, keepGap, keepChat bool) (pruned bool, firstErr error) {
 	if dir == "" {
-		return nil
+		return false, nil
 	}
-	var firstErr error
 	note := func(err error) {
 		if firstErr == nil {
 			firstErr = err
@@ -1970,12 +1989,14 @@ func pruneStaging(dir string, keepGap, keepChat bool) error {
 			if err := os.Remove(child); err != nil {
 				note(err)
 				survived = true
+			} else {
+				pruned = true
 			}
 		}
 		return survived
 	}
 	prune(dir)
-	return firstErr
+	return pruned, firstErr
 }
 
 // isChatCaptureFile reports whether a staging file belongs to the chat

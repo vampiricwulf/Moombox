@@ -90,13 +90,15 @@ func writeFixtureFile(t *testing.T, path, body string) {
 // disk and cleanupStagingAfterMux's own decision (decideStagingCleanup) says
 // remove. Every shield that function has keeps the dir — and keeps ALL of it:
 // a chat-incomplete dir is not even pruned, that is the orphan sweep's to
-// offer — as do a missing archive, a non-Finished row, an active row, a dir
+// offer; only Twitch gap footage has the raw media beside it pruned, as the
+// cleanup does — as do a missing archive, a non-Finished row, an active row, a dir
 // with no row at all and a row that never downloaded anything (an import: its
 // archive says nothing about this dir). A removal is logged with its path and
 // a reason.
 //
-// Mutants: drop the missingArchiveFile check (the two missing-archive cases
-// are deleted); drop the Finished check (the Error row's staging is deleted);
+// Mutants: drop the boot prune (the raw media stays beside the gap footage), or
+// ignore the tail or chat in it; drop the missingArchiveFile check (the
+// missing-archive cases are deleted); drop the Finished check (the Error row's staging is deleted);
 // act on every verdict but the chat prune (the tail, aside, unmuxed-part and
 // unused-root cases are deleted); drop the download_started_at check (the
 // row that never downloaded has its staging deleted); drop decideStagingCleanup's tail, chat,
@@ -116,6 +118,7 @@ func TestBootSweepRemovesOnlyStagingTheCleanupWouldHave(t *testing.T) {
 		seg1         bool   // an unrecorded part 1 with media
 		imported     bool   // the row records no download of its own
 		gap          string // gapfill/: "" none, "staged", "torn" (its record unreadable) or "added"
+		pruned       bool   // the root media goes although the dir stays
 	}
 	for _, tc := range []struct {
 		name     string
@@ -131,8 +134,12 @@ func TestBootSweepRemovesOnlyStagingTheCleanupWouldHave(t *testing.T) {
 		{"a set-aside recording", fixture{status: database.StatusFinished, outputExists: true, root: []string{"video.mp4", "video.mp4.restart-1700000000"}}, false},
 		{"an unmuxed part", fixture{status: database.StatusFinished, outputExists: true, root: []string{"video_stream"}, seg1: true}, false},
 		{"an unused root recording", fixture{status: database.StatusFinished, outputExists: true, part: "present", root: []string{"video.mp4"}}, false},
-		{"gap footage waiting to be added", fixture{status: database.StatusFinished, outputExists: true, root: []string{"video.ts"}, gap: "staged"}, false},
-		{"gap footage under an unreadable record", fixture{status: database.StatusFinished, outputExists: true, root: []string{"video.ts"}, gap: "torn"}, false},
+		{"gap footage waiting to be added", fixture{status: database.StatusFinished, outputExists: true, root: []string{"video.ts"}, gap: "staged", pruned: true}, false},
+		{"gap footage, chat incomplete", fixture{status: database.StatusFinished, outputExists: true, chat: database.ChatIncomplete, root: []string{"video.ts"}, gap: "staged", pruned: true}, false},
+		{"gap footage, incomplete tail", fixture{status: database.StatusFinished, outputExists: true, tail: true, root: []string{"video.ts"}, gap: "staged"}, false},
+		{"gap footage beside an unmuxed part", fixture{status: database.StatusFinished, outputExists: true, root: []string{"video.ts"}, seg1: true, gap: "staged"}, false},
+		{"gap footage, the archive is missing", fixture{status: database.StatusFinished, root: []string{"video.ts"}, gap: "staged"}, false},
+		{"gap footage under an unreadable record", fixture{status: database.StatusFinished, outputExists: true, root: []string{"video.ts"}, gap: "torn", pruned: true}, false},
 		{"redundant: the gap footage was added", fixture{status: database.StatusFinished, outputExists: true, root: []string{"video.ts"}, gap: "added"}, true},
 		{"the archive is missing", fixture{status: database.StatusFinished, root: []string{"video.mp4"}}, false},
 		{"a part file is missing", fixture{status: database.StatusFinished, outputExists: true, part: "missing", root: []string{"video_stream"}}, false},
@@ -156,6 +163,7 @@ func TestBootSweepRemovesOnlyStagingTheCleanupWouldHave(t *testing.T) {
 				writeFixtureFile(t, filepath.Join(staging, "seg_1", "video_stream"), "\x00\x00\x00\x18ftypdash")
 			}
 			if tc.f.gap != "" {
+				writeFixtureFile(t, filepath.Join(staging, "chat.json"), "[]")
 				sp := stageSpan(t, staging, stagedSpan{Span: lostSpan(1_000, 9_000)}, "gap footage")
 				switch tc.f.gap {
 				case "torn":
@@ -197,6 +205,26 @@ func TestBootSweepRemovesOnlyStagingTheCleanupWouldHave(t *testing.T) {
 			if tc.wantGone {
 				if !log.deletionLogged(staging) {
 					t.Errorf("the removal of %s was not logged with its path and a reason: %v", staging, log.lines)
+				}
+				return
+			}
+			if tc.f.gap != "" {
+				if !fileExists(filepath.Join(staging, gapFillDir, "1", gapMediaFile)) {
+					t.Error("the gap footage was deleted")
+				}
+				wantChat := !tc.f.pruned || tc.f.chat == database.ChatIncomplete
+				if got := fileExists(filepath.Join(staging, "chat.json")); got != wantChat {
+					t.Errorf("chat.json kept = %v, want %v", got, wantChat)
+				}
+			}
+			if tc.f.pruned {
+				for _, n := range tc.f.root {
+					if fileExists(filepath.Join(staging, n)) {
+						t.Errorf("%s was kept beside the gap footage", n)
+					}
+				}
+				if !log.deletionLogged(staging) {
+					t.Errorf("the prune was not logged with its path and a reason: %v", log.lines)
 				}
 				return
 			}

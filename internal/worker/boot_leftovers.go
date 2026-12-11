@@ -40,7 +40,10 @@ var (
 //     records a download of its own (an imported row never ran one, so its
 //     archive says nothing about this dir). Its own cleanup did not run or
 //     did not finish — the process died between the Finished write and the
-//     RemoveAll, or Windows held a handle on a file in it.
+//     RemoveAll, or Windows held a handle on a file in it;
+//   - everything but the Twitch gap footage (and an incomplete chat capture) in
+//     such a dir, when that footage is all the cleanup would have kept
+//     (pruneBesideGapFootage).
 //
 // Every deletion is logged with its path and the reason. Anything that is not
 // provable — a job row that cannot be read or is gone, an archive that is not
@@ -135,7 +138,16 @@ func (w *DownloadWorker) reclaimJobLeftovers(jobID, stagingDir string) {
 			"path", stagingDir, "archive", missing, "jobID", jobID)
 		return
 	}
-	if decideStagingCleanup(w.db, job, jobID, stagingDir).keep != removeStaging {
+	switch decideStagingCleanup(w.db, job, jobID, stagingDir).keep {
+	case removeStaging:
+	case keepStagingForGapFill:
+		if w.pruneBesideGapFootage(job, stagingDir) {
+			w.logger.Info("boot cleanup: pruned a finished job's staging directory to its Twitch gap footage",
+				"path", stagingDir, "jobID", jobID,
+				"reason", "the job is Finished with its archive on disk, and only the gap footage (and an incomplete chat capture) is still needed")
+		}
+		return
+	default:
 		return
 	}
 	if err := os.RemoveAll(stagingDir); err != nil {

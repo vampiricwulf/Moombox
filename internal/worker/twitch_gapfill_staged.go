@@ -27,8 +27,8 @@ const (
 	gapFillDir   = "gapfill"
 	gapMediaFile = "media.bin"
 	gapSpanFile  = "span.json"
-	// gapDoneFile in gapfill/ says everything there was added to the job, so
-	// what is left of it is only waiting to be removed.
+	// gapDoneFile in gapfill/ says no unadded footage was left there, so what
+	// remains is only waiting to be removed.
 	gapDoneFile = "done"
 )
 
@@ -55,6 +55,9 @@ type stagedSpan struct {
 	Muted       int     `json:"muted,omitempty"`
 	MuxFails    int     `json:"muxFails,omitempty"`
 	Complete    bool    `json:"complete,omitempty"`
+	// Added: the job has this footage; what is left here only waits to be
+	// removed (removeAddedSpans).
+	Added bool `json:"added,omitempty"`
 	// Checked is the trust checks' result: VOD length, time since the
 	// broadcast's start, timestamp difference.
 	Checked string `json:"checked,omitempty"`
@@ -70,7 +73,7 @@ type stagedSpan struct {
 func createStagedSpan(stagingDir string, s stagedSpan) (*stagedSpan, error) {
 	root := filepath.Join(stagingDir, gapFillDir)
 	if gapFillDone(stagingDir) {
-		if err := removeGapFill(stagingDir); err != nil {
+		if err := finishGapRemoval(stagingDir); err != nil {
 			return nil, fmt.Errorf("clear added gap footage: %w", err)
 		}
 	}
@@ -102,7 +105,7 @@ func createStagedSpan(stagingDir string, s stagedSpan) (*stagedSpan, error) {
 // gapSpanDirs lists the stretches' directories. No gapfill/ is none.
 func gapSpanDirs(stagingDir string) ([]string, error) {
 	root := filepath.Join(stagingDir, gapFillDir)
-	entries, err := os.ReadDir(root)
+	entries, err := readGapDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -136,30 +139,68 @@ func readSpanRecord(dir string) (*stagedSpan, error) {
 	return s, nil
 }
 
-// readStagedSpans returns the usable stretches of the broadcast that began at
-// streamStart, by FromMs. Left out, and left on disk, are another broadcast's
-// and those whose record is unreadable or vouches for more media than is there.
-// Once the footage was added (gapDoneFile) there are none.
-func readStagedSpans(stagingDir, streamStart string) []*stagedSpan {
+// stagedGapRead is what readStagedSpans found.
+type stagedGapRead struct {
+	Spans []*stagedSpan // usable and not yet added, by FromMs
+	// Unread are directories whose media may be footage but whose record is
+	// missing, damaged, or vouches for media that is not there or cannot be
+	// checked. The cause may pass, so they are neither added nor deleted.
+	Unread []string
+	// Foreign are directories of another broadcast's footage, left out on
+	// purpose.
+	Foreign []string
+	Err     error // gapfill/ could not be listed: the rest is empty, not complete
+}
+
+// readStagedSpans reads the stretches waiting to be added to the broadcast that
+// began at streamStart, and reports what it left out. One marked added, and all
+// of them once the done marker is there, are no longer waiting.
+func readStagedSpans(stagingDir, streamStart string) stagedGapRead {
+	var out stagedGapRead
 	if gapFillDone(stagingDir) {
-		return nil
+		return out
 	}
-	dirs, _ := gapSpanDirs(stagingDir)
-	var out []*stagedSpan
+	dirs, err := gapSpanDirs(stagingDir)
+	if err != nil {
+		out.Err = err
+		return out
+	}
 	for _, dir := range dirs {
-		s, err := readSpanRecord(dir)
-		if err != nil || !sameInstant(s.StreamStart, streamStart) {
-			continue
+		s, footage := inspectSpanDir(dir)
+		switch {
+		case s == nil && footage:
+			out.Unread = append(out.Unread, dir)
+		case s == nil || s.Added:
+		case !sameInstant(s.StreamStart, streamStart):
+			out.Foreign = append(out.Foreign, dir)
+		default:
+			out.Spans = append(out.Spans, s)
 		}
-		if s.Bytes > 0 {
-			if fi, err := os.Stat(filepath.Join(dir, gapMediaFile)); err != nil || fi.Size() < s.Bytes {
-				continue
-			}
-		}
-		out = append(out, s)
 	}
-	sortStagedSpans(out)
+	sortStagedSpans(out.Spans)
 	return out
+}
+
+// inspectSpanDir judges one stretch's directory, for the reader and the keep
+// alike. s is its record, nil when that or the media it vouches for cannot be
+// relied on. footage says the directory holds media not yet added to the job,
+// or may: whatever cannot be read counts, since a no here gets it deleted.
+func inspectSpanDir(dir string) (s *stagedSpan, footage bool) {
+	s, err := readSpanRecord(dir)
+	if err == nil && (s.Added || s.Bytes == 0) {
+		return s, false
+	}
+	fi, statErr := statGapMedia(filepath.Join(dir, gapMediaFile))
+	if err == nil {
+		if statErr != nil || fi.Size() < s.Bytes {
+			return nil, true
+		}
+		return s, true
+	}
+	if os.IsNotExist(statErr) || statErr == nil && fi.Size() == 0 {
+		return nil, false // a directory killed before its first segment
+	}
+	return nil, true
 }
 
 func sortStagedSpans(spans []*stagedSpan) {
@@ -291,10 +332,8 @@ func gapFillDone(stagingDir string) bool {
 
 // stagedGapFootage reports whether staging holds fetched footage that was not
 // yet added to the job: the staging cleanup's keep (keepStagingForGapFill).
-//
-// A no here deletes the files, so whatever cannot be read counts as footage:
-// media whose record is missing or damaged, and a gapfill/ that cannot be
-// listed.
+// What cannot be read counts (inspectSpanDir), and so does a gapfill/ that
+// cannot be listed.
 func stagedGapFootage(stagingDir string) bool {
 	if gapFillDone(stagingDir) {
 		return false
@@ -303,37 +342,71 @@ func stagedGapFootage(stagingDir string) bool {
 	if err != nil {
 		return true
 	}
-	for _, dir := range dirs {
-		s, err := readSpanRecord(dir)
-		if err == nil {
-			if s.Bytes > 0 {
-				return true
-			}
-			continue
-		}
-		fi, err := os.Stat(filepath.Join(dir, gapMediaFile))
-		if err == nil && fi.Size() == 0 || os.IsNotExist(err) {
-			continue // a directory killed before its first segment
-		}
-		return true
-	}
-	return false
+	return slices.ContainsFunc(dirs, func(dir string) bool {
+		_, footage := inspectSpanDir(dir)
+		return footage
+	})
 }
 
 // pruneToGapFill deletes everything in a staging dir but gapfill/ and, with
-// keepChat, the chat capture.
-func pruneToGapFill(stagingDir string, keepChat bool) error {
+// keepChat, the chat capture. pruned reports whether anything went.
+func pruneToGapFill(stagingDir string, keepChat bool) (pruned bool, err error) {
 	return pruneStaging(stagingDir, true, keepChat)
 }
 
-// removeGapEntry is os.RemoveAll, a variable so a test can make a removal fail
-// the way a Windows handle does.
-var removeGapEntry = os.RemoveAll
+// removeGapEntry is os.RemoveAll, readGapDir lists gapfill/ and statGapMedia
+// reads its media's size: variables so a test can make each fail the way a
+// Windows handle does.
+var (
+	removeGapEntry = os.RemoveAll
+	readGapDir     = os.ReadDir
+	statGapMedia   = os.Stat
+)
 
-// removeGapFill deletes gapfill/ once its footage was added to the job. The
-// done marker is written first and goes last, so that a removal cut short is
-// not read as footage still to add.
-func removeGapFill(stagingDir string) error {
+// removeAddedSpans deletes the stretches that were added to the job, and no
+// other. Each is marked added in its own record first, so that one whose
+// removal is cut short is never read as footage again. When no unadded footage
+// is left, readable or not, the rest of gapfill/ goes too, plan files included.
+//
+// Footage left behind is not an error: stagedGapFootage tells the caller. An
+// error means a mark or a removal failed; the other stretches are still done.
+func removeAddedSpans(stagingDir string, added []*stagedSpan) error {
+	var errs []error
+	for _, s := range added {
+		errs = append(errs, s.removeAdded())
+	}
+	if !stagedGapFootage(stagingDir) {
+		errs = append(errs, finishGapRemoval(stagingDir))
+	}
+	return errors.Join(errs...)
+}
+
+// removeAdded marks s added and deletes its directory, the record last: media
+// that outlived it (a locked file) would read as footage without a record.
+func (s *stagedSpan) removeAdded() error {
+	s.Added = true
+	if err := s.save(); err != nil {
+		s.Added = false
+		return fmt.Errorf("mark the staged stretch added: %w", err)
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Name() != gapSpanFile {
+			if err := removeGapEntry(filepath.Join(s.dir, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return os.RemoveAll(s.dir)
+}
+
+// finishGapRemoval deletes gapfill/ when none of it is needed any more. The
+// done marker is written first and goes last, so a removal cut short is not
+// read as footage still to add.
+func finishGapRemoval(stagingDir string) error {
 	root := filepath.Join(stagingDir, gapFillDir)
 	if _, err := os.Stat(root); os.IsNotExist(err) {
 		return nil

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -97,18 +98,19 @@ func TestRemainingSpans(t *testing.T) {
 // longer wanted is still listed, and a damaged record's media is untouched.
 //
 // Mutants: sort by directory; drop the broadcast check, or compare its two
-// spellings as text; take the media's length on trust (the record that vouches
+// spellings as text; report nothing of what was left out, or mix another
+// broadcast's into it; take the media's length on trust (the record that vouches
 // for more than is there is listed); number a new directory by counting (it
 // collides with one already there).
 func TestReadStagedSpans(t *testing.T) {
 	dir := t.TempDir()
-	if got := readStagedSpans(dir, stagedStart); len(got) != 0 {
+	if got := readStagedSpans(dir, stagedStart); len(got.Spans)+len(got.Unread)+len(got.Foreign) != 0 || got.Err != nil {
 		t.Fatalf("spans read from an empty staging: %v", got)
 	}
 	late := stageSpan(t, dir, stagedSpan{Span: lostSpan(50_000, 60_000), VodID: "v1", Variant: "1080p60", Width: 1920, Height: 1080,
 		FPS: 60, VodFromSec: 48, VodToSec: 60, NextSec: 50, MapURI: "init.mp4", Duration: 2, RefusedSec: 1, Muted: 1, MuxFails: 2, Checked: "ok"}, "late")
 	early := stageSpan(t, dir, stagedSpan{Span: lostSpan(10_000, 20_000), Complete: true}, "early")
-	stageSpan(t, dir, stagedSpan{Span: lostSpan(1_000, 2_000), StreamStart: "2026-12-09T12:00:00Z"}, "other")
+	other := stageSpan(t, dir, stagedSpan{Span: lostSpan(1_000, 2_000), StreamStart: "2026-12-09T12:00:00Z"}, "other")
 	short := stageSpan(t, dir, stagedSpan{Span: lostSpan(30_000, 31_000)}, "short")
 	if err := os.Truncate(filepath.Join(short.dir, gapMediaFile), 2); err != nil {
 		t.Fatal(err)
@@ -118,10 +120,26 @@ func TestReadStagedSpans(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	unrecorded := filepath.Join(dir, gapFillDir, "9")
+	writeFixtureFile(t, filepath.Join(unrecorded, gapMediaFile), "footage")
+	locked := stageSpan(t, dir, stagedSpan{Span: lostSpan(34_000, 35_000)}, "locked")
+	denyMediaStat(t, locked.dir)
+	// Killed before its record: nothing is lost with it, so it is not reported.
+	if err := os.Mkdir(filepath.Join(dir, gapFillDir, "8"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, start := range []string{stagedStart, "2026-12-10T12:00:00+00:00"} {
-		got := readStagedSpans(dir, start)
+		read := readStagedSpans(dir, start)
+		got := read.Spans
 		if len(got) != 2 || !reflect.DeepEqual(got[0], early) || !reflect.DeepEqual(got[1], late) {
 			t.Fatalf("readStagedSpans(%s) = %+v, want the early then the late span", start, got)
+		}
+		wantUnread := []string{short.dir, torn.dir, unrecorded, locked.dir}
+		slices.Sort(wantUnread)
+		slices.Sort(read.Unread)
+		if !slices.Equal(read.Unread, wantUnread) || !slices.Equal(read.Foreign, []string{other.dir}) || read.Err != nil {
+			t.Errorf("left out: unread %v, foreign %v, err %v; want unread %v, foreign %s", read.Unread, read.Foreign, read.Err, wantUnread, other.dir)
 		}
 	}
 	if b, _ := os.ReadFile(filepath.Join(torn.dir, gapMediaFile)); string(b) != "torn" {
@@ -136,6 +154,10 @@ func TestReadStagedSpans(t *testing.T) {
 		if next.dir == used.dir {
 			t.Fatalf("a new span was given the used directory %s", used.dir)
 		}
+	}
+	denyListing(t)
+	if got := readStagedSpans(dir, stagedStart); got.Err == nil {
+		t.Error("a failed listing was not reported")
 	}
 }
 
@@ -158,7 +180,7 @@ func TestStagedSpanSurvivesAKillMidWrite(t *testing.T) {
 	}
 	f.Close()
 
-	got := readStagedSpans(dir, stagedStart)
+	got := readStagedSpans(dir, stagedStart).Spans
 	if len(got) != 1 || got[0].Bytes != 4 {
 		t.Fatalf("reopened spans = %+v, want one of 4 bytes", got)
 	}
@@ -285,6 +307,18 @@ func TestStagedGapFootage(t *testing.T) {
 		{"only the plan files", func(t *testing.T, dir string) {
 			writeFixtureFile(t, filepath.Join(dir, gapFillDir, "plan.json"), "{}")
 		}, false},
+		{"a span marked added", func(t *testing.T, dir string) {
+			stageSpan(t, dir, stagedSpan{Span: lostSpan(1, 9), Added: true}, "x")
+		}, false},
+		{"gapfill cannot be listed", func(t *testing.T, dir string) {
+			stageSpan(t, dir, stagedSpan{Span: lostSpan(1, 9)}, "x")
+			denyListing(t)
+		}, true},
+		{"media whose state cannot be read", func(t *testing.T, dir string) {
+			sp := stageSpan(t, dir, stagedSpan{Span: lostSpan(1, 9)}, "x")
+			writeFixtureFile(t, filepath.Join(sp.dir, gapSpanFile), "{")
+			denyMediaStat(t, sp.dir)
+		}, true},
 		{"added", func(t *testing.T, dir string) {
 			stageSpan(t, dir, stagedSpan{Span: lostSpan(1, 9)}, "x")
 			writeFixtureFile(t, filepath.Join(dir, gapFillDir, gapDoneFile), "")
@@ -300,57 +334,187 @@ func TestStagedGapFootage(t *testing.T) {
 	}
 }
 
-// TestRemoveGapFill: the marker is on disk before anything goes and outlives
-// everything else, so a removal cut short is never read as footage still to
-// add. A span staged after such a removal starts clean, since the old marker
-// would leave it unprotected.
+// TestRemoveAddedSpans: only the stretches that were added go, each marked in
+// its own record before anything of it is deleted; gapfill/ goes once nothing
+// unadded is left in it.
 //
-// Mutants: remove before the marker is written; remove the marker with the
-// rest (the cut-short case reads as footage again); createStagedSpan leaving an
-// old marker (the new span is not footage).
-func TestRemoveGapFill(t *testing.T) {
-	dir := t.TempDir()
-	if err := removeGapFill(dir); err != nil {
-		t.Fatalf("with no gapfill/: %v", err)
+// Mutants: delete before the mark; delete the record with or ahead of the media
+// (the interrupted case reads as footage again); return a marked span as
+// pending, or count it as footage; finish the removal while footage is left
+// (the some-added and unread cases lose it); never finish it; go on to delete a
+// span whose mark failed.
+func TestRemoveAddedSpans(t *testing.T) {
+	setup := func(t *testing.T) (dir string, one, two *stagedSpan) {
+		dir = t.TempDir()
+		one = stageSpan(t, dir, stagedSpan{Span: lostSpan(1_000, 9_000)}, "one")
+		two = stageSpan(t, dir, stagedSpan{Span: lostSpan(11_000, 19_000)}, "two")
+		writeFixtureFile(t, filepath.Join(dir, gapFillDir, "plan.json"), "{}")
+		writeFixtureFile(t, filepath.Join(dir, gapFillDir, "wanted.json"), "[]")
+		return dir, one, two
 	}
-	if _, err := os.Stat(filepath.Join(dir, gapFillDir)); !os.IsNotExist(err) {
-		t.Fatal("removeGapFill made a gapfill/ where there was none")
+	exists := func(path string) bool { _, err := os.Stat(path); return err == nil }
+	// kept checks that s and the plan files are whole and still count.
+	kept := func(t *testing.T, dir string, s *stagedSpan, media string) {
+		t.Helper()
+		if b, _ := os.ReadFile(filepath.Join(s.dir, gapMediaFile)); string(b) != media {
+			t.Errorf("the unadded media reads %q, want %q", b, media)
+		}
+		if !stagedGapFootage(dir) || gapFillDone(dir) {
+			t.Error("the unadded footage no longer counts")
+		}
+		if !exists(filepath.Join(dir, gapFillDir, "plan.json")) || !exists(filepath.Join(dir, gapFillDir, "wanted.json")) {
+			t.Error("the plan files went while footage was left")
+		}
 	}
-	first := stageSpan(t, dir, stagedSpan{Span: lostSpan(1_000, 9_000)}, "one")
-	second := stageSpan(t, dir, stagedSpan{Span: lostSpan(11_000, 19_000)}, "two")
-	done := filepath.Join(dir, gapFillDir, gapDoneFile)
 
+	t.Run("no gapfill", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := removeAddedSpans(dir, nil); err != nil || exists(filepath.Join(dir, gapFillDir)) {
+			t.Errorf("err %v, gapfill/ made: %v", err, exists(filepath.Join(dir, gapFillDir)))
+		}
+	})
+	t.Run("all added", func(t *testing.T) {
+		dir, one, two := setup(t)
+		if err := removeAddedSpans(dir, []*stagedSpan{one, two}); err != nil || exists(filepath.Join(dir, gapFillDir)) {
+			t.Errorf("err %v, gapfill/ left: %v", err, exists(filepath.Join(dir, gapFillDir)))
+		}
+	})
+	t.Run("some added", func(t *testing.T) {
+		dir, one, two := setup(t)
+		if err := removeAddedSpans(dir, []*stagedSpan{one}); err != nil || exists(one.dir) {
+			t.Errorf("err %v, the added span left: %v", err, exists(one.dir))
+		}
+		kept(t, dir, two, "two")
+		if got := readStagedSpans(dir, stagedStart); len(got.Spans) != 1 || got.Spans[0].dir != two.dir {
+			t.Errorf("pending = %+v, want the other span", got)
+		}
+	})
+	t.Run("a torn record beside it", func(t *testing.T) {
+		dir, one, two := setup(t)
+		writeFixtureFile(t, filepath.Join(two.dir, gapSpanFile), `{"span":`)
+		if err := removeAddedSpans(dir, readStagedSpans(dir, stagedStart).Spans); err != nil || exists(one.dir) {
+			t.Errorf("err %v, the added span left: %v", err, exists(one.dir))
+		}
+		kept(t, dir, two, "two")
+	})
+	t.Run("media that cannot be read beside it", func(t *testing.T) {
+		dir, one, two := setup(t)
+		denyMediaStat(t, two.dir)
+		if err := removeAddedSpans(dir, readStagedSpans(dir, stagedStart).Spans); err != nil || exists(one.dir) {
+			t.Errorf("err %v, the added span left: %v", err, exists(one.dir))
+		}
+		kept(t, dir, two, "two")
+	})
+	t.Run("gapfill cannot be listed", func(t *testing.T) {
+		dir, one, two := setup(t)
+		denyListing(t)
+		_ = removeAddedSpans(dir, []*stagedSpan{one})
+		kept(t, dir, two, "two")
+	})
+	t.Run("another broadcast's footage beside it", func(t *testing.T) {
+		dir, one, two := setup(t)
+		two.StreamStart = "2020-01-01T00:00:00Z"
+		if err := two.save(); err != nil {
+			t.Fatal(err)
+		}
+		if err := removeAddedSpans(dir, []*stagedSpan{one}); err != nil {
+			t.Fatal(err)
+		}
+		kept(t, dir, two, "two")
+	})
+	t.Run("interrupted after the mark", func(t *testing.T) {
+		dir, one, two := setup(t)
+		orig := removeGapEntry
+		t.Cleanup(func() { removeGapEntry = orig })
+		removeGapEntry = func(path string) error {
+			if s, err := readSpanRecord(one.dir); err != nil || !s.Added {
+				t.Errorf("%s was removed before its span was marked (%v)", path, err)
+			}
+			return errors.New("held open")
+		}
+		if err := removeAddedSpans(dir, []*stagedSpan{one}); err == nil {
+			t.Error("a failed removal reported no error")
+		}
+		removeGapEntry = orig
+		if !exists(filepath.Join(one.dir, gapMediaFile)) {
+			t.Fatal("the fixture did not interrupt the removal")
+		}
+		if got := readStagedSpans(dir, stagedStart); len(got.Spans) != 1 || got.Spans[0].dir != two.dir || len(got.Unread) != 0 {
+			t.Errorf("pending = %+v, want the other span alone", got)
+		}
+		kept(t, dir, two, "two")
+		// With the other span added too, the marked leftover keeps nothing.
+		if err := removeAddedSpans(dir, []*stagedSpan{two}); err != nil || exists(filepath.Join(dir, gapFillDir)) {
+			t.Errorf("err %v, gapfill/ left: %v", err, exists(filepath.Join(dir, gapFillDir)))
+		}
+	})
+	t.Run("the mark cannot be written", func(t *testing.T) {
+		dir, one, two := setup(t)
+		one.Duration = math.NaN() // JSON has no NaN, so the record cannot be saved
+		if err := removeAddedSpans(dir, []*stagedSpan{one, two}); err == nil {
+			t.Error("a failed mark reported no error")
+		}
+		kept(t, dir, one, "one")
+		if one.Added || exists(two.dir) {
+			t.Errorf("failed span marked: %v; the other span left: %v", one.Added, exists(two.dir))
+		}
+	})
+}
+
+// TestGapRemovalCutShort: the done marker is on disk before the directory is
+// emptied and goes last, and a span staged after such a removal starts clean,
+// since the old marker would leave it unprotected.
+//
+// Mutants: empty gapfill/ before the marker is written; remove the marker with
+// the rest; createStagedSpan leaving an old marker (the new span is not
+// footage).
+func TestGapRemovalCutShort(t *testing.T) {
+	dir := t.TempDir()
+	one := stageSpan(t, dir, stagedSpan{Span: lostSpan(1_000, 9_000)}, "one")
+	plan := filepath.Join(dir, gapFillDir, "plan.json")
+	writeFixtureFile(t, plan, "{}")
 	orig := removeGapEntry
 	t.Cleanup(func() { removeGapEntry = orig })
 	removeGapEntry = func(path string) error {
-		if !fileExists(done) {
-			t.Errorf("%s was removed before the marker was written", path)
+		if path != plan {
+			return orig(path)
 		}
-		if path == first.dir {
-			return errors.New("held open")
+		if !gapFillDone(dir) {
+			t.Error("the plan was removed before the marker was written")
 		}
-		return orig(path)
+		return errors.New("held open")
 	}
-	if err := removeGapFill(dir); err == nil {
+	if err := removeAddedSpans(dir, []*stagedSpan{one}); err == nil {
 		t.Fatal("a failed removal reported no error")
 	}
 	removeGapEntry = orig
-	if _, err := os.Stat(second.dir); !os.IsNotExist(err) {
-		t.Error("one failed removal stopped the others")
-	}
-	if !fileExists(done) || stagedGapFootage(dir) || len(readStagedSpans(dir, stagedStart)) != 0 {
+	if !gapFillDone(dir) || stagedGapFootage(dir) {
 		t.Error("a removal cut short reads as footage still to add")
 	}
-
 	fresh := stageSpan(t, dir, stagedSpan{Span: lostSpan(21_000, 29_000)}, "three")
-	if got := readStagedSpans(dir, stagedStart); !stagedGapFootage(dir) || len(got) != 1 || got[0].Span != fresh.Span {
+	if got := readStagedSpans(dir, stagedStart).Spans; !stagedGapFootage(dir) || len(got) != 1 || got[0].Span != fresh.Span {
 		t.Errorf("after an old marker: footage %v, spans %+v; want the new span alone", stagedGapFootage(dir), got)
 	}
-	if err := removeGapFill(dir); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, gapFillDir)); !os.IsNotExist(err) {
-		t.Error("gapfill/ is still there")
+}
+
+// denyListing makes every listing of gapfill/ fail, as a sharing violation does.
+func denyListing(t *testing.T) {
+	t.Helper()
+	orig := readGapDir
+	t.Cleanup(func() { readGapDir = orig })
+	readGapDir = func(string) ([]os.DirEntry, error) { return nil, os.ErrPermission }
+}
+
+// denyMediaStat makes reading the state of the media in dir fail.
+func denyMediaStat(t *testing.T, dir string) {
+	t.Helper()
+	orig := statGapMedia
+	t.Cleanup(func() { statGapMedia = orig })
+	statGapMedia = func(path string) (os.FileInfo, error) {
+		if filepath.Dir(path) == dir {
+			return nil, os.ErrPermission
+		}
+		return orig(path)
 	}
 }
 
@@ -453,23 +617,53 @@ func TestCleanupKeepsOnlyTheGapFootage(t *testing.T) {
 }
 
 // TestCleanupNamesTheGapFootageFolder: the line the cleanup leaves in the log
-// names the folder, the only account of it until the footage is added.
+// names the folder, the only account of it until the footage is added. With an
+// incomplete tail the operator is told of that too, since Resume needs it.
 //
-// Mutant: name the staging directory instead.
+// Mutants: name the staging directory instead; drop the tail's Warn, or log it
+// for every gap keep.
 func TestCleanupNamesTheGapFootageFolder(t *testing.T) {
-	w, db, log, base := bootSweepWorker(t)
-	if _, err := db.AddJob(&database.Job{ID: "j-gaplog", VideoID: "j-gaplog", Status: database.StatusFinished}); err != nil {
-		t.Fatal(err)
-	}
-	staging := filepath.Join(base, "j-gaplog")
-	stageSpan(t, staging, stagedSpan{Span: lostSpan(1_000, 9_000)}, "gap footage")
-	w.cleanupStagingAfterMux("j-gaplog", staging)
-	for _, line := range log.lines {
-		if msg, _ := line[0].(string); strings.Contains(msg, "waiting to be added") && slices.Contains(line, any(filepath.Join(staging, gapFillDir))) {
-			return
+	for _, tail := range []bool{false, true} {
+		w, db, log, base := bootSweepWorker(t)
+		if _, err := db.AddJob(&database.Job{ID: "j-gaplog", VideoID: "j-gaplog", Status: database.StatusFinished}); err != nil {
+			t.Fatal(err)
+		}
+		db.UpdateJobFields("j-gaplog", map[string]any{"incomplete_tail": tail})
+		staging := filepath.Join(base, "j-gaplog")
+		stageSpan(t, staging, stagedSpan{Span: lostSpan(1_000, 9_000)}, "gap footage")
+		w.cleanupStagingAfterMux("j-gaplog", staging)
+		logged := func(text, path string) bool {
+			return slices.ContainsFunc(log.lines, func(line []any) bool {
+				msg, _ := line[0].(string)
+				return strings.Contains(msg, text) && slices.Contains(line, any(path))
+			})
+		}
+		if !logged("waiting to be added", filepath.Join(staging, gapFillDir)) {
+			t.Errorf("tail %v: no line names the folder: %v", tail, log.lines)
+		}
+		if got := logged("recording tail incomplete", staging); got != tail {
+			t.Errorf("tail %v: incomplete-tail line logged = %v", tail, got)
 		}
 	}
-	t.Errorf("no line names the folder: %v", log.lines)
+}
+
+// TestClearedTailStagingSaysGapFootagePruned: the end-of-stream tail pass says
+// the directory was pruned, as it does for an incomplete chat.
+//
+// Mutant: drop the case ("kept" is logged for a directory just emptied of its
+// recording).
+func TestClearedTailStagingSaysGapFootagePruned(t *testing.T) {
+	w, db, _, base := bootSweepWorker(t)
+	if _, err := db.AddJob(&database.Job{ID: "j-gaptail", VideoID: "j-gaptail", Status: database.StatusFinished}); err != nil {
+		t.Fatal(err)
+	}
+	staging := filepath.Join(base, "j-gaptail")
+	stageSpan(t, staging, stagedSpan{Span: lostSpan(1_000, 9_000)}, "gap footage")
+	writeFixtureFile(t, filepath.Join(staging, "video.ts"), "raw")
+	got := w.cleanClearedTailStaging("j-gaptail", staging)
+	if !strings.HasPrefix(got, "pruned to the Twitch gap footage") || fileExists(filepath.Join(staging, "video.ts")) {
+		t.Errorf("cleanClearedTailStaging = %q", got)
+	}
 }
 
 // TestOrphanSweepKeepsGapFootage: the orphan list leaves out a Finished job's
