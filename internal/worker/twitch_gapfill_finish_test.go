@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -266,8 +267,9 @@ func TestOneCommitWaitsForTheTail(t *testing.T) {
 // plan with staged footage waits, before its deadline and after it, and is
 // looked at again within three hours. Nothing is added onto the full volume.
 //
-// Mutants: the finish muxing onto a full volume (parts added before the
-// deadline); the last look settling the plan.
+// Mutant: the finish's disk hold removed (parts are added onto a full volume
+// and the plan settles). Step's own hold of the last look is not pinned here:
+// the finish's hold covers that look too.
 func TestAFullDiskNeverEndsAStagedPlan(t *testing.T) {
 	f, staging := stagedRig(t)
 	noTwitch(t, f)
@@ -525,7 +527,8 @@ func TestBootRemuxTakesTheStagedPlan(t *testing.T) {
 // the sweep adds the opening without asking Twitch.
 //
 // Mutants: the staged footage pruned by the Mux's cleanup; a tail planned for
-// a cancelled capture.
+// a cancelled capture; the production filler without its staging directory
+// (nothing is added); no cleanup after the add (the staging stays).
 func TestMuxOfACancelledCaptureAddsItsStagedOpening(t *testing.T) {
 	w, db := testWorkerSetup(t)
 	t.Cleanup(w.Stop)
@@ -545,13 +548,26 @@ func TestMuxOfACancelledCaptureAddsItsStagedOpening(t *testing.T) {
 		t.Fatalf("plan %+v, want the opening alone", p)
 	}
 
-	f := newGapFillFixture(t)
-	f.db, f.filler.db = db, db
-	noTwitch(t, f)
-	f.filler.stagingDir = func(string) string { return staging }
+	// The worker's own filler, with only Twitch and the muxer replaced: its
+	// staging directory, claim and cleanup are production's.
+	filler := w.newTwitchGapFiller()
+	filler.findVod = func(context.Context, string, time.Time, time.Time) (string, error) {
+		t.Error("the archive VOD was looked up")
+		return "", errors.New("unexpected")
+	}
+	filler.mux = func(_ context.Context, ts, out string) error {
+		data, err := os.ReadFile(ts)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(out, append([]byte("MP4"), data...), 0o644)
+	}
 	row, _ := db.GetGapFill("tw_c")
-	f.filler.step(context.Background(), *row, time.Now())
+	filler.step(context.Background(), *row, time.Now())
 
+	if _, err := os.Stat(staging); !os.IsNotExist(err) {
+		t.Errorf("the staging directory is still there once its footage was added: %v", err)
+	}
 	j, _ = db.GetJob("tw_c")
 	if len(j.Segments) != 2 || !strings.HasSuffix(j.Segments[0].Filename, " - recovered1.mp4") {
 		t.Fatalf("parts %s, want the staged opening, then the recording", partNames(j))
@@ -690,5 +706,194 @@ func TestAPanickingLookKeepsTheStagedFootage(t *testing.T) {
 	}
 	if !stagedGapFootage(staging) {
 		t.Error("the staged footage is gone after a panic")
+	}
+}
+
+// TestALastLookHoldsOnAFailureInPassing: at the last look a request fails as
+// the device goes offline. The partial span is not added as it stands: the
+// plan stays pending, as fill's last look does, for the VOD may still supply
+// the rest.
+//
+// Mutant: the last look committing on any failure (the partial opening is
+// added and the plan settles).
+func TestALastLookHoldsOnAFailureInPassing(t *testing.T) {
+	f, staging := stagedRig(t)
+	online := true
+	f.filler.online = func() bool { return online }
+	f.filler.vodInfo = func(context.Context, string) (*twitch.TwitchVodInfo, error) {
+		online = false
+		return nil, errors.New("connection reset")
+	}
+	f.plan(t, []stagedPartCoverage{covPart(0, 25*time.Second, time.Minute, false)}, []gapSpan{finishOpening}, gapStart.Add(25*time.Hour))
+	stageGap(t, staging, finishOpening, 0, 26, 10, "[v0]", false)
+
+	f.lookAt(t, gapStart.Add(26*time.Hour))
+
+	if f.row(t) == nil {
+		t.Fatalf("the plan settled on a failure in passing: %+v", f.outcome(t))
+	}
+	if job, _ := f.db.GetJob("tw_1"); len(job.Segments) != 0 {
+		t.Errorf("parts %s added", partNames(job))
+	}
+}
+
+// TestAFullStagingVolumeHoldsTheFetch: with the staging volume critically
+// full a partial span is not continued, and the last look does not add it as
+// it stands either: the plan waits.
+//
+// Mutant: the staging check removed (the fetch fails to write and the last
+// look adds the partial span).
+func TestAFullStagingVolumeHoldsTheFetch(t *testing.T) {
+	f, staging := stagedRig(t)
+	f.filler.stagingCritical = func() bool { return true }
+	f.plan(t, []stagedPartCoverage{covPart(0, 25*time.Second, time.Minute, false)}, []gapSpan{finishOpening}, gapStart.Add(25*time.Hour))
+	s := stageGap(t, staging, finishOpening, 0, 26, 10, "[v0]", false)
+
+	f.lookAt(t, gapStart.Add(26*time.Hour))
+
+	if f.row(t) == nil {
+		t.Fatalf("the plan settled on a full staging volume: %+v", f.outcome(t))
+	}
+	if got := stagedMedia(t, s); got != "[v0]" {
+		t.Errorf("staged media %q, want it untouched", got)
+	}
+	if f.fetched != 0 {
+		t.Errorf("%d fetches onto a full staging volume", f.fetched)
+	}
+}
+
+// TestARefusedClaimLeavesThePlanDue: the job's staging is busy (a Mux, a
+// chapter import, a run queued). The look adds nothing and counts nothing:
+// the plan stays due as it was. claimGapFill refuses while another operation
+// holds the claim and while a run of the job is queued.
+//
+// Mutants: a refusal counted as a failed look (Attempts or the next look
+// moves); claimGapFill ignoring a queued run.
+func TestARefusedClaimLeavesThePlanDue(t *testing.T) {
+	f, staging := stagedRig(t)
+	noTwitch(t, f)
+	f.filler.claim = func(string) (func(), error) { return nil, fmt.Errorf("%w (mux in progress)", ErrStagingBusy) }
+	f.plan(t, finishParts, []gapSpan{finishOpening}, gapStart.Add(25*time.Hour))
+	stageGap(t, staging, finishOpening, 0, 26, 26, "[o]", true)
+	before, _ := f.db.GetGapFill("tw_1")
+
+	f.lookAt(t, gapStart.Add(70*time.Minute))
+
+	after, _ := f.db.GetGapFill("tw_1")
+	p := f.row(t)
+	if p == nil || p.Attempts != 0 || p.CutFailures != 0 || after.NextCheckAt != before.NextCheckAt {
+		t.Errorf("plan %+v due %s, want it uncounted and due at %s", p, after.NextCheckAt, before.NextCheckAt)
+	}
+	if job, _ := f.db.GetJob("tw_1"); len(job.Segments) != 0 {
+		t.Errorf("parts %s added without the claim", partNames(job))
+	}
+
+	w, _ := testWorkerSetup(t)
+	release, err := w.claimJobOperation("tw_q", opMux)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.claimGapFill("tw_q"); !errors.Is(err, ErrStagingBusy) {
+		t.Errorf("claimGapFill beside a Mux: %v, want ErrStagingBusy", err)
+	}
+	release()
+	w.queue.Enqueue("tw_q", database.StatusUpcoming)
+	if rel, err := w.claimGapFill("tw_q"); !errors.Is(err, ErrStagingBusy) {
+		if rel != nil {
+			rel()
+		}
+		t.Errorf("claimGapFill of a queued job: %v, want ErrStagingBusy", err)
+	}
+	if w.stagingClaimed("tw_q") {
+		t.Error("a refused claimGapFill kept the claim")
+	}
+}
+
+// TestUnreadAndForeignFootageIsKept: beside a complete span, staging holds a
+// directory whose record is damaged and one of another broadcast. Neither is
+// added nor deleted, and the outcome names the folder that keeps them.
+//
+// Mutants: the reason not naming the folder when only unread or foreign
+// directories are left; the removal clearing gapfill/ regardless.
+func TestUnreadAndForeignFootageIsKept(t *testing.T) {
+	f, staging := stagedRig(t)
+	noTwitch(t, f)
+	f.plan(t, finishParts, []gapSpan{finishOpening}, gapStart.Add(25*time.Hour))
+	stageGap(t, staging, finishOpening, 0, 26, 26, "[o]", true)
+	foreign := stageSpan(t, staging, stagedSpan{Span: finishLost, StreamStart: "2026-09-30T12:00:00Z", VodID: "444", Variant: "chunked",
+		VodFromSec: 39, VodToSec: 50}, "[f]")
+	damaged := stageSpan(t, staging, stagedSpan{Span: finishLost, StreamStart: gapStart.Format(time.RFC3339), VodID: "555", Variant: "chunked",
+		VodFromSec: 39, VodToSec: 50}, "[d]")
+	if err := os.WriteFile(filepath.Join(damaged.dir, gapSpanFile), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	f.lookAt(t, gapStart.Add(70*time.Minute))
+
+	job, _ := f.db.GetJob("tw_1")
+	if len(job.Segments) != 2 {
+		t.Fatalf("parts %s, want the opening and the recording", partNames(job))
+	}
+	for _, s := range []*stagedSpan{foreign, damaged} {
+		if _, err := os.Stat(filepath.Join(s.dir, gapMediaFile)); err != nil {
+			t.Errorf("%s was removed: %v", s.dir, err)
+		}
+	}
+	if o := f.outcome(t); o == nil || o.State != GapFillFilled || !strings.Contains(o.Reason, filepath.Join(staging, gapFillDir)) {
+		t.Errorf("outcome %+v, want filled, naming the gapfill folder", o)
+	}
+}
+
+// TestStagedMediaMuxesWithFFmpeg: the production muxer takes an MPEG-TS
+// saved as media.bin, whose name says nothing of its format, and writes a
+// playable MP4.
+//
+// Mutant: none in Go; it pins the assumption that FFmpeg probes the content,
+// without which every staged span would fail to mux.
+func TestStagedMediaMuxesWithFFmpeg(t *testing.T) {
+	ffmpegPath, ffprobePath := requireFFmpegTools(t)
+	dir := t.TempDir()
+	media := filepath.Join(dir, gapMediaFile)
+	gen := exec.Command(ffmpegPath, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=160x120:rate=10",
+		"-c:v", "mpeg2video", "-f", "mpegts", media)
+	if out, err := gen.CombinedOutput(); err != nil {
+		t.Fatalf("making the TS: %v: %s", err, out)
+	}
+	w, _ := testWorkerSetup(t)
+	f := w.newTwitchGapFiller()
+	out := filepath.Join(dir, "x - recovered1.mp4")
+	if err := f.mux(context.Background(), media, out); err != nil {
+		t.Fatalf("mux of media.bin: %v", err)
+	}
+	probe, err := exec.Command(ffprobePath, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", out).Output()
+	if err != nil || !strings.Contains(string(probe), "video") {
+		t.Errorf("the MP4 has no video stream: %q, %v", probe, err)
+	}
+}
+
+// TestBootRemuxIgnoresAnotherBroadcastsPlanFile: a plan.json whose broadcast
+// start is not the job's is not taken by the boot re-mux, and goes.
+//
+// Mutant: the boot re-mux taking any plan file (the other broadcast's plan
+// becomes the job's row).
+func TestBootRemuxIgnoresAnotherBroadcastsPlanFile(t *testing.T) {
+	w, db := testWorkerSetup(t)
+	t.Cleanup(w.Stop)
+	staging := finishWorkerJob(t, w, db, "tw_o", map[string]any{"status": database.StatusMuxing, "error": ""})
+	if err := writeStagedPlan(staging, &twitchGapFillPlan{JobID: "tw_o", Login: "streamer", StreamStart: "2026-09-30T12:00:00Z",
+		Spans: []gapSpan{{FromMs: ms(0), ToMs: ms(5 * time.Minute), Kind: gapKindLateStart, AfterPart: -1}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := w.muxJob("tw_o", muxActionFailure, true); err != nil {
+		t.Fatal(err)
+	}
+	w.wg.Wait()
+
+	if p := storedPlan(t, db, "tw_o"); p != nil {
+		t.Errorf("plan %+v taken from another broadcast's file", p)
+	}
+	if readStagedPlan(staging) != nil {
+		t.Error("the other broadcast's plan file is still there")
 	}
 }

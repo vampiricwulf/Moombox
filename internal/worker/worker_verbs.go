@@ -737,7 +737,9 @@ func (w *DownloadWorker) muxJob(jobID string, failure func(error) string, bootRe
 			// at boot: the plan it wrote beside its staged footage is the
 			// one (twitch_gapfill_finish.go).
 			if gapPlan == nil && bootRemux {
-				gapPlan = readStagedPlan(jobCtx.StagingDir)
+				if p := readStagedPlan(jobCtx.StagingDir); p != nil && p.JobID == jobID && sameInstant(p.StreamStart, job.StreamStartTime) {
+					gapPlan = p
+				}
 			}
 			// And the file follows what this mux keeps, so the boot never
 			// restores a plan the mux dropped.

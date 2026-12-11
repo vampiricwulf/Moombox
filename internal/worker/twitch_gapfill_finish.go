@@ -228,6 +228,13 @@ func (f *twitchGapFiller) finishStaged(ctx context.Context, plan *twitchGapFillP
 	// footage the settled plan never adds.
 	committed, _ := committedSpans(job, plan.Spans, read.Spans)
 	if work := stagedWork(plan.Spans, read.Spans); committed == 0 && len(work) > 0 {
+		if f.stagingCritical != nil && f.stagingCritical() {
+			// The rest would be fetched into staging, and a fetch that
+			// cannot write would end the last look with less than the VOD
+			// still holds.
+			plan.held = true
+			return nil, "the staging volume is critically full"
+		}
 		done, unusable, reason := f.completeStaged(ctx, plan, job, stagingDir, read.Spans, work)
 		switch {
 		case ctx.Err() != nil:
@@ -237,6 +244,18 @@ func (f *twitchGapFiller) finishStaged(ctx context.Context, plan *twitchGapFillP
 		case !done && !lastLook:
 			return nil, reason
 		case !done:
+			// The last look adds what is staged on the VOD's own answer
+			// (not listed, still recording, not final). A request that
+			// failed in passing may be an outage the connectivity monitor
+			// has not read yet: as step does for fill, the look waits once
+			// and holds if the device turns out offline.
+			if (plan.unreached || plan.cutFailed) && !f.outlastsPassingFailure(ctx) {
+				if ctx.Err() != nil {
+					return nil, ""
+				}
+				plan.held = true
+				return nil, reason
+			}
 			why = reason
 		}
 	}
@@ -262,6 +281,24 @@ func (f *twitchGapFiller) finishStaged(ctx context.Context, plan *twitchGapFillP
 		f.cleanup(job.ID, stagingDir)
 	}
 	return out, reason
+}
+
+// outlastsPassingFailure reports whether the device is still online after
+// the pause the fetch retries add up to, so a failed request at the last look
+// was not an outage just beginning. False when offline or ctx ended.
+func (f *twitchGapFiller) outlastsPassingFailure(ctx context.Context) bool {
+	if f.offline() {
+		return false
+	}
+	pause := f.pause
+	if pause == nil {
+		pause = gapFillPause
+	}
+	var wait time.Duration
+	for _, d := range gapFillRetryPauses {
+		wait += d
+	}
+	return pause(ctx, wait) && !f.offline()
 }
 
 // stagedWork is what is left to fetch at the finish: every staged span not
