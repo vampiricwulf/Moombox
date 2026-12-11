@@ -8,6 +8,7 @@
 // everywhere.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import { liveEdgeText, gapFillText } from "../public/modules/utils.js";
 
@@ -23,6 +24,20 @@ const inputs = jsdomMissing ? null : await import("./fixtures/app-render-inputs.
 const skip = jsdomMissing || false;
 
 after(() => harness?.teardownAll());
+
+// The line is one sentence in two languages: the Go half of this fixture is
+// internal/tui TestGapFillLineParity.
+const GAP_FILL_PARITY = JSON.parse(readFileSync(new URL("./fixtures/gap-fill-line-parity.json", import.meta.url), "utf8"));
+
+// Mutants: the fetching state left out (a running capture shows no line); the
+// total or the done count swapped; "span" plural for one; a fetching state with
+// nothing wanted drawn.
+test("gapFillText matches Go over the fixture", () => {
+  assert.ok(GAP_FILL_PARITY.cases.length >= 10);
+  for (const c of GAP_FILL_PARITY.cases) {
+    assert.equal(gapFillText({ gapFill: c.gapFill }), c.want, c.name);
+  }
+});
 
 const REASON = "the stream had been live longer than YouTube keeps its segments (~120 h)";
 
@@ -137,4 +152,67 @@ test("the details dialog shows the latency mode and its suggested chat offset", 
   assert.equal(field(h, "latency"), "Low latency, suggested chat offset 7 s");
   h.app.details.updateJobDetails(live({ latencyMode: "unstated" }));
   assert.equal(field(h, "latency"), "Not stated by YouTube");
+});
+
+// While the capture records, the enriched job's fetching state moves with
+// every stretch fetched, but only GET /api/jobs/{id} reads it off the disk and
+// progress updates arrive many times a second: the dialog asks again at most
+// once per ten seconds for the same job and status, and at once for a new
+// status.
+//
+// Mutants: no re-ask while fetching (the count never moves); a re-ask on every
+// update (a disk read per progress frame); the limit keyed on the job alone
+// (a status change waits out the ten seconds); the open's own fetch not
+// counted (a second ask at once).
+test("the details dialog re-asks a fetching gap-fill at most every ten seconds", { skip }, async () => {
+  const job = { ...inputs.JOBS.Downloading, id: "tw-3", platform: "twitch" };
+  let asks = 0;
+  let state = { state: "fetching", spans: 2, done: 0 };
+  const h = await harness.makeApp({ routes: { "GET /api/jobs/:id": () => { asks++; return { ...job, gapFill: state }; } } });
+  const realNow = Date.now;
+  let clock = 1_000_000;
+  Date.now = () => clock;
+  try {
+    h.app.jobs = [job];
+    h.app.selectedJobId = "tw-3";
+    h.el("details-dialog").open = true;
+    h.app.details.renderJobDetails(job);
+    await h.app.details._fetchStagingFields("tw-3");
+    assert.equal(asks, 1);
+    assert.equal(field(h, "gap-fill"), "Gap-fill: 0 of 2 spans fetched");
+
+    const progress = () => {
+      const { gapFill: _kept, ...raw } = h.app.jobs[0];
+      h.app.details._preserveStagingFields(h.app.jobs, [raw]);
+      h.app.jobs = [raw];
+      h.app.details.updateJobDetails(raw);
+    };
+    for (let i = 0; i < 50; i++) { clock += 100; progress(); }
+    await h.flush();
+    assert.equal(asks, 1, "five seconds of progress frames asked again");
+
+    state = { state: "fetching", spans: 2, done: 1 };
+    clock += 6_000;
+    progress();
+    await h.flush();
+    assert.equal(asks, 2);
+    assert.equal(field(h, "gap-fill"), "Gap-fill: 1 of 2 spans fetched");
+    for (let i = 0; i < 50; i++) { clock += 100; progress(); }
+    await h.flush();
+    assert.equal(asks, 2, "a second ask inside ten seconds of the last");
+
+    // A new status asks at once, outside the limit.
+    state = { state: "filled", spans: 2 };
+    const { gapFill: _f, ...raw } = h.app.jobs[0];
+    h.app.details._preserveStagingFields(h.app.jobs, [raw]);
+    raw.status = "Finished";
+    raw.watched = false;
+    h.app.jobs = [raw];
+    h.app.details.updateJobDetails(raw);
+    await h.flush();
+    assert.equal(asks, 3);
+    assert.equal(field(h, "gap-fill"), "Gap-fill: filled 2 spans");
+  } finally {
+    Date.now = realNow;
+  }
 });

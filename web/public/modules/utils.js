@@ -1481,14 +1481,16 @@ export function unusedRecordingText(kept) {
 }
 
 /**
- * gapFillText is the job-details line for a Finished live Twitch job's
- * archive-VOD gap-fill (owner decision PR-R5), from the job API's gapFill
- * field (worker.GapFillState): "Gap-fill pending: 2 spans, until <time>"
+ * gapFillText is the job-details line for a live Twitch job's archive-VOD
+ * gap-fill (owner decision PR-R5), from the job API's gapFill field
+ * (worker.GapFillState): "Gap-fill: 1 of 2 spans fetched" while the capture
+ * records, then "Gap-fill pending: 2 spans, until <time>"
  * while it waits (with why, when a look said), then "Filled 2 spans" or
  * "Kept as recorded: <reason>". "" for a job with none. until renders in the
  * viewer's locale, as the dialog's other timestamps do. The TUI's twin is
- * gapFillLine (internal/tui/job_details.go).
- * @param {{gapFill?: {state: string, spans?: number, until?: string, reason?: string}}} job
+ * gapFillLine (internal/tui/job_details.go); web/tests/fixtures/
+ * gap-fill-line-parity.json checks the two.
+ * @param {{gapFill?: {state: string, spans?: number, done?: number, until?: string, reason?: string}}} job
  * @returns {string}
  */
 export function gapFillText(job) {
@@ -1497,6 +1499,9 @@ export function gapFillText(job) {
   const spans = Number(g.spans) || 0;
   const n = `${spans} span${spans === 1 ? "" : "s"}`;
   switch (g.state) {
+    case "fetching":
+      if (spans === 0) return "";
+      return `Gap-fill: ${Number(g.done) || 0} of ${n} fetched`;
     case "pending": {
       const until = g.until && !isNaN(Date.parse(g.until)) ? `, until ${new Date(g.until).toLocaleString()}` : "";
       return `Gap-fill pending: ${n}${until}${g.reason ? ` (${g.reason})` : ""}`;

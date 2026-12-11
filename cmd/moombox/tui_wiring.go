@@ -376,11 +376,15 @@ func (s *runState) runTUI() {
 		if err != nil || job == nil {
 			return nil
 		}
-		g := worker.TwitchGapFillStateOf(s.db, job)
+		var base string
+		s.configStore.Read(func(c *config.MoomboxConfig) {
+			base = c.Paths.EffectiveStagingDir()
+		})
+		g := worker.TwitchGapFillStateOf(s.db, job, base)
 		if g == nil {
 			return nil
 		}
-		return &tui.GapFillView{State: g.State, Spans: g.Spans, Until: g.Until, Reason: g.Reason}
+		return &tui.GapFillView{State: g.State, Spans: g.Spans, Done: g.Done, Until: g.Until, Reason: g.Reason}
 	}
 	app.JobSetAsideArchives = func(jobID string) []tui.SetAsideArchiveEntry {
 		job, err := s.db.GetJob(jobID)

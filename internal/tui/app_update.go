@@ -33,6 +33,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.handleSetAsideReask(msg)
 	case setAsideSelectMsg:
 		a.handleSetAsideSelect(msg)
+	case gapFillMsg:
+		a.handleGapFill(msg)
+	case gapFillReaskMsg:
+		a.handleGapFillReask(msg)
 	default:
 		_, cmd = a.update(msg)
 	}
@@ -2024,13 +2028,80 @@ func (a *App) handleSetAsideSelect(msg setAsideSelectMsg) {
 	a.setAsideCmds = append(a.setAsideCmds, a.setAsideProbeCmd(a.setAsideJobID, a.setAsideGen))
 }
 
-// gapFillFor is job's gap-fill for the details panel: asked of JobGapFill
-// only for a Finished live Twitch job, the only kind that has one.
+// gapFillAskInterval is the most often JobGapFill is asked about one job and
+// status: updateSelectedJob runs on every progress update, and the answer for
+// a running capture reads staging. The dashboard's twin is GAP_FILL_REASK_MS
+// (web/public/modules/job-details.js). A variable so a test need not wait ten
+// seconds; production never assigns it.
+var gapFillAskInterval = 10 * time.Second
+
+// gapFillFor is job's gap-fill for the details panel: the last answer, and
+// never a disk read. JobGapFill is asked in a command, only for a Downloading
+// or Finished live Twitch job, the only kinds that have one: at once when the
+// job or its status changes, then at most once per gapFillAskInterval. A
+// refresh held back by that limit leaves one settle tick, so the state a
+// quiet job ends in is read too.
 func (a *App) gapFillFor(job *database.Job) *GapFillView {
-	if job == nil || a.JobGapFill == nil || job.Platform != "twitch" || job.IsVod || job.Status != database.StatusFinished {
+	if job == nil || a.JobGapFill == nil || job.Platform != "twitch" || job.IsVod ||
+		(job.Status != database.StatusFinished && job.Status != database.StatusDownloading) {
+		if a.gapFillJobID != "" {
+			a.gapFillJobID, a.gapFillStatus, a.gapFillCache = "", "", nil
+			a.gapFillGen++
+			a.gapFillTick = false
+		}
 		return nil
 	}
-	return a.JobGapFill(job.ID)
+	if a.gapFillJobID != job.ID || a.gapFillStatus != job.Status {
+		a.gapFillJobID, a.gapFillStatus, a.gapFillCache = job.ID, job.Status, nil
+		a.gapFillGen++
+		a.gapFillTick = false
+		a.askGapFill()
+		return nil
+	}
+	if wait := gapFillAskInterval - time.Since(a.gapFillAskedAt); wait <= 0 {
+		a.askGapFill()
+	} else if !a.gapFillTick {
+		a.gapFillTick = true
+		gen := a.gapFillGen
+		a.setAsideCmds = append(a.setAsideCmds, tea.Tick(wait, func(time.Time) tea.Msg {
+			return gapFillReaskMsg{Gen: gen}
+		}))
+	}
+	return a.gapFillCache
+}
+
+// askGapFill queues JobGapFill for the job gapFillFor settled on, and notes
+// when. The callback and the IDs are captured here; the command touches no
+// App field.
+func (a *App) askGapFill() {
+	a.gapFillAskedAt = time.Now()
+	fn, jobID, gen := a.JobGapFill, a.gapFillJobID, a.gapFillGen
+	a.setAsideCmds = append(a.setAsideCmds, safeCmd(func() tea.Msg {
+		return gapFillMsg{JobID: jobID, Gen: gen, View: fn(jobID)}
+	}))
+}
+
+// handleGapFill shows an answer, unless the selection or the status has moved
+// on since it was asked (State machines rule 6): the generation decides.
+func (a *App) handleGapFill(msg gapFillMsg) {
+	if msg.Gen != a.gapFillGen {
+		return
+	}
+	a.gapFillCache = msg.View
+	if sel := a.taskList.SelectedJob(); sel != nil && sel.ID == msg.JobID {
+		a.details.SetGapFill(msg.View)
+	}
+}
+
+// handleGapFillReask asks once more when the held-back refresh's tick comes,
+// unless the limit has been met by an ask since or the panel moved on.
+func (a *App) handleGapFillReask(msg gapFillReaskMsg) {
+	a.gapFillTick = false
+	if msg.Gen != a.gapFillGen || a.JobGapFill == nil || a.gapFillJobID == "" ||
+		time.Since(a.gapFillAskedAt) < gapFillAskInterval {
+		return
+	}
+	a.askGapFill()
 }
 
 // routeComponentMsg forwards tea.Msg to the active dialog's embedded components

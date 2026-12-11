@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -101,6 +102,9 @@ const (
 	GapFillPending = "pending" // a plan waits for the archive VOD
 	GapFillFilled  = "filled"  // recovered parts were added beside the archive
 	GapFillKept    = "kept"    // the archive was kept as recorded
+	// GapFillFetching: the capture is running and stretches are being
+	// fetched from the growing archive VOD.
+	GapFillFetching = "fetching"
 )
 
 // gapFillOutcome is how a plan ended: State GapFillFilled with the number of
@@ -121,29 +125,42 @@ const gapFillOutcomeRecheck = 7 * 24 * time.Hour
 
 // GapFillState is a job's gap-fill as the job API reports it (field gapFill):
 // State is GapFillPending, GapFillFilled or GapFillKept; Spans the spans
-// planned (pending) or recovered (filled); Until the plan's deadline while
+// planned (pending, with staged footage the plan does not list), recovered
+// (filled) or wanted (fetching, Done of them fetched); Until the plan's deadline while
 // pending and still ahead (empty once it has passed: a plan waiting for its
 // last look is not "until" a time already gone); Reason why a pending plan is still waiting, why the archive was
 // kept, or why some spans of a fill stayed gaps.
 type GapFillState struct {
-	State  string `json:"state"`
-	Spans  int    `json:"spans"`
+	State string `json:"state"`
+	Spans int    `json:"spans"`
+	// Done is the stretches fetched so far (fetching only).
+	Done   int    `json:"done,omitempty"`
 	Until  string `json:"until,omitempty"`
 	Reason string `json:"reason,omitempty"`
 }
 
 // TwitchGapFillStateOf is job's gap-fill state, nil when it has none: not a
-// Finished live Twitch job, or one whose capture lacked nothing. Only a
-// Finished job shows one — a job re-run since keeps the row of its earlier
-// archive until its new finalize replaces or drops it, and that row says
-// nothing about the capture now running.
-func TwitchGapFillStateOf(db *database.Database, job *database.Job) *GapFillState {
-	return twitchGapFillStateAt(db, job, time.Now())
+// live Twitch job, a Finished one whose capture lacked nothing, or one that
+// is neither Finished nor Downloading. A Downloading job answers GapFillFetching
+// from the staging records under stagingBase while the early fetch has stretches
+// wanted; the state is derived, never stored. Only a Finished job shows the
+// plan's — a job re-run since keeps the row of its earlier archive until its
+// new finalize replaces or drops it, and that row says nothing about the
+// capture now running. It reads staging, so it is no call for a UI's hot path.
+func TwitchGapFillStateOf(db *database.Database, job *database.Job, stagingBase string) *GapFillState {
+	return twitchGapFillStateAt(db, job, stagingBase, time.Now())
 }
 
 // twitchGapFillStateAt is TwitchGapFillStateOf read at now.
-func twitchGapFillStateAt(db *database.Database, job *database.Job, now time.Time) *GapFillState {
-	if db == nil || job == nil || job.Platform != "twitch" || job.IsVod || job.Status != database.StatusFinished {
+func twitchGapFillStateAt(db *database.Database, job *database.Job, stagingBase string, now time.Time) *GapFillState {
+	if db == nil || job == nil || job.Platform != "twitch" || job.IsVod {
+		return nil
+	}
+	switch job.Status {
+	case database.StatusDownloading:
+		return fetchingGapFillState(job, stagingBase)
+	case database.StatusFinished:
+	default:
 		return nil
 	}
 	g, err := db.GetGapFill(job.ID)
@@ -158,6 +175,11 @@ func twitchGapFillStateAt(db *database.Database, job *database.Job, now time.Tim
 		return &GapFillState{State: o.State, Spans: o.Spans, Reason: o.Reason}
 	}
 	st := &GapFillState{State: GapFillPending, Spans: len(plan.Spans), Reason: plan.LastReason}
+	// Staged footage the plan does not list is added as well, so a plan with
+	// no spans of its own still reads as what it will add.
+	if stagingBase != "" {
+		st.Spans += unlistedStagedSpans(filepath.Join(stagingBase, job.ID), plan.StreamStart, plan.Spans)
+	}
 	// A deadline already past is left out: the plan is then waiting for its
 	// last look (owner ruling R2-F1), which an outage or a full volume holds
 	// for as long as it lasts, and "until <a time gone by>" would read as
@@ -166,6 +188,42 @@ func twitchGapFillStateAt(db *database.Database, job *database.Job, now time.Tim
 		st.Until = plan.Deadline
 	}
 	return st
+}
+
+// fetchingGapFillState is a running capture's gap-fill: gapfill/wanted.json
+// lists the stretches the capture lacks, and Done is how many of them nothing
+// is left to fetch of. Nil when none is listed.
+func fetchingGapFillState(job *database.Job, stagingBase string) *GapFillState {
+	if stagingBase == "" {
+		return nil
+	}
+	dir := filepath.Join(stagingBase, job.ID)
+	wanted := readWantedSpans(dir)
+	if len(wanted) == 0 {
+		return nil
+	}
+	staged := readStagedSpans(dir, job.StreamStartTime).Spans
+	done := 0
+	for _, w := range wanted {
+		if len(remainingSpans([]gapSpan{w}, staged)) == 0 {
+			done++
+		}
+	}
+	return &GapFillState{State: GapFillFetching, Spans: len(wanted), Done: done}
+}
+
+// unlistedStagedSpans is how many spans staging holds, not yet added, that
+// none of spans overlaps: what the finish adds beyond the plan.
+func unlistedStagedSpans(stagingDir, streamStart string, spans []gapSpan) int {
+	n := 0
+	for _, s := range readStagedSpans(stagingDir, streamStart).Spans {
+		if !slices.ContainsFunc(spans, func(w gapSpan) bool {
+			return s.Span.FromMs < w.endMs() && w.FromMs < s.Span.endMs()
+		}) {
+			n++
+		}
+	}
+	return n
 }
 
 // gapFillWindow is how long after the broadcast ends the fill waits for its

@@ -91,6 +91,20 @@ func writeWantedSpans(stagingDir string, spans []gapSpan) error {
 	return utils.WriteFileAtomic(filepath.Join(root, gapWantedFile), data, 0o644)
 }
 
+// readWantedSpans is gapfill/wanted.json's list, nil when it is missing,
+// damaged or empty. It is the progress line's, so a doubt shows no line.
+func readWantedSpans(stagingDir string) []gapSpan {
+	data, err := os.ReadFile(filepath.Join(stagingDir, gapFillDir, gapWantedFile))
+	if err != nil {
+		return nil
+	}
+	var spans []gapSpan
+	if json.Unmarshal(data, &spans) != nil {
+		return nil
+	}
+	return spans
+}
+
 // earlyGapFetcher is one live capture's early fetch. Its methods are safe on
 // nil, which is a capture with no early fetch.
 type earlyGapFetcher struct {

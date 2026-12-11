@@ -391,12 +391,13 @@ func (s AsideSummary) sameAs(other AsideSummary) bool {
 
 // GapFillView is a job's archive-VOD gap-fill as the details panel reads it:
 // internal/worker's GapFillState re-declared, as AsideEntry is, so the TUI
-// does not import the worker. State is "pending", "filled" or "kept".
+// does not import the worker. State is "fetching", "pending", "filled" or "kept".
 type GapFillView struct {
-	State  string
-	Spans  int
-	Until  string // RFC 3339, while pending
-	Reason string
+	State  string `json:"state"`
+	Spans  int    `json:"spans"`
+	Done   int    `json:"done,omitempty"`  // fetched so far, while fetching
+	Until  string `json:"until,omitempty"` // RFC 3339, while pending
+	Reason string `json:"reason,omitempty"`
 }
 
 // SetAdmissionHolds stores the scheduler's hold snapshot and, when the job
@@ -469,8 +470,10 @@ func liveEdgeLine(j *database.Job) string {
 }
 
 // gapFillLine is the details line for a job's gap-fill (owner decision
-// PR-R5), the dashboard's gapFillText: pending with its spans and deadline
-// (local time) and why it still waits, then filled or kept and why.
+// PR-R5), the dashboard's gapFillText (web/tests/fixtures/
+// gap-fill-line-parity.json checks the two): how many stretches are fetched
+// while the capture records, then pending with its spans and deadline (local
+// time) and why it still waits, then filled or kept and why.
 func gapFillLine(g *GapFillView, now time.Time) string {
 	if g == nil {
 		return ""
@@ -480,6 +483,11 @@ func gapFillLine(g *GapFillView, now time.Time) string {
 		n = "1 span"
 	}
 	switch g.State {
+	case "fetching":
+		if g.Spans == 0 {
+			return ""
+		}
+		return fmt.Sprintf("Gap-fill: %d of %s fetched", g.Done, n)
 	case "pending":
 		line := "Gap-fill pending: " + n
 		if _, err := time.Parse(time.RFC3339, g.Until); err == nil {

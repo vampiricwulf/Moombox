@@ -425,6 +425,19 @@ type (
 		Gen   int
 		List  []SetAsideArchiveEntry
 	}
+	// gapFillMsg is the async answer of JobGapFill for the details panel.
+	// Gen is the App.gapFillGen it was asked under.
+	gapFillMsg struct {
+		JobID string
+		Gen   int
+		View  *GapFillView
+	}
+	// gapFillReaskMsg fires once, when a refresh of the panel was held back
+	// by the ask limit, so the last state is shown even if nothing else
+	// refreshes the panel. Dropped when the selection or status moved on.
+	gapFillReaskMsg struct {
+		Gen int
+	}
 	// setAsideReaskMsg fires once, setAsideReaskDelay after a status change
 	// of the selected job, to ask again (see setAsideReaskDelay). Dropped
 	// when the selection or the status has moved on since.
@@ -816,7 +829,24 @@ type App struct {
 	setAsideStatus database.JobStatus
 	setAsideCache  []SetAsideArchiveEntry
 	setAsideGen    int
-	setAsideCmds   []tea.Cmd
+	// setAsideCmds also carries the gap-fill ask below: both are probes of
+	// what the details panel shows, flushed by Update.
+	setAsideCmds []tea.Cmd
+
+	// gapFillJobID / gapFillStatus are the selected job and status JobGapFill
+	// was last asked about, gapFillCache the answer shown and gapFillAskedAt
+	// when it was asked. A running capture's answer reads staging off the
+	// disk, so it is asked in a command (gapFillFor), at most once per
+	// gapFillAskInterval for a job and status. gapFillGen is the ask the
+	// panel is waiting on: an answer under another is dropped. gapFillTick
+	// says a settle tick is on its way. Single writer: gapFillFor and the two
+	// message arms in Update.
+	gapFillJobID   string
+	gapFillStatus  database.JobStatus
+	gapFillCache   *GapFillView
+	gapFillAskedAt time.Time
+	gapFillGen     int
+	gapFillTick    bool
 
 	// Callbacks for actions
 	OnAddVideo func(url string)
@@ -878,10 +908,12 @@ type App struct {
 	// HasSegmentFiles beside it, so the same rule applies: it runs on
 	// SELECTION, never when the action menu opens (CORE-9).
 	JobAsides func(jobID string) AsideSummary
-	// JobGapFill reports a Finished live Twitch job's archive-VOD gap-fill
+	// JobGapFill reports a live Twitch job's archive-VOD gap-fill
 	// (worker.TwitchGapFillStateOf, the job API's gapFill; owner decision
-	// PR-R5), nil for none. One row read; asked on selection, and only for
-	// a Finished live Twitch job, the only kind that has one.
+	// PR-R5), nil for none. A row read and, for a running capture or a
+	// pending plan, staging reads: called from a command's goroutine, never
+	// the update goroutine, and only for a Downloading or Finished live
+	// Twitch job, the only kinds that have one.
 	JobGapFill func(jobID string) *GapFillView
 	// JobSetAsideArchives reports the archives set aside for a job
 	// (worker.ScanSetAsideArchives, the job API's setAsideArchives; owner

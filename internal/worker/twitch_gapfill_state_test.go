@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -127,7 +128,7 @@ func TestGapFillPlanEndKnown(t *testing.T) {
 func TestTwitchGapFillStateOf(t *testing.T) {
 	f := newGapFillFixture(t)
 	job := func() *database.Job { j, _ := f.db.GetJob("tw_1"); return j }
-	if s := TwitchGapFillStateOf(f.db, job()); s != nil {
+	if s := TwitchGapFillStateOf(f.db, job(), ""); s != nil {
 		t.Errorf("no row: state %+v, want none", s)
 	}
 	deadline := gapStart.Add(25 * time.Hour)
@@ -137,7 +138,7 @@ func TestTwitchGapFillStateOf(t *testing.T) {
 	p.LastReason = "the archive VOD is still recording"
 	saveTwitchGapFillPlan(f.db, p, gapStart)
 	want := GapFillState{State: GapFillPending, Spans: 1, Until: deadline.Format(time.RFC3339), Reason: "the archive VOD is still recording"}
-	if s := twitchGapFillStateAt(f.db, job(), gapStart.Add(time.Hour)); s == nil || *s != want {
+	if s := twitchGapFillStateAt(f.db, job(), "", gapStart.Add(time.Hour)); s == nil || *s != want {
 		t.Errorf("pending: state %+v, want %+v", s, want)
 	}
 	// Past the deadline the plan waits for its last look, which an outage
@@ -145,28 +146,28 @@ func TestTwitchGapFillStateOf(t *testing.T) {
 	p.LastReason = gapFillOfflineReason
 	saveTwitchGapFillPlan(f.db, p, gapStart)
 	held := GapFillState{State: GapFillPending, Spans: 1, Reason: gapFillOfflineReason}
-	if s := twitchGapFillStateAt(f.db, job(), deadline.Add(time.Hour)); s == nil || *s != held {
+	if s := twitchGapFillStateAt(f.db, job(), "", deadline.Add(time.Hour)); s == nil || *s != held {
 		t.Errorf("held past the deadline: state %+v, want %+v", s, held)
 	}
 
 	row, _ := f.db.GetGapFill("tw_1")
 	f.filler.step(context.Background(), *row, gapStart.Add(70*time.Minute))
-	if s := TwitchGapFillStateOf(f.db, job()); s == nil || *s != (GapFillState{State: GapFillFilled, Spans: 1}) {
+	if s := TwitchGapFillStateOf(f.db, job(), ""); s == nil || *s != (GapFillState{State: GapFillFilled, Spans: 1}) {
 		t.Errorf("filled: state %+v", s)
 	}
 
 	kept := &twitchGapFillPlan{JobID: "tw_1", Outcome: &gapFillOutcome{State: GapFillKept, Reason: "the archive VOD holds none of the lost spans"}}
 	saveTwitchGapFillPlan(f.db, kept, gapStart)
-	if s := TwitchGapFillStateOf(f.db, job()); s == nil || *s != (GapFillState{State: GapFillKept, Reason: "the archive VOD holds none of the lost spans"}) {
+	if s := TwitchGapFillStateOf(f.db, job(), ""); s == nil || *s != (GapFillState{State: GapFillKept, Reason: "the archive VOD holds none of the lost spans"}) {
 		t.Errorf("kept: state %+v", s)
 	}
 
 	f.db.UpdateJobFields("tw_1", map[string]any{"status": database.StatusDownloading})
-	if s := TwitchGapFillStateOf(f.db, job()); s != nil {
+	if s := TwitchGapFillStateOf(f.db, job(), ""); s != nil {
 		t.Errorf("a re-run job: state %+v, want none", s)
 	}
 	vod := &database.Job{ID: "tw_1", Platform: "twitch", IsVod: true, Status: database.StatusFinished}
-	if s := TwitchGapFillStateOf(f.db, vod); s != nil {
+	if s := TwitchGapFillStateOf(f.db, vod, ""); s != nil {
 		t.Errorf("a VOD: state %+v, want none", s)
 	}
 }
@@ -249,5 +250,114 @@ func TestGapFillWritesToTheJobLog(t *testing.T) {
 	f.db.RouteLogToJobs("a later line about tw_1")
 	if len(f.db.GetJobLogs("tw_1")) != before {
 		t.Error("the Finished job is still routed after the look")
+	}
+}
+
+// TestFetchingGapFillState: while a live Twitch capture records, the state is
+// derived from staging: wanted.json lists the stretches the capture lacks, and
+// done is how many of them nothing is left to fetch of. Nothing is stored.
+//
+// Mutants: the Downloading gate dropped (an Upcoming or Error row shows it);
+// the VOD or platform guard dropped; done counting every staged span (the
+// unfinished one counts); done always 0; an empty or damaged list answering
+// fetching; a span of another broadcast counted as fetched; Finished no longer
+// reading the plan row.
+func TestFetchingGapFillState(t *testing.T) {
+	db := openTestDB(t)
+	base := t.TempDir()
+	dir := filepath.Join(base, "tw_1")
+	job := func(mod func(*database.Job)) *database.Job {
+		j := &database.Job{ID: "tw_1", Platform: "twitch", Status: database.StatusDownloading, StreamStartTime: stagedStart}
+		if mod != nil {
+			mod(j)
+		}
+		return j
+	}
+	at := func(j *database.Job) *GapFillState { return TwitchGapFillStateOf(db, j, base) }
+
+	if s := at(job(nil)); s != nil {
+		t.Fatalf("no wanted.json: state %+v, want none", s)
+	}
+	two := []gapSpan{lostSpan(20_000, 60_000), lostSpan(90_000, 95_000)}
+	if err := writeWantedSpans(dir, two); err != nil {
+		t.Fatal(err)
+	}
+	if s := at(job(nil)); s == nil || *s != (GapFillState{State: GapFillFetching, Spans: 2}) {
+		t.Errorf("nothing staged: state %+v, want fetching 0 of 2", s)
+	}
+	stageSpan(t, dir, stagedSpan{Span: lostSpan(20_000, 60_000), Complete: true}, "media")
+	if s := at(job(nil)); s == nil || *s != (GapFillState{State: GapFillFetching, Spans: 2, Done: 1}) {
+		t.Errorf("one complete: state %+v, want fetching 1 of 2", s)
+	}
+	stageSpan(t, dir, stagedSpan{Span: lostSpan(90_000, 95_000)}, "half")
+	if s := at(job(nil)); s == nil || s.Done != 1 {
+		t.Errorf("one complete, one unfinished: state %+v, want done 1", s)
+	}
+	stageSpan(t, dir, stagedSpan{Span: lostSpan(90_000, 95_000), Complete: true, StreamStart: "2026-12-10T08:00:00Z"}, "other")
+	if s := at(job(nil)); s == nil || s.Done != 1 {
+		t.Errorf("another broadcast's complete span: state %+v, want done 1", s)
+	}
+
+	for name, j := range map[string]*database.Job{
+		"a VOD":     job(func(j *database.Job) { j.IsVod = true }),
+		"YouTube":   job(func(j *database.Job) { j.Platform = "youtube" }),
+		"Upcoming":  job(func(j *database.Job) { j.Status = database.StatusUpcoming }),
+		"Live":      job(func(j *database.Job) { j.Status = database.StatusLive }),
+		"Error":     job(func(j *database.Job) { j.Status = database.StatusError }),
+		"Cancelled": job(func(j *database.Job) { j.Status = database.StatusCancelled }),
+		"Finished":  job(func(j *database.Job) { j.Status = database.StatusFinished }),
+	} {
+		if s := at(j); s != nil {
+			t.Errorf("%s: state %+v, want none", name, s)
+		}
+	}
+	if s := TwitchGapFillStateOf(db, job(nil), ""); s != nil {
+		t.Errorf("no staging directory known: state %+v, want none", s)
+	}
+
+	writeFixtureFile(t, filepath.Join(dir, gapFillDir, gapWantedFile), "[]")
+	if s := at(job(nil)); s != nil {
+		t.Errorf("empty list: state %+v, want none", s)
+	}
+	writeFixtureFile(t, filepath.Join(dir, gapFillDir, gapWantedFile), "{not json")
+	if s := at(job(nil)); s != nil {
+		t.Errorf("damaged list: state %+v, want none", s)
+	}
+}
+
+// TestPendingGapFillCountsStagedFootage: a finished job's pending plan counts
+// the spans the finish will add, the plan's own and every staged one the plan
+// does not list, so it never reads 0 spans while footage waits.
+//
+// Mutants: staged footage not counted (the zero-span plan reads 0); a staged
+// span the plan lists counted twice; an added span counted; the staging read
+// when no base is given.
+func TestPendingGapFillCountsStagedFootage(t *testing.T) {
+	f := newGapFillFixture(t)
+	base := t.TempDir()
+	dir := filepath.Join(base, "tw_1")
+	job := func() *database.Job { j, _ := f.db.GetJob("tw_1"); return j }
+	start := gapStart.Format(time.RFC3339)
+	deadline := gapStart.Add(25 * time.Hour)
+	f.plan(t, []stagedPartCoverage{covPart(0, 25*time.Second, time.Minute, false)}, nil, deadline)
+	if s := TwitchGapFillStateOf(f.db, job(), base); s == nil || s.State != GapFillPending || s.Spans != 0 {
+		t.Fatalf("nothing staged, no spans: state %+v", s)
+	}
+	stageSpan(t, dir, stagedSpan{Span: lostSpan(500_000, 510_000), Complete: true, StreamStart: start}, "media")
+	if s := TwitchGapFillStateOf(f.db, job(), base); s == nil || s.Spans != 1 {
+		t.Errorf("a plan with no spans and one staged: state %+v, want 1 span", s)
+	}
+	if s := TwitchGapFillStateOf(f.db, job(), ""); s == nil || s.Spans != 0 {
+		t.Errorf("no staging directory known: state %+v, want the plan's own count", s)
+	}
+
+	f.plan(t, []stagedPartCoverage{covPart(0, 25*time.Second, time.Minute, false)},
+		[]gapSpan{{FromMs: ms(0), ToMs: ms(25 * time.Second), Kind: gapKindLateStart, AfterPart: -1}}, deadline)
+	if s := TwitchGapFillStateOf(f.db, job(), base); s == nil || s.Spans != 2 {
+		t.Errorf("one planned, one staged elsewhere: state %+v, want 2 spans", s)
+	}
+	stageSpan(t, dir, stagedSpan{Span: gapSpan{FromMs: 0, ToMs: ms(25 * time.Second), Kind: gapKindLateStart, AfterPart: -1}, Complete: true, StreamStart: start}, "media")
+	if s := TwitchGapFillStateOf(f.db, job(), base); s == nil || s.Spans != 2 {
+		t.Errorf("the planned span is staged too: state %+v, want still 2 spans", s)
 	}
 }

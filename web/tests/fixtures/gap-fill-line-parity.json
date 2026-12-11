@@ -1,0 +1,16 @@
+{
+  "comment": "One line, two languages: internal/tui gapFillLine and utils.js gapFillText (owner decision PR-R5; fetching: early gap-fill). gapFill is the job API's gapFill field (worker.GapFillState). A pending row's until is left out: it renders in each reader's own locale.",
+  "cases": [
+    { "name": "two wanted, one fetched", "gapFill": { "state": "fetching", "spans": 2, "done": 1 }, "want": "Gap-fill: 1 of 2 spans fetched" },
+    { "name": "one wanted, none fetched", "gapFill": { "state": "fetching", "spans": 1 }, "want": "Gap-fill: 0 of 1 span fetched" },
+    { "name": "all fetched", "gapFill": { "state": "fetching", "spans": 3, "done": 3 }, "want": "Gap-fill: 3 of 3 spans fetched" },
+    { "name": "nothing wanted", "gapFill": { "state": "fetching", "spans": 0 }, "want": "" },
+    { "name": "pending with a reason", "gapFill": { "state": "pending", "spans": 2, "reason": "the VOD is not published yet" }, "want": "Gap-fill pending: 2 spans (the VOD is not published yet)" },
+    { "name": "pending, one span", "gapFill": { "state": "pending", "spans": 1 }, "want": "Gap-fill pending: 1 span" },
+    { "name": "filled", "gapFill": { "state": "filled", "spans": 1 }, "want": "Gap-fill: filled 1 span" },
+    { "name": "filled, some stayed gaps", "gapFill": { "state": "filled", "spans": 3, "reason": "one span is past the VOD's end" }, "want": "Gap-fill: filled 3 spans — one span is past the VOD's end" },
+    { "name": "kept with a reason", "gapFill": { "state": "kept", "reason": "the archive VOD was deleted" }, "want": "Gap-fill: kept as recorded: the archive VOD was deleted" },
+    { "name": "kept", "gapFill": { "state": "kept" }, "want": "Gap-fill: kept as recorded" },
+    { "name": "an unknown state", "gapFill": { "state": "other" }, "want": "" }
+  ]
+}
