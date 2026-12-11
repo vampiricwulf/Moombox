@@ -525,7 +525,7 @@ func (e *earlyGapFetcher) newSpan(ctx context.Context, look *twitchGapFiller, w 
 		// refused: at the head of a growing VOD that may mean "not yet".
 		return nil, "", nil, e.notYet("a part beside it could not be placed by its timestamps yet")
 	case !exact:
-		return nil, "", nil, e.skip(sp, "a part beside it has no timestamp to place it by")
+		return nil, "", nil, e.skip(sp, "the parts beside it cannot place it by their timestamps")
 	}
 	shift := r.To - approxTo
 	// The piece a hole grew by begins where the staged piece before it ends:
@@ -555,17 +555,25 @@ func (e *earlyGapFetcher) newSpan(ctx context.Context, look *twitchGapFiller, w 
 }
 
 // placementCanPass reports whether a span spanRange could not place exactly
-// may be placed later: unless a part beside it has neither a first timestamp
-// nor the media to read one from, the cause was a probe or an alignment
-// segment that failed, and either may succeed at the next look.
+// may be placed later: each end it has is bounded by a part (the part it
+// follows, the part starting where it ends) that has a first timestamp or the
+// media to read one from. Then the cause was a probe or an alignment segment
+// that failed, and either may succeed at the next look. A span with an end no
+// part bounds (the piece before a staged span, a part since gone) can never be
+// placed exactly.
 func placementCanPass(sp gapSpan, parts []stagedPartCoverage) bool {
-	for _, p := range parts {
-		beside := (sp.AfterPart >= 0 && p.Index == sp.AfterPart) || (sp.ToMs > 0 && p.Cov.StartMs == sp.ToMs)
-		if beside && p.StartPTS == nil && !p.HasMedia {
-			return false
+	readable := func(match func(p stagedPartCoverage) bool) bool {
+		for _, p := range parts {
+			if match(p) && (p.StartPTS != nil || p.HasMedia) {
+				return true
+			}
 		}
+		return false
 	}
-	return true
+	if sp.AfterPart >= 0 && !readable(func(p stagedPartCoverage) bool { return p.Index == sp.AfterPart && p.Cov.StartMs != 0 }) {
+		return false
+	}
+	return sp.ToMs == 0 || readable(func(p stagedPartCoverage) bool { return p.Cov.StartMs == sp.ToMs })
 }
 
 // rendition is vodID's rendition named name, or, with fallback (a new span)

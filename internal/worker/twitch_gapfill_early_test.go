@@ -985,13 +985,15 @@ func TestEarlyFetchStopLineNamesItsSpans(t *testing.T) {
 	}
 }
 
-// TestPlacementCanPass: an inexact placement is worth another look unless a
-// part beside the span has neither a first timestamp nor the media to read
-// one from.
+// TestPlacementCanPass: an inexact placement is worth another look only when
+// each end of the span is bounded by a part that has a first timestamp or the
+// media to read one from.
 //
 // Mutants: always true (a span that can never be placed backs off for the
 // rest of the stream); the media check dropped (a failed probe ends the
-// span's early fetch); a part not beside the span consulted.
+// span's early fetch); a part not beside the span consulted; an end no part
+// bounds read as one that may pass (the piece before a staged span, a part
+// since gone).
 func TestPlacementCanPass(t *testing.T) {
 	pts := 1.0
 	hole := gapSpan{FromMs: ms(10 * time.Second), ToMs: ms(20 * time.Second), Kind: gapKindLost, AfterPart: 0}
@@ -1010,9 +1012,39 @@ func TestPlacementCanPass(t *testing.T) {
 		{"previous muxed away unread", []stagedPartCoverage{part(0, 5*time.Second, false, nil), part(1, 20*time.Second, true, &pts)}, false},
 		{"next muxed away unread", []stagedPartCoverage{part(0, 5*time.Second, true, &pts), part(1, 20*time.Second, false, nil)}, false},
 		{"an unrelated part unread", []stagedPartCoverage{part(0, 5*time.Second, true, &pts), part(1, 20*time.Second, true, &pts), part(2, 40*time.Second, false, nil)}, true},
+		{"no part starts where it ends", []stagedPartCoverage{part(0, 5*time.Second, true, &pts), part(1, 25*time.Second, true, &pts)}, false},
+		{"the part it follows is gone", []stagedPartCoverage{part(1, 20*time.Second, true, &pts)}, false},
 	} {
 		if got := placementCanPass(hole, tc.parts); got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestEarlyFetchSkipsASpanThatCanNeverBePlaced: the piece of a hole before a
+// staged stretch ends where no part starts, so it can never be placed
+// exactly. It is left to the after-stream fill without arming the backoff,
+// and a new hole is fetched as soon as its part starts.
+//
+// Mutant: such a piece read as one that may pass (every look backs off, and
+// a new hole waits out the backoff).
+func TestEarlyFetchSkipsASpanThatCanNeverBePlaced(t *testing.T) {
+	r := newEarlyRig(t)
+	r.part(0, 0, 145)
+	r.part(1, 170, 200)
+	stageSpan(t, r.dir, stagedSpan{Span: gapSpan{FromMs: r.at(155).UnixMilli(), ToMs: r.at(170).UnixMilli(), Kind: gapKindLost, AfterPart: 0},
+		StreamStart: r.start.Format(time.RFC3339), VodID: "555", Variant: "chunked", VodFromSec: 153, VodToSec: 170, NextSec: 170, Complete: true}, segMedia(15, 16))
+	r.begin(t)
+	r.e.partStarted()
+	waitFor(t, "the piece left out", func() bool { return r.logged(earlySkipMsg) })
+
+	r.part(2, 220, 250) // a new 20 s hole after part 1
+	r.e.partStarted()
+	waitFor(t, "the new hole", func() bool { return len(r.completeSpans()) == 2 })
+	if got := stagedMedia(t, r.completeSpans()[1]); got != segMedia(19, 21) {
+		t.Errorf("new hole holds %q, want segments 19-21", got)
+	}
+	if got := r.backoffs(); len(got) != 0 {
+		t.Errorf("waits %v, want none: nothing left can be fetched later", got)
 	}
 }
