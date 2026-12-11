@@ -145,7 +145,7 @@ func (w *DownloadWorker) reclaimJobLeftovers(jobID, stagingDir string) {
 	}
 	w.logger.Info("boot cleanup: removed a finished job's staging directory",
 		"path", stagingDir, "jobID", jobID,
-		"reason", "the job is Finished with its archive on disk, and its post-mux cleanup would have removed this directory (chat and tail complete, nothing set aside, no unmuxed part, no unused root recording, nothing a mux left out)")
+		"reason", "the job is Finished with its archive on disk, and its post-mux cleanup would have removed this directory (chat and tail complete, nothing set aside, no unmuxed part, no unused root recording, nothing a mux left out, no Twitch gap footage waiting to be added)")
 }
 
 // missingArchiveFile returns the first archive file a Finished row names that

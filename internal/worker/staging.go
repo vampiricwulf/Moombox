@@ -23,6 +23,9 @@ import (
 // Nor does a YouTube capture's start thumbnail (startThumbnailFile), for the
 // same reason: it is fetched as the capture starts, ahead of any media. The
 // one rule for both is isStagingMetadataFile.
+//
+// Nor does gapfill/, the Twitch footage fetched for the stretches a capture
+// missed: it is added to a finished job, never resumed.
 func HasStagingFiles(stagingBase, jobID string) bool {
 	dir := filepath.Join(stagingBase, jobID)
 	entries, err := os.ReadDir(dir)
@@ -30,7 +33,7 @@ func HasStagingFiles(stagingBase, jobID string) bool {
 		return false
 	}
 	for _, e := range entries {
-		if !isStagingMetadataFile(e.Name()) {
+		if !isStagingMetadataFile(e.Name()) && e.Name() != gapFillDir {
 			return true
 		}
 	}

@@ -121,7 +121,7 @@ func jobHoldsStaging(db *database.Database, cfg *config.MoomboxConfig, job *data
 // be offered (or allowed) as a deletable orphan. Reads the verdict of
 // the carve-out applied at job-finish time (decideStagingCleanup, which
 // (*DownloadWorker).cleanupStagingAfterMux in worker.go also reads): a
-// Finished job's staging only survives cleanup for six reasons — it's
+// Finished job's staging only survives cleanup for seven reasons — it's
 // flagged IncompleteTail (tail is Resume-able), its chat capture ended
 // incomplete (no verb re-pages from the capture kept in staging — Retry
 // refuses a Finished job and Reinitialize starts over — but it can be
@@ -134,12 +134,13 @@ func jobHoldsStaging(db *database.Database, cfg *config.MoomboxConfig, job *data
 // the from-the-start download beside a job that finalized as parts, or a
 // second recording beside the one a single-file finalize muxed), or a staged
 // recording a mux could not carry whole (stagedMuxGaps — its damaged bytes
-// left out of a repaired copy, or a copy nothing could check). The tail and
+// left out of a repaired copy, or a copy nothing could check), or it holds
+// Twitch gap footage not yet added to the job (stagedGapFootage). The tail and
 // chat shields expire on one age rule — which is ON by default: the option
 // behind it, downloader.incomplete_staging_expiry_days, ships at 7 days ("0 =
 // preserve forever" describes the VALUE 0, not the default). The set-aside,
-// unmuxed-part, unused-root and mux-gap shields have no age rule at all:
-// each holds captured media that can exist nowhere else.
+// unmuxed-part, unused-root, mux-gap and gap-footage shields have no age rule
+// at all: each holds media that can exist nowhere else.
 //
 // This predicate must stay precise: any OTHER Finished job's staging is a
 // genuine orphan (e.g. a stale dir left by an old/removed job) and must
@@ -151,7 +152,7 @@ func jobNeedsStaging(db *database.Database, cfg *config.MoomboxConfig, job *data
 	// The shields are cleanupStagingAfterMux's own (decideStagingCleanup), so
 	// a new one is added once. What this sweep adds is the age rule: the tail
 	// and chat keeps expire together on it (stagingKeep.expires), read once
-	// here. The four media keeps never expire. The aside keep is off the rule
+	// here. The five media keeps never expire. The aside keep is off the rule
 	// (fix round 1, Important 2): finalize muxes every READABLE set-aside
 	// recording into its own sibling file and deletes it, so one still in
 	// staging is one FFmpeg could not read — the only copy of that footage —
@@ -160,12 +161,13 @@ func jobNeedsStaging(db *database.Database, cfg *config.MoomboxConfig, job *data
 	// unmuxed-part keep is unconditional for the same reason; the unused-root
 	// keep because the recording it keeps can be the longer copy (a complete
 	// VOD download the parts did not take); the mux-gap keep because the bytes
-	// a repair left out of the archive are in no archive at all.
+	// a repair left out of the archive are in no archive at all; the
+	// gap-footage keep because the VOD it was fetched from may be deleted.
 	//
 	// decideStagingCleanup answers with the FIRST keep that holds, and the
 	// two expiring keeps come last in it, so an expired verdict here can never
 	// hide a media keep behind it. TestJobNeedsStagingMatchesTheCleanupVerdict
-	// pins the two together over every subset of the six.
+	// pins the two together over every subset of the seven.
 	v := decideStagingCleanup(db, job, job.ID, jobStagingDir)
 	if v.keep == removeStaging {
 		return false

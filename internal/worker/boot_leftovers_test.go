@@ -100,7 +100,7 @@ func writeFixtureFile(t *testing.T, path, body string) {
 // act on every verdict but the chat prune (the tail, aside, unmuxed-part and
 // unused-root cases are deleted); drop the download_started_at check (the
 // row that never downloaded has its staging deleted); drop decideStagingCleanup's tail, chat,
-// unmuxed-part or unused-root arm (that case is deleted — its aside arm is
+// unmuxed-part, unused-root or gap-footage arm (that case is deleted — its aside arm is
 // backed by hasUnmuxedPartsForJob's own aside term, so dropping it alone
 // changes nothing); drop the reason from the Info line (the redundant cases
 // fail their log assertion).
@@ -113,8 +113,9 @@ func TestBootSweepRemovesOnlyStagingTheCleanupWouldHave(t *testing.T) {
 		outputExists bool
 		part         string // "" none, "present" or "missing": a recorded part 0's file
 		root         []string
-		seg1         bool // an unrecorded part 1 with media
-		imported     bool // the row records no download of its own
+		seg1         bool   // an unrecorded part 1 with media
+		imported     bool   // the row records no download of its own
+		gap          string // gapfill/: "" none, "staged", "torn" (its record unreadable) or "added"
 	}
 	for _, tc := range []struct {
 		name     string
@@ -130,6 +131,9 @@ func TestBootSweepRemovesOnlyStagingTheCleanupWouldHave(t *testing.T) {
 		{"a set-aside recording", fixture{status: database.StatusFinished, outputExists: true, root: []string{"video.mp4", "video.mp4.restart-1700000000"}}, false},
 		{"an unmuxed part", fixture{status: database.StatusFinished, outputExists: true, root: []string{"video_stream"}, seg1: true}, false},
 		{"an unused root recording", fixture{status: database.StatusFinished, outputExists: true, part: "present", root: []string{"video.mp4"}}, false},
+		{"gap footage waiting to be added", fixture{status: database.StatusFinished, outputExists: true, root: []string{"video.ts"}, gap: "staged"}, false},
+		{"gap footage under an unreadable record", fixture{status: database.StatusFinished, outputExists: true, root: []string{"video.ts"}, gap: "torn"}, false},
+		{"redundant: the gap footage was added", fixture{status: database.StatusFinished, outputExists: true, root: []string{"video.ts"}, gap: "added"}, true},
 		{"the archive is missing", fixture{status: database.StatusFinished, root: []string{"video.mp4"}}, false},
 		{"a part file is missing", fixture{status: database.StatusFinished, outputExists: true, part: "missing", root: []string{"video_stream"}}, false},
 		{"not finished", fixture{status: database.StatusError, outputExists: true, root: []string{"video.mp4"}}, false},
@@ -150,6 +154,15 @@ func TestBootSweepRemovesOnlyStagingTheCleanupWouldHave(t *testing.T) {
 			}
 			if tc.f.seg1 {
 				writeFixtureFile(t, filepath.Join(staging, "seg_1", "video_stream"), "\x00\x00\x00\x18ftypdash")
+			}
+			if tc.f.gap != "" {
+				sp := stageSpan(t, staging, stagedSpan{Span: lostSpan(1_000, 9_000)}, "gap footage")
+				switch tc.f.gap {
+				case "torn":
+					writeFixtureFile(t, filepath.Join(sp.dir, gapSpanFile), "{")
+				case "added":
+					writeFixtureFile(t, filepath.Join(staging, gapFillDir, gapDoneFile), "")
+				}
 			}
 			if !tc.f.noRow {
 				started := downloadStarted
