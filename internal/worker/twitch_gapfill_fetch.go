@@ -70,8 +70,9 @@ var errSpanStopped = errors.New("the archive VOD stopped serving the span")
 type spanFetchOpts struct {
 	// Early: a refusal ends the fetch with errSpanStopped. Otherwise refused segments are skipped, as cutSpan does.
 	Early bool
-	// Wait is called before each segment; false ends the fetch with ctx's
-	// error. Nil never waits.
+	// Wait is called before each segment; false ends the fetch, with ctx's
+	// error once ctx has ended, else with nil and the span left incomplete.
+	// Nil never waits.
 	Wait func(ctx context.Context) bool
 	// Refresh gives a fresh playlist, asked for once per refused segment
 	// (the URLs expire). Nil asks for none.

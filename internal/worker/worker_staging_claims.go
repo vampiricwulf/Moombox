@@ -234,6 +234,11 @@ func gapDownloadYieldedTo(ctx context.Context) string {
 // queues the job only under its claim, and a claim taken from here on waits
 // for this download's end, so a run queued before is seen and none can be
 // queued while the download runs.
+//
+// No DB write of the job may happen between this call and end(). Job
+// subscribers run synchronously in the writer's goroutine, and a Delete's
+// (endGapDownloadOnDelete) waits there for end(): made by the download's own
+// goroutine, such a write would wait for itself.
 func (w *DownloadWorker) beginGapDownload(ctx context.Context, jobID string) (context.Context, func(), bool) {
 	w.stagingClaimMu.Lock()
 	if _, claimed := w.stagingClaims[jobID]; claimed || w.gapDownloads[jobID] != nil {
