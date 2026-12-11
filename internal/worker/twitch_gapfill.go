@@ -82,6 +82,10 @@ type twitchGapFillPlan struct {
 	// (the staging busy, the volume full, the footage unlisted): the plan
 	// stays due, uncounted, and is never settled for it.
 	held bool
+	// gaveWay is finishStaged's word to step that its download stopped for
+	// an operation on the job's staging: the plan is left exactly as it is,
+	// due and uncounted, and nothing more is written.
+	gaveWay bool
 	// Commit records the commit of recovered parts, written in the
 	// transaction that records them on the job: a look that finds it knows
 	// the parts are the job's already (recoverCommit), so nothing is added
@@ -334,6 +338,11 @@ type twitchGapFiller struct {
 	// claim takes the job's staging claim for opGapFill, refusing while the
 	// job is queued or running; nil takes none.
 	claim func(jobID string) (release func(), err error)
+	// download registers the look's download into the job's gapfill/, which
+	// runs without the claim and gives way to the operator's Mux,
+	// Reinitialize or Delete (DownloadWorker.beginGapDownload); nil registers
+	// none and downloads on the look's own context.
+	download func(ctx context.Context, jobID string) (dlCtx context.Context, end func(), ok bool)
 	// cleanup is cleanupStagingAfterMux, run once staged footage was added;
 	// nil runs none.
 	cleanup func(jobID, stagingDir string)
@@ -393,6 +402,7 @@ func (w *DownloadWorker) newTwitchGapFiller() *twitchGapFiller {
 		return filepath.Join(base, jobID)
 	}
 	f.claim = w.claimGapFill
+	f.download = w.beginGapDownload
 	f.cleanup = w.cleanupStagingAfterMux
 	f.shuttingDown = w.shuttingDown
 	if w.conn != nil {
@@ -610,6 +620,9 @@ func (f *twitchGapFiller) step(ctx context.Context, row database.GapFill, now ti
 		return
 	}
 	if ctx.Err() != nil {
+		return
+	}
+	if plan.gaveWay {
 		return
 	}
 	if plan.held {

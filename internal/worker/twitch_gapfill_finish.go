@@ -275,7 +275,49 @@ func (f *twitchGapFiller) finishStaged(ctx context.Context, plan *twitchGapFillP
 			plan.held = true
 			return nil, "the staging volume is critically full"
 		}
-		done, unusable, reason := f.completeStaged(ctx, plan, job, stagingDir, read.Spans, work)
+		dlCtx, end, ok := ctx, func() {}, true
+		if f.download != nil {
+			dlCtx, end, ok = f.download(ctx, job.ID)
+		}
+		if !ok {
+			plan.held = true
+			return nil, "the job's staging is busy"
+		}
+		// The download's end follows its last write to staging and comes
+		// before the claim below, which an operation waiting on it holds.
+		// Deferred too, so a panicking look still lets that operation in.
+		defer end()
+		// Registered now, so a Delete or a reset from here on stops it; one
+		// that landed since step read the job is seen here.
+		if cur, err := f.db.GetJob(job.ID); err != nil || cur == nil || cur.Status != database.StatusFinished {
+			end()
+			if err != nil {
+				plan.held = true
+				return nil, fmt.Sprintf("the job could not be read (%v)", err)
+			}
+			plan.gaveWay = true
+			f.logger.Info("gap-fill: the job changed before its staged footage was fetched; nothing done", "jobID", job.ID)
+			return nil, ""
+		}
+		read = readStagedSpans(stagingDir, plan.StreamStart)
+		if read.Err != nil {
+			end()
+			plan.held = true
+			return nil, fmt.Sprintf("the staged footage in %s could not be listed (%v)", filepath.Join(stagingDir, gapFillDir), read.Err)
+		}
+		done, unusable, reason := true, "", ""
+		if work := stagedWork(plan.Spans, read.Spans); len(work) > 0 {
+			done, unusable, reason = f.completeStaged(dlCtx, plan, job, stagingDir, read.Spans, work)
+		}
+		end()
+		if op := gapDownloadYieldedTo(dlCtx); op != "" && ctx.Err() == nil {
+			// Neither an attempt nor a cut failure: a request the cancel cut
+			// short may have set either. What was fetched stays staged, and
+			// the next look continues it if the job still has the plan.
+			plan.gaveWay = true
+			f.logger.Info("gap-fill: the download gave way to the "+op+"; the next look continues it", "jobID", job.ID)
+			return nil, ""
+		}
 		switch {
 		case ctx.Err() != nil:
 			return nil, ""

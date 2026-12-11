@@ -383,6 +383,11 @@ type DownloadWorker struct {
 	// claim is released — what awaitStagingClaim waits on. Created by the
 	// first waiter, under stagingClaimMu; lazily allocated like the claims.
 	stagingClaimFreed map[string]chan struct{}
+	// gapDownloads holds, per job, the gap-fill sweep's download into its
+	// gapfill/, which every claim but the gap-fill's own stops before it is
+	// handed over (beginGapDownload, stopGapDownload). Under stagingClaimMu,
+	// so a claim and a download are judged in one step; lazily allocated.
+	gapDownloads map[string]*gapDownload
 
 	// afterExitPending holds, per job, the name of the verb an afterJobExit
 	// is running or waiting to run, so the same verb again is a no-op and a
@@ -648,6 +653,9 @@ func NewDownloadWorker(
 		db.OnJobDeleted(func(ev *database.JobDeleted) { w.forgetCookieRetries(ev.JobID) })
 		db.OnJobsChange(w.forgetCookieRetriesGoneFrom)
 		db.OnJobAdded(func(ev *database.JobAdded) { w.forgetCookieRetries(ev.Job.ID) })
+		// The operator's Delete takes no staging claim: it stops a gap-fill
+		// download of the job as a claim would.
+		db.OnJobDeleted(func(ev *database.JobDeleted) { w.endGapDownloadOnDelete(ev.JobID) })
 	}
 	return w
 }
