@@ -122,6 +122,7 @@ type earlyGapFetcher struct {
 	pts        map[ptsKey]float64  // parts' first timestamps read so far
 	misaligned map[spanVodKey]bool // spans this VOD cannot place
 	told       map[string]bool     // skip lines already logged
+	announced  map[string]bool     // span directories whose start was logged
 	lastFail   string              // the failure last logged
 	left       int                 // spans not fetched at the last look
 	reason     string              // why, for stop's line
@@ -157,6 +158,7 @@ func newEarlyGapFetcher(f *twitchGapFiller, jobCtx *JobContext, v *TwitchVariant
 		pts:        map[ptsKey]float64{},
 		misaligned: map[spanVodKey]bool{},
 		told:       map[string]bool{},
+		announced:  map[string]bool{},
 	}
 }
 
@@ -397,8 +399,11 @@ func (e *earlyGapFetcher) take(ctx context.Context, look *twitchGapFiller, w spa
 		if pl, err = look.loadVodPlaylist(ctx, url); err != nil {
 			return e.failed(err)
 		}
-		e.log.Info("gap-fill: fetching a missed stretch from the archive VOD while the stream is live",
-			"jobID", e.jobID, "kind", s.Span.Kind, "vodID", s.VodID, "seconds", math.Round(s.VodToSec-s.VodFromSec), "resumed", true)
+		if !e.announced[s.dir] {
+			e.announced[s.dir] = true
+			e.log.Info("gap-fill: fetching a missed stretch from the archive VOD while the stream is live",
+				"jobID", e.jobID, "kind", s.Span.Kind, "vodID", s.VodID, "seconds", math.Round(s.VodToSec-s.VodFromSec), "resumed", true)
+		}
 	} else {
 		var out spanOutcome
 		if s, url, pl, out = e.newSpan(ctx, look, w, parts, staged); s == nil {
@@ -486,14 +491,12 @@ func (e *earlyGapFetcher) newSpan(ctx context.Context, look *twitchGapFiller, w 
 		return nil, "", nil, e.skip(sp, "a part beside it could not be placed by its timestamps")
 	}
 	shift := r.To - approxTo
-	// A piece of a hole that grew begins, or ends, where the staged piece
-	// beside it does: spanRange places the whole hole.
+	// The piece a hole grew by begins where the staged piece before it ends:
+	// spanRange places the whole hole. (A piece that ends at a staged one has
+	// no part at its end, so spanRange never places it exactly.)
 	for _, st := range staged {
 		if st.Span.endMs() == sp.FromMs {
 			r.From = max(r.From, st.VodToSec)
-		}
-		if sp.ToMs > 0 && st.Span.FromMs == sp.ToMs {
-			r.To = min(r.To, st.VodFromSec)
 		}
 	}
 	if r.To <= r.From {
@@ -508,6 +511,7 @@ func (e *earlyGapFetcher) newSpan(ctx context.Context, look *twitchGapFiller, w 
 	if err != nil {
 		return nil, "", nil, e.failed(fmt.Errorf("the stretch's staging could not be made: %w", err))
 	}
+	e.announced[s.dir] = true
 	e.log.Info("gap-fill: fetching a missed stretch from the archive VOD while the stream is live",
 		"jobID", e.jobID, "kind", sp.Kind, "vodID", id, "seconds", math.Round(r.To-r.From))
 	return s, pick.URL, pl, spanDone

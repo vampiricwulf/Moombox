@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -52,6 +53,7 @@ type earlyRig struct {
 	sleeps    []time.Duration
 	onSleep   func(d time.Duration) bool
 	onFetch   func(name string)
+	refuse    map[string]bool // segment names answered with a 403
 	online    bool
 	critical  bool
 }
@@ -98,6 +100,12 @@ func newEarlyRig(t *testing.T) *earlyRig {
 			name := strings.TrimSuffix(filepath.Base(url), ".ts")
 			if _, err := strconv.Atoi(name); err != nil || !strings.HasPrefix(url, "https://vod.example/chunked/") {
 				return nil, fmt.Errorf("unexpected fetch %s", url)
+			}
+			r.mu.Lock()
+			refused := r.refuse[name]
+			r.mu.Unlock()
+			if refused {
+				return nil, &httpError{StatusCode: http.StatusForbidden}
 			}
 			r.mu.Lock()
 			r.fetched = append(r.fetched, name)
@@ -599,17 +607,27 @@ func TestEarlyFetchExtendsAGrownHole(t *testing.T) {
 
 // TestResumedCaptureContinuesItsStagedSpan: a capture that resumes after a
 // restart continues the stretch it had partly fetched, in the same directory,
-// from the VOD and rendition its record names, whatever is recorded now.
+// from the VOD and rendition its record names, whatever is recorded now. A VOD
+// that has not yet reached the rest of the stretch is waited for on the
+// backoff, not counted as a failure.
 //
 // Mutants: the partial record ignored (a second directory, segments 0-2
 // fetched again); the rendition taken from what is recorded now (720p60, which
-// this VOD does not serve).
+// this VOD does not serve); a VOD that has not reached further logged as a
+// failure.
 func TestResumedCaptureContinuesItsStagedSpan(t *testing.T) {
 	r := newEarlyRig(t)
 	r.part(0, 85, 145)
 	stageSpan(t, r.dir, stagedSpan{Span: gapSpan{FromMs: r.start.UnixMilli(), ToMs: r.at(85).UnixMilli(), Kind: gapKindLateStart, AfterPart: -1},
 		StreamStart: r.start.Format(time.RFC3339), VodID: "555", Variant: "chunked", VodFromSec: 0, VodToSec: 85, NextSec: 30,
 		Duration: 30, Checked: "earlier"}, segMedia(0, 2))
+	r.segs = 6 // the VOD reaches 60 s of the 85 for now
+	r.onSleep = func(time.Duration) bool {
+		r.mu.Lock()
+		r.segs = 30
+		r.mu.Unlock()
+		return true
+	}
 	r.begin(t)
 	r.e.recording("720p60")
 	r.e.partStarted()
@@ -622,6 +640,12 @@ func TestResumedCaptureContinuesItsStagedSpan(t *testing.T) {
 	}
 	if strings.Join(r.fetched, ",") != "3,4,5,6,7,8" {
 		t.Errorf("fetched %v, want 3-8", r.fetched)
+	}
+	if got := r.backoffs(); fmt.Sprint(got) != fmt.Sprint([]time.Duration{time.Minute}) {
+		t.Errorf("waits %v, want one of 1m while the VOD grew", got)
+	}
+	if _, failed := r.jlog.field("gap-fill: the early fetch failed; it tries again later", "err"); failed {
+		t.Error("a VOD that had not reached further was logged as a failure")
 	}
 }
 
@@ -777,5 +801,60 @@ func TestEarlyFetchRereadsAReusedPartsTimestamp(t *testing.T) {
 	rest := r.completeSpans()[1]
 	if !near(rest.VodFromSec, 85, 0.01) || !near(rest.VodToSec, 100, 0.01) || stagedMedia(t, rest) != segMedia(8, 9) {
 		t.Errorf("rest %v-%v holds %q, want 85-100, segments 8-9", rest.VodFromSec, rest.VodToSec, stagedMedia(t, rest))
+	}
+}
+
+// TestEarlyFetchStopsAtARefusedSegmentAndComesBack: a segment the growing VOD
+// refuses stops the span there, partial, as a failure logged once; the next
+// look continues it in the same directory. A completed span resets the
+// backoff, and a VOD that has not reached a later span is a wait, not a
+// failure.
+//
+// Mutants: the backoff not reset after a span completes (the second wait is
+// 2m); errSpanStopped not a failure (no backoff, no line); the not-reached
+// wait logged as a failure; the start logged again on each resume; the
+// refused segment skipped (a hole in the span's media).
+func TestEarlyFetchStopsAtARefusedSegmentAndComesBack(t *testing.T) {
+	r := newEarlyRig(t)
+	r.segs = 17 // the hole after part 0 ends past it
+	r.refuse = map[string]bool{"4": true}
+	r.onSleep = func(time.Duration) bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		switch len(r.sleeps) {
+		case 1:
+			r.refuse = nil
+		case 2:
+			r.segs = 30
+		}
+		return true
+	}
+	r.part(0, 85, 145)
+	r.part(1, 165, 200)
+	r.begin(t)
+	r.e.partStarted()
+	waitFor(t, "both spans", func() bool { return len(r.completeSpans()) == 2 })
+	if got := r.backoffs(); fmt.Sprint(got) != fmt.Sprint([]time.Duration{time.Minute, time.Minute}) {
+		t.Errorf("waits %v, want 1m after the refusal and 1m again after the opening completed", got)
+	}
+	if dirs := r.spanDirs(); len(dirs) != 2 {
+		t.Errorf("span dirs %v, want two", dirs)
+	}
+	if got := stagedMedia(t, r.completeSpans()[0]); got != segMedia(0, 8) {
+		t.Errorf("opening holds %q, want segments 0-8", got)
+	}
+	count := func(msg string) (n int) {
+		for _, line := range r.jlog.lines() {
+			if line[0] == msg {
+				n++
+			}
+		}
+		return n
+	}
+	if n := count("gap-fill: the early fetch failed; it tries again later"); n != 1 {
+		t.Errorf("%d failure lines, want the refusal's alone", n)
+	}
+	if n := count(earlyStartedMsg); n != 2 {
+		t.Errorf("%d start lines, want one per span", n)
 	}
 }
