@@ -321,6 +321,40 @@ func (w *DownloadWorker) twitchMuxGapFillPlan(ctx context.Context, prior, job *d
 	if prior.Status != database.StatusError && prior.Status != database.StatusCancelled {
 		return nil
 	}
+	variant := w.twitchMuxVariant(job, jobCtx)
+	if variant == nil {
+		return nil
+	}
+	tailOpen := twitchMuxTailOpen(prior)
+	parts := stagedPartCoverages(jobCtx.StagingDir)
+	plan := newTwitchGapFillPlan(job, variant, parts, tailOpen, twitchMuxEndKnown(prior, tailOpen), time.Now())
+	if plan == nil {
+		plan = stagedFootagePlan(job, variant, jobCtx.StagingDir, parts, time.Now())
+	}
+	if plan != nil {
+		plan.Parts = withStartPTS(ctx, w.orchestrator.probeStagedStartPTS, jobCtx.StagingDir, plan.Parts)
+	}
+	return plan
+}
+
+// twitchMuxStagedPlan is the plan for a live Twitch row's staged footage
+// alone, nil when it has none: a boot re-mux whose finalize left no plan file
+// it can use still adds what the early fetch staged.
+func (w *DownloadWorker) twitchMuxStagedPlan(ctx context.Context, job *database.Job, jobCtx *JobContext) *twitchGapFillPlan {
+	if job == nil || jobCtx == nil || job.Platform != "twitch" || job.IsVod {
+		return nil
+	}
+	parts := stagedPartCoverages(jobCtx.StagingDir)
+	plan := stagedFootagePlan(job, w.twitchMuxVariant(job, jobCtx), jobCtx.StagingDir, parts, time.Now())
+	if plan != nil {
+		plan.Parts = withStartPTS(ctx, w.orchestrator.probeStagedStartPTS, jobCtx.StagingDir, plan.Parts)
+	}
+	return plan
+}
+
+// twitchMuxVariant is the selection a live Twitch row muxed from its staging
+// was captured on, as far as the row and the config say; nil without a login.
+func (w *DownloadWorker) twitchMuxVariant(job *database.Job, jobCtx *JobContext) *TwitchVariantInfo {
 	login := TwitchJobLogin(job)
 	if login == "" {
 		return nil
@@ -336,16 +370,7 @@ func (w *DownloadWorker) twitchMuxGapFillPlan(ctx context.Context, prior, job *d
 	w.readConfig(func(c *config.MoomboxConfig) {
 		variant.GapFillAdBreaks = twitchChannelGapFillAdBreaks(c.Channels, login)
 	})
-	tailOpen := twitchMuxTailOpen(prior)
-	parts := stagedPartCoverages(jobCtx.StagingDir)
-	plan := newTwitchGapFillPlan(job, variant, parts, tailOpen, twitchMuxEndKnown(prior, tailOpen), time.Now())
-	if plan == nil {
-		plan = stagedFootagePlan(job, variant, jobCtx.StagingDir, parts, time.Now())
-	}
-	if plan != nil {
-		plan.Parts = withStartPTS(ctx, w.orchestrator.probeStagedStartPTS, jobCtx.StagingDir, plan.Parts)
-	}
-	return plan
+	return variant
 }
 
 // twitchMuxEndKnown reports whether a live Twitch row muxed from its staging

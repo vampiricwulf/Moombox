@@ -735,10 +735,14 @@ func (w *DownloadWorker) muxJob(jobID string, failure func(error) string, bootRe
 		if liveTwitch && !muxOfFinishedArchive(prior, bootRemux) {
 			// A finalize stopped during its mux plans nothing when re-muxed
 			// at boot: the plan it wrote beside its staged footage is the
-			// one (twitch_gapfill_finish.go).
+			// one (twitch_gapfill_finish.go). Without a plan file it can use
+			// (missing, unreadable, another broadcast's), the staged footage
+			// still gets a plan of its own, so it is never stranded.
 			if gapPlan == nil && bootRemux {
 				if p := readStagedPlan(jobCtx.StagingDir); p != nil && p.JobID == jobID && sameInstant(p.StreamStart, job.StreamStartTime) {
 					gapPlan = p
+				} else {
+					gapPlan = w.twitchMuxStagedPlan(ctx, job, jobCtx)
 				}
 			}
 			// And the file follows what this mux keeps, so the boot never

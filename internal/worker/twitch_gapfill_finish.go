@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -166,44 +165,90 @@ func (w *DownloadWorker) kickGapFills(jobID string) {
 	}
 }
 
-// recoveredPartName matches the file name commit gives a recovered part.
-var recoveredPartName = regexp.MustCompile(` - recovered\d+\.mp4$`)
+// gapFillCommit is a commit of recovered parts as the plan's row records it,
+// written in the transaction that records the parts on the job (commit), so
+// a row that holds one is a commit that applied. The staged finish adds what
+// its outcome needs.
+type gapFillCommit struct {
+	Parts   []gapFillCommitPart `json:"parts"`
+	Staged  bool                `json:"staged,omitempty"`
+	Total   int                 `json:"total,omitempty"`
+	Partial int                 `json:"partial,omitempty"`
+	Failed  int                 `json:"failed,omitempty"`
+	Why     string              `json:"why,omitempty"`
+}
 
-// committedSpans counts the spans, of spans and of staged, that already have
-// a recovered part on job: one named as commit names it and starting where
-// the span does. A commit adds every part at once, so any such part means
-// it happened. added is each staged span with its part.
-func committedSpans(job *database.Job, spans []gapSpan, staged []*stagedSpan) (n int, added []*stagedSpan) {
-	starts := map[int64]bool{}
-	for _, s := range job.Segments {
-		if recoveredPartName.MatchString(s.Filename) {
-			starts[s.UnixStart] = true
+// gapFillCommitPart is one part of a commit: the file, the unix second it
+// starts at, and the staged span's directory name under gapfill/ it was muxed
+// from ("" for a part cut from the VOD).
+type gapFillCommitPart struct {
+	Path  string `json:"path"`
+	Start int64  `json:"start"`
+	Dir   string `json:"dir,omitempty"`
+}
+
+// recoverCommit finishes a look a crash cut off after its commit: it removes
+// the staged spans the committed parts came from and settles the plan, with
+// no new look. While the job's staging is busy it leaves the plan due.
+//
+// Only the commit's own record decides: a recovered part the job already had
+// (an earlier fill, kept through a re-finalize) is never read as this plan's.
+func (f *twitchGapFiller) recoverCommit(plan *twitchGapFillPlan, job *database.Job, row database.GapFill, now time.Time) {
+	c := plan.Commit
+	stagingDir := f.jobStagingDir(job.ID)
+	folder := filepath.Join(stagingDir, gapFillDir)
+	dirs := map[string]bool{}
+	for _, p := range c.Parts {
+		if p.Dir != "" {
+			dirs[p.Dir] = true
 		}
 	}
-	if len(starts) == 0 {
-		return 0, nil
+	var read stagedGapRead
+	if stagingDir != "" {
+		read = readStagedSpans(stagingDir, plan.StreamStart)
 	}
-	seen := map[int64]bool{}
-	count := func(fromMs int64) bool {
-		at := fromMs / 1000
-		if !starts[at] {
-			return false
-		}
-		if !seen[at] {
-			seen[at] = true
-			n++
-		}
-		return true
-	}
-	for _, s := range staged {
-		if count(s.Span.FromMs) {
+	var added []*stagedSpan
+	for _, s := range read.Spans {
+		if dirs[filepath.Base(s.dir)] {
 			added = append(added, s)
 		}
 	}
-	for _, sp := range spans {
-		count(sp.FromMs)
+	if len(added) > 0 {
+		release := func() {}
+		if f.claim != nil {
+			rel, err := f.claim(job.ID)
+			if err != nil {
+				// The added spans are removed under the claim, or a later
+				// look would keep them as footage not added.
+				f.logger.Debug("gap-fill: the job's staging is busy; the added footage is removed at the next sweep", "jobID", job.ID, "err", err)
+				f.holdLastLook(plan, row, fmt.Sprintf("the job's staging is busy (%v)", err))
+				return
+			}
+			release = rel
+		}
+		if err := removeAddedSpans(stagingDir, added); err != nil {
+			f.logger.Warn("gap-fill: staged footage already added could not all be removed", "jobID", job.ID, "err", err)
+		}
+		release()
+		if f.cleanup != nil {
+			f.cleanup(job.ID, stagingDir)
+		}
 	}
-	return n, added
+	out := &gapFillOutcome{State: GapFillFilled, Spans: len(c.Parts)}
+	if c.Staged {
+		sum := stagedSummary{folder: folder, why: c.Why, total: c.Total, made: len(c.Parts), partial: c.Partial, failed: c.Failed,
+			unread: len(read.Unread)+len(read.Foreign) > 0}
+		out = sum.outcome(stagingDir != "" && stagedGapFootage(stagingDir))
+	}
+	f.logger.Info("gap-fill: the recovered parts were already added; recording the outcome", "jobID", job.ID, "spans", out.Spans)
+	f.settleOrDrop(plan, out, now)
+}
+
+// stagedComplete reports whether every span of plan is staged whole, so
+// adding them needs nothing of Twitch.
+func stagedComplete(stagingDir string, plan *twitchGapFillPlan) bool {
+	read := readStagedSpans(stagingDir, plan.StreamStart)
+	return read.Err == nil && len(stagedWork(plan.Spans, read.Spans)) == 0
 }
 
 // finishStaged is step's look at a plan whose job has staged footage. It
@@ -223,11 +268,8 @@ func (f *twitchGapFiller) finishStaged(ctx context.Context, plan *twitchGapFillP
 		return nil, fmt.Sprintf("the staged footage in %s could not be listed (%v)", filepath.Join(stagingDir, gapFillDir), read.Err)
 	}
 	why := ""
-	// Parts already committed (a crash before the outcome) go straight to
-	// addStaged, which records them: fetching more first would stage
-	// footage the settled plan never adds.
-	committed, _ := committedSpans(job, plan.Spans, read.Spans)
-	if work := stagedWork(plan.Spans, read.Spans); committed == 0 && len(work) > 0 {
+	// A commit already made is recoverCommit's, which step runs first.
+	if work := stagedWork(plan.Spans, read.Spans); len(work) > 0 {
 		if f.stagingCritical != nil && f.stagingCritical() {
 			// The rest would be fetched into staging, and a fetch that
 			// cannot write would end the last look with less than the VOD
@@ -449,17 +491,6 @@ func (f *twitchGapFiller) addStaged(ctx context.Context, plan *twitchGapFillPlan
 	sum := stagedSummary{folder: folder, why: why, unread: len(read.Unread)+len(read.Foreign) > 0,
 		total: len(read.Spans) + len(remainingWithoutStaging(plan.Spans, read.Spans))}
 
-	// A commit that a crash cut off from what follows it: the parts are the
-	// job's already, so only what they came from is removed.
-	if n, added := committedSpans(fresh, plan.Spans, read.Spans); n > 0 {
-		if err := removeAddedSpans(stagingDir, added); err != nil {
-			f.logger.Warn("gap-fill: staged footage already added could not all be removed", "jobID", job.ID, "err", err)
-		}
-		f.logger.Info("gap-fill: the staged footage was already added; recording the outcome", "jobID", job.ID, "spans", n)
-		sum.made, sum.total = n, max(sum.total, n)
-		return sum.outcome(stagedGapFootage(stagingDir)), ""
-	}
-
 	if !lastLook {
 		for _, s := range read.Spans {
 			if s.MuxFails >= gapFillMuxAttempts {
@@ -489,9 +520,14 @@ func (f *twitchGapFiller) addStaged(ctx context.Context, plan *twitchGapFillPlan
 			plan.held = true
 			return nil, "the mux was stopped"
 		}
-		if f.diskCritical != nil && f.diskCritical() {
+		if (f.diskCritical != nil && f.diskCritical()) || (f.stagingCritical != nil && f.stagingCritical()) {
+			// A failure on a full volume (the output, or staging where the
+			// cut to Bytes writes) is the volume's, not the stretch's.
 			plan.held = true
-			return nil, gapFillDiskFullReason
+			if f.diskCritical != nil && f.diskCritical() {
+				return nil, gapFillDiskFullReason
+			}
+			return nil, "the staging volume is critically full"
 		}
 		if serr := bad.update(func() { bad.MuxFails++ }); serr != nil {
 			f.logger.Warn("gap-fill: a staged stretch's mux failure could not be recorded", "jobID", job.ID, "path", bad.dir, "err", serr)
@@ -527,10 +563,18 @@ func (f *twitchGapFiller) muxAll(ctx context.Context, spans []*stagedSpan, skip 
 }
 
 // commitStaged commits made, then removes what it was muxed from: in that
-// order, so a crash between the two is caught by committedSpans and nothing
-// is added twice.
+// order, and the commit is noted on the plan's row first, so a crash at any
+// point is read by recoverCommit and nothing is added twice.
 func (f *twitchGapFiller) commitStaged(plan *twitchGapFillPlan, job *database.Job, stagingDir string, made []recoveredPart, added []*stagedSpan, sum stagedSummary) (*gapFillOutcome, string) {
+	for _, s := range added {
+		if !s.Complete {
+			sum.partial++
+		}
+	}
 	if len(made) > 0 {
+		// What the outcome needs goes on the row with the commit, so a crash
+		// after it settles the plan as this look would (recoverCommit).
+		plan.Commit = &gapFillCommit{Staged: true, Total: sum.total, Partial: sum.partial, Failed: sum.failed, Why: sum.why}
 		if err := f.commit(plan, job, made); err != nil {
 			for _, p := range made {
 				_ = os.Remove(p.path)
@@ -542,9 +586,6 @@ func (f *twitchGapFiller) commitStaged(plan *twitchGapFillPlan, job *database.Jo
 			f.logger.Info("gap-fill: added a stretch fetched early as its own part",
 				"jobID", job.ID, "vodID", added[i].VodID, "kind", p.span.Kind, "file", filepath.Base(p.path),
 				"seconds", math.Round(p.duration), "complete", added[i].Complete)
-			if !added[i].Complete {
-				sum.partial++
-			}
 		}
 	}
 	if err := removeAddedSpans(stagingDir, added); err != nil {
@@ -591,6 +632,7 @@ func (f *twitchGapFiller) muxStaged(ctx context.Context, s *stagedSpan, outDir, 
 		span: s.Span, path: outPath, size: out.Size(), duration: s.Duration, muted: s.Muted,
 		refusedSec: s.RefusedSec,
 		variant:    twitch.TwitchHLSVariant{Name: s.Variant, Width: s.Width, Height: s.Height, FPS: s.FPS},
+		dir:        filepath.Base(s.dir),
 	}
 	return part, nil
 }

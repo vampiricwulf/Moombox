@@ -82,6 +82,15 @@ func (db *Database) DueGapFills(now string) ([]GapFill, error) {
 // since re-run, reset or deleted. applied is false, and nothing is written,
 // when the row is gone or its status is another.
 func (db *Database) ReplaceJobSegmentsIf(jobID string, expected JobStatus, segs []Segment) (applied bool, err error) {
+	return db.ReplaceJobSegmentsWithGapFillIf(jobID, expected, segs, "")
+}
+
+// ReplaceJobSegmentsWithGapFillIf is ReplaceJobSegmentsIf that also writes
+// plan over the plan of jobID's twitch_gap_fills row, in the same
+// transaction: the gap-fill records its commit on its plan together with the
+// parts, so a crash can never leave one without the other. Only an existing
+// row is written (its next_check_at untouched); "" writes none.
+func (db *Database) ReplaceJobSegmentsWithGapFillIf(jobID string, expected JobStatus, segs []Segment, plan string) (applied bool, err error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
@@ -107,6 +116,11 @@ func (db *Database) ReplaceJobSegmentsIf(jobID string, expected JobStatus, segs 
 	}
 	for i := range segs {
 		if err := insertSegmentExec(ctx, tx, jobID, &segs[i]); err != nil {
+			return false, err
+		}
+	}
+	if plan != "" {
+		if _, err := tx.ExecContext(ctx, "UPDATE twitch_gap_fills SET plan = ? WHERE job_id = ?", plan, jobID); err != nil {
 			return false, err
 		}
 	}

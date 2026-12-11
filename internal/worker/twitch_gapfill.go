@@ -82,6 +82,12 @@ type twitchGapFillPlan struct {
 	// (the staging busy, the volume full, the footage unlisted): the plan
 	// stays due, uncounted, and is never settled for it.
 	held bool
+	// Commit is a commit of recovered parts in flight, saved on the row
+	// before the parts are recorded and marked applied after: a look that
+	// finds it knows whether the parts are the job's already
+	// (recoverCommit), so nothing is added twice and nothing added is
+	// written off.
+	Commit *gapFillCommit `json:"commit,omitempty"`
 	// Outcome is set once the fill is over: the row then records it for the
 	// job's details (TwitchGapFillStateOf) and is no longer a plan to run.
 	Outcome *gapFillOutcome `json:"outcome,omitempty"`
@@ -546,10 +552,24 @@ func (f *twitchGapFiller) step(ctx context.Context, row database.GapFill, now ti
 	// After it the window is final.
 	deadline, _ := time.Parse(time.RFC3339, plan.Deadline)
 	lastLook := !deadline.IsZero() && now.After(deadline)
+	if plan.Commit != nil {
+		// A commit a crash cut off from its outcome, read from the row
+		// alone: it needs nothing of Twitch, so it runs offline too.
+		f.db.TrackJobForLogs(job.ID)
+		defer restoreJobLogRouting(f.db, job.ID)
+		f.recoverCommit(&plan, job, row, now)
+		return
+	}
+	// Footage the early fetch staged takes finishStaged, which adds it with
+	// or without the VOD; a plan with none is filled as before.
+	stagingDir := f.jobStagingDir(job.ID)
+	staged := stagingDir != "" && stagedGapFootage(stagingDir)
 	// The two waits below come before the job is tracked for logs: they
 	// repeat at every sweep for as long as an outage or a full volume lasts,
 	// and would fill the job's own log with one sentence.
-	if f.offline() {
+	if f.offline() && (!staged || !stagedComplete(stagingDir, &plan)) {
+		// Staged footage that is complete needs nothing of Twitch and is
+		// added offline as well (spec §4.4); anything else waits.
 		// Every request of a look would fail, and the look would count
 		// toward the backoff: the plan is left as it is, due, and the next
 		// sweep looks again, as the backlog scheduler admits nothing offline.
@@ -572,20 +592,6 @@ func (f *twitchGapFiller) step(ctx context.Context, row database.GapFill, now ti
 	}
 	f.db.TrackJobForLogs(job.ID)
 	defer restoreJobLogRouting(f.db, job.ID)
-
-	// Footage the early fetch staged takes finishStaged, which adds it with
-	// or without the VOD; a plan with none is filled as before.
-	stagingDir := f.jobStagingDir(job.ID)
-	staged := stagingDir != "" && stagedGapFootage(stagingDir)
-	if !staged {
-		// A commit that a crash cut off from its outcome: the parts are
-		// already the job's, and cutting them again would add them twice.
-		if n, _ := committedSpans(job, plan.Spans, nil); n > 0 {
-			f.logger.Info("gap-fill: the recovered parts were already added; recording the outcome", "jobID", plan.JobID, "spans", n)
-			f.settleOrDrop(&plan, &gapFillOutcome{State: GapFillFilled, Spans: n}, now)
-			return
-		}
-	}
 
 	plan.cutFailed, plan.unreached, plan.held = false, false, false
 	var out *gapFillOutcome
@@ -722,7 +728,7 @@ func (f *twitchGapFiller) offline() bool { return f.online != nil && !f.online()
 // again only every gapFillOutcomeRecheck.
 func (f *twitchGapFiller) settle(plan *twitchGapFillPlan, out *gapFillOutcome, now time.Time) error {
 	out.At = now.UTC().Format(time.RFC3339)
-	plan.Outcome = out
+	plan.Outcome, plan.Commit = out, nil
 	return saveTwitchGapFillPlan(f.db, plan, now.Add(gapFillOutcomeRecheck))
 }
 
@@ -789,6 +795,9 @@ type recoveredPart struct {
 	refusedSec float64
 	// variant is the rendition the part was cut from, which its row records.
 	variant twitch.TwitchHLSVariant
+	// dir is the staged span's directory name under gapfill/ the part was
+	// muxed from, "" for a part cut from the VOD.
+	dir string
 }
 
 // gapFillTimelineSlack is how much shorter than the capture's own covered
@@ -1381,11 +1390,27 @@ func (f *twitchGapFiller) commit(plan *twitchGapFillPlan, job *database.Job, mad
 			bytes += *k.seg.FileSize
 		}
 	}
-	applied, err := f.db.ReplaceJobSegmentsIf(job.ID, database.StatusFinished, segs)
+	// The plan's row records the commit in the transaction that records the
+	// parts: a crash at any point after leaves both, which recoverCommit
+	// reads, and before leaves neither.
+	if plan.Commit == nil {
+		plan.Commit = &gapFillCommit{}
+	}
+	plan.Commit.Parts = plan.Commit.Parts[:0]
+	for _, p := range made {
+		plan.Commit.Parts = append(plan.Commit.Parts, gapFillCommitPart{Path: p.path, Start: p.span.FromMs / 1000, Dir: p.dir})
+	}
+	record, err := json.Marshal(plan)
 	if err != nil {
+		plan.Commit = nil
 		return err
 	}
-	if !applied {
+	applied, err := f.db.ReplaceJobSegmentsWithGapFillIf(job.ID, database.StatusFinished, segs, string(record))
+	if err != nil || !applied {
+		plan.Commit = nil
+		if err != nil {
+			return err
+		}
 		return fmt.Errorf("the job changed while its gap-fill ran")
 	}
 	// A split archive's chapter list (owner decision FE-15) was laid on the
