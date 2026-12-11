@@ -9,11 +9,12 @@ import (
 )
 
 // TestKeptGapFillPlanIsDueAtOnce: a finished capture's plan is stored due
-// now, not gapFillFirstCheck later, and the gap-fill sweep is woken, so an
-// archive VOD Twitch has already completed is filled without a wait.
+// now, not gapFillFirstCheck later, so an archive VOD Twitch has already
+// completed is filled at the sweep the job's staging cleanup wakes
+// (TestTheSweepIsWokenAfterTheCleanup).
 //
-// Mutants: the plan saved for time.Now().Add(gapFillFirstCheck) (its first
-// look waits 10 minutes); the kick not sent (the sweep waits for its tick).
+// Mutant: the plan saved for time.Now().Add(gapFillFirstCheck) (its first
+// look waits 10 minutes).
 func TestKeptGapFillPlanIsDueAtOnce(t *testing.T) {
 	w, db := testWorkerSetup(t)
 	if _, err := db.AddJob(&database.Job{ID: "tw_k", VideoID: "k", Platform: "twitch", Status: database.StatusFinished}); err != nil {
@@ -31,11 +32,6 @@ func TestKeptGapFillPlanIsDueAtOnce(t *testing.T) {
 	}
 	if due.After(time.Now()) {
 		t.Errorf("first look at %s, want it due at once", g.NextCheckAt)
-	}
-	select {
-	case <-w.orchestrator.gapFillKick:
-	default:
-		t.Error("the gap-fill sweep was not woken")
 	}
 }
 

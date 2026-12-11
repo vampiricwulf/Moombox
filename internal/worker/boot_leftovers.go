@@ -110,6 +110,10 @@ func (w *DownloadWorker) reclaimJobLeftovers(jobID, stagingDir string) {
 	if job == nil || job.Status != database.StatusFinished {
 		return
 	}
+	// A plan row a crash cut off from its finalize comes back from the file
+	// beside the staged footage, before anything here decides on the dir. It
+	// is due at once; the sweep's next tick looks at it.
+	w.restoreStagedPlan(job, stagingDir)
 	// decideStagingCleanup does not see a marked aside (stagedRestartAsides
 	// skips it as already muxed), which is right straight after a finalize
 	// that has just written its sibling and wrong here: one this sweep could

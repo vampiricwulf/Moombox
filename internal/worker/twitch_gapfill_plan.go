@@ -337,7 +337,11 @@ func (w *DownloadWorker) twitchMuxGapFillPlan(ctx context.Context, prior, job *d
 		variant.GapFillAdBreaks = twitchChannelGapFillAdBreaks(c.Channels, login)
 	})
 	tailOpen := twitchMuxTailOpen(prior)
-	plan := newTwitchGapFillPlan(job, variant, stagedPartCoverages(jobCtx.StagingDir), tailOpen, twitchMuxEndKnown(prior, tailOpen), time.Now())
+	parts := stagedPartCoverages(jobCtx.StagingDir)
+	plan := newTwitchGapFillPlan(job, variant, parts, tailOpen, twitchMuxEndKnown(prior, tailOpen), time.Now())
+	if plan == nil {
+		plan = stagedFootagePlan(job, variant, jobCtx.StagingDir, parts, time.Now())
+	}
 	if plan != nil {
 		plan.Parts = withStartPTS(ctx, w.orchestrator.probeStagedStartPTS, jobCtx.StagingDir, plan.Parts)
 	}

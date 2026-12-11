@@ -1327,6 +1327,10 @@ func (w *DownloadWorker) confirmTwitchStreamInfo(ctx context.Context, login stri
 }
 
 func (w *DownloadWorker) processJob(ctx context.Context, jobID string) {
+	// kickGapFill: the run finished a live Twitch archive and its staging
+	// cleanup has run; the gap-fill sweep is woken once the run has also
+	// left the queue (Complete), so its look is not refused as running.
+	kickGapFill := false
 	defer func() {
 		// The run's chat entry ends with the run (runChatRegistry.release).
 		w.runChats.release(jobID)
@@ -1337,6 +1341,9 @@ func (w *DownloadWorker) processJob(ctx context.Context, jobID string) {
 		// to admit the channel's next backlog VOD now rather than on its
 		// heartbeat. Coalesced + non-blocking; harmless when nothing freed.
 		w.scheduler.Wake()
+		if kickGapFill {
+			w.kickGapFills(jobID)
+		}
 	}()
 	// Deferred after the Complete above, so it runs before it: Complete
 	// drops the run's user-cancel flag, and Start's recover — which used to
@@ -1683,6 +1690,7 @@ func (w *DownloadWorker) processJob(ctx context.Context, jobID string) {
 
 		w.forgetBacklogRetries(job.ID)
 		w.cleanupStagingAfterMux(job.ID, jobCtx.StagingDir)
+		kickGapFill = job.Platform == "twitch" && !job.IsVod
 		return
 	}
 }

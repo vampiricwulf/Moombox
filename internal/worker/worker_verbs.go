@@ -651,6 +651,15 @@ func (w *DownloadWorker) muxJob(jobID string, failure func(error) string, bootRe
 	// (CancelJob, endMuxRun).
 	w.beginMuxRun(jobID)
 	w.wg.Go(func() {
+		// Deferred first so it runs last: the gap-fill sweep is woken after
+		// the staging cleanup and after the claim's release, so its look
+		// neither works beside the cleanup nor is refused by the claim.
+		kickGapFill := false
+		defer func() {
+			if kickGapFill {
+				w.kickGapFills(jobID)
+			}
+		}()
 		defer release()
 		defer func() {
 			if r := recover(); r != nil {
@@ -722,6 +731,18 @@ func (w *DownloadWorker) muxJob(jobID string, failure func(error) string, bootRe
 		// Read from the staging's coverage before the mux reclaims it, kept
 		// once the row is Finished (owner decision D17).
 		gapPlan := w.twitchMuxGapFillPlan(ctx, prior, job, jobCtx)
+		liveTwitch := job.Platform == "twitch" && !job.IsVod
+		if liveTwitch && !muxOfFinishedArchive(prior, bootRemux) {
+			// A finalize stopped during its mux plans nothing when re-muxed
+			// at boot: the plan it wrote beside its staged footage is the
+			// one (twitch_gapfill_finish.go).
+			if gapPlan == nil && bootRemux {
+				gapPlan = readStagedPlan(jobCtx.StagingDir)
+			}
+			// And the file follows what this mux keeps, so the boot never
+			// restores a plan the mux dropped.
+			stageGapFillPlan(w.logger, jobID, jobCtx.StagingDir, gapPlan)
+		}
 
 		// This mux takes the same download slot a queued job takes: a boot
 		// that finds N interrupted Muxing rows would otherwise start N
@@ -825,6 +846,7 @@ func (w *DownloadWorker) muxJob(jobID string, failure func(error) string, bootRe
 		// off-queue route kept every restart-muxed job's raw recording forever
 		// (sweep-2 Task 2 review, finding 1).
 		w.cleanupStagingAfterMux(jobID, jobCtx.StagingDir)
+		kickGapFill = liveTwitch
 	})
 
 	return nil

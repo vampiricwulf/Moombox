@@ -1,0 +1,609 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/vampiricwulf/Moombox/internal/database"
+	"github.com/vampiricwulf/Moombox/internal/twitch"
+	"github.com/vampiricwulf/Moombox/internal/utils"
+)
+
+// Finishing what the early fetch staged (twitch_gapfill_early.go): once the
+// capture is over, the gap-fill sweep adds each stretch waiting in
+// <staging>/gapfill/ to the finished job as a recovered part of its own. The
+// VOD may be gone by then, so a complete stretch needs nothing from Twitch; a
+// partial one continues from the final VOD while there is one, and is added
+// as the stretch it holds once the 24-hour wait is over. Every part goes in
+// one commit, which keeps today's part numbering.
+//
+// The footage can be the only copy. Nothing here deletes a stretch that was
+// not added, and nothing ends a plan that still holds footage except adding
+// it.
+
+// opGapFill holds a job's staging claim while the gap-fill adds the stretches
+// staged for it.
+const opGapFill jobOp = "gap-fill"
+
+// gapPlanFile in gapfill/ is the plan the finalize made, so a crash between
+// the finalize and the plan's row loses neither (restoreStagedPlan, muxJob's
+// boot re-mux).
+const gapPlanFile = "plan.json"
+
+// gapFillMuxAttempts is how many looks a staged stretch may fail to mux
+// before the others are added without it, once the 24-hour wait is over.
+const gapFillMuxAttempts = 3
+
+// writeStagedPlan saves p as gapfill/plan.json, only when gapfill/ exists:
+// without staged footage the row alone is the plan.
+func writeStagedPlan(stagingDir string, p *twitchGapFillPlan) error {
+	root := filepath.Join(stagingDir, gapFillDir)
+	if _, err := os.Stat(root); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if gapFillDone(stagingDir) {
+		return nil // only waiting to be removed
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return utils.WriteFileAtomic(filepath.Join(root, gapPlanFile), data, 0o644)
+}
+
+// removeStagedPlan deletes gapfill/plan.json, so a plan a finalize no longer
+// makes cannot come back from it.
+func removeStagedPlan(stagingDir string) error {
+	err := os.Remove(filepath.Join(stagingDir, gapFillDir, gapPlanFile))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// stageGapFillPlan writes p to staging, or removes the file when there is no
+// plan. A failure is logged: the row is still written.
+func stageGapFillPlan(lg logger, jobID, stagingDir string, p *twitchGapFillPlan) {
+	if stagingDir == "" {
+		return
+	}
+	var err error
+	if p != nil {
+		err = writeStagedPlan(stagingDir, p)
+	} else {
+		err = removeStagedPlan(stagingDir)
+	}
+	if err != nil {
+		lg.Warn("gap-fill: the plan file in staging could not be updated", "jobID", jobID, "err", err)
+	}
+}
+
+// readStagedPlan is gapfill/plan.json, nil when there is none or it cannot be
+// read.
+func readStagedPlan(stagingDir string) *twitchGapFillPlan {
+	if gapFillDone(stagingDir) {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(stagingDir, gapFillDir, gapPlanFile))
+	if err != nil {
+		return nil
+	}
+	var p twitchGapFillPlan
+	if json.Unmarshal(data, &p) != nil || p.JobID == "" {
+		return nil
+	}
+	p.Outcome = nil
+	return &p
+}
+
+// restoreStagedPlan writes job's plan row from its plan.json when the row is
+// missing: the process died between the Finished write and the row's. Only
+// for a Finished live Twitch job that downloaded into this staging, and only
+// a plan of the same job and broadcast. It reports whether it wrote the row,
+// due at once.
+func (w *DownloadWorker) restoreStagedPlan(job *database.Job, stagingDir string) bool {
+	if job == nil || job.Status != database.StatusFinished || job.Platform != "twitch" || job.IsVod || job.DownloadStartedAt == "" {
+		return false
+	}
+	if g, err := w.db.GetGapFill(job.ID); err != nil || g != nil {
+		return false
+	}
+	p := readStagedPlan(stagingDir)
+	if p == nil || p.JobID != job.ID || !sameInstant(p.StreamStart, job.StreamStartTime) {
+		return false
+	}
+	if err := saveTwitchGapFillPlan(w.db, p, time.Now()); err != nil {
+		w.logger.Warn("boot cleanup: the gap-fill plan in staging could not be restored", "jobID", job.ID, "err", err)
+		return false
+	}
+	w.logger.Info("boot cleanup: restored a finished job's gap-fill plan from its staging",
+		"jobID", job.ID, "spans", len(p.Spans), "path", filepath.Join(stagingDir, gapFillDir, gapPlanFile))
+	return true
+}
+
+// claimGapFill is the filler's claim in production: the job's staging claim
+// for opGapFill, refused while a run of the job is queued or still stopping.
+func (w *DownloadWorker) claimGapFill(jobID string) (func(), error) {
+	release, err := w.claimJobOperation(jobID, opGapFill)
+	if err != nil {
+		return nil, err
+	}
+	if why := w.queuedOrRunning(jobID); why != "" {
+		release()
+		return nil, fmt.Errorf("%w (%s)", ErrStagingBusy, why)
+	}
+	return release, nil
+}
+
+// gapFillKicked is called with the job at each kick of the gap-fill sweep. A
+// test seam; nil in production.
+var gapFillKicked func(jobID string)
+
+// kickGapFills wakes the gap-fill sweep after jobID's finish: its staging
+// cleanup has run and its claim is free, so the look neither works beside
+// the cleanup nor is refused by it.
+func (w *DownloadWorker) kickGapFills(jobID string) {
+	if gapFillKicked != nil {
+		gapFillKicked(jobID)
+	}
+	if w.orchestrator == nil {
+		return
+	}
+	select {
+	case w.orchestrator.gapFillKick <- struct{}{}:
+	default:
+	}
+}
+
+// recoveredPartName matches the file name commit gives a recovered part.
+var recoveredPartName = regexp.MustCompile(` - recovered\d+\.mp4$`)
+
+// committedSpans counts the spans, of spans and of staged, that already have
+// a recovered part on job: one named as commit names it and starting where
+// the span does. A commit adds every part at once, so any such part means
+// it happened. added is each staged span with its part.
+func committedSpans(job *database.Job, spans []gapSpan, staged []*stagedSpan) (n int, added []*stagedSpan) {
+	starts := map[int64]bool{}
+	for _, s := range job.Segments {
+		if recoveredPartName.MatchString(s.Filename) {
+			starts[s.UnixStart] = true
+		}
+	}
+	if len(starts) == 0 {
+		return 0, nil
+	}
+	seen := map[int64]bool{}
+	count := func(fromMs int64) bool {
+		at := fromMs / 1000
+		if !starts[at] {
+			return false
+		}
+		if !seen[at] {
+			seen[at] = true
+			n++
+		}
+		return true
+	}
+	for _, s := range staged {
+		if count(s.Span.FromMs) {
+			added = append(added, s)
+		}
+	}
+	for _, sp := range spans {
+		count(sp.FromMs)
+	}
+	return n, added
+}
+
+// finishStaged is step's look at a plan whose job has staged footage. It
+// completes what the final VOD can still supply, then adds everything staged
+// in one commit once every span is complete, the VOD is found unusable, or
+// this is the last look. It returns the outcome once the footage is added,
+// else nil and why not. plan.held marks a look that could not run.
+func (f *twitchGapFiller) finishStaged(ctx context.Context, plan *twitchGapFillPlan, job *database.Job, lastLook bool) (*gapFillOutcome, string) {
+	stagingDir := f.jobStagingDir(job.ID)
+	if f.diskCritical != nil && f.diskCritical() {
+		plan.held = true
+		return nil, gapFillDiskFullReason
+	}
+	read := readStagedSpans(stagingDir, plan.StreamStart)
+	if read.Err != nil {
+		plan.held = true
+		return nil, fmt.Sprintf("the staged footage in %s could not be listed (%v)", filepath.Join(stagingDir, gapFillDir), read.Err)
+	}
+	why := ""
+	// Parts already committed (a crash before the outcome) go straight to
+	// addStaged, which records them: fetching more first would stage
+	// footage the settled plan never adds.
+	committed, _ := committedSpans(job, plan.Spans, read.Spans)
+	if work := stagedWork(plan.Spans, read.Spans); committed == 0 && len(work) > 0 {
+		done, unusable, reason := f.completeStaged(ctx, plan, job, stagingDir, read.Spans, work)
+		switch {
+		case ctx.Err() != nil:
+			return nil, ""
+		case unusable != "":
+			why = unusable
+		case !done && !lastLook:
+			return nil, reason
+		case !done:
+			why = reason
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ""
+	}
+	release := func() {}
+	if f.claim != nil {
+		rel, err := f.claim(job.ID)
+		if err != nil {
+			plan.held = true
+			return nil, fmt.Sprintf("the job's staging is busy (%v)", err)
+		}
+		release = rel
+	}
+	var out *gapFillOutcome
+	var reason string
+	func() {
+		defer release()
+		out, reason = f.addStaged(ctx, plan, job, stagingDir, lastLook, why)
+	}()
+	if out != nil && f.cleanup != nil {
+		f.cleanup(job.ID, stagingDir)
+	}
+	return out, reason
+}
+
+// stagedWork is what is left to fetch at the finish: every staged span not
+// complete, wanted or not (resuming fetches the rest), and the pieces of the
+// plan's spans nothing staged holds.
+func stagedWork(spans []gapSpan, staged []*stagedSpan) []spanWork {
+	var out []spanWork
+	for _, s := range staged {
+		if !s.Complete {
+			out = append(out, spanWork{Span: s.Span, Resume: s})
+		}
+	}
+	for _, w := range remainingSpans(spans, staged) {
+		if w.Resume == nil {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// completeStaged fetches work from the final VOD into staging: a staged span
+// continues in its own rendition, and only from the VOD it began on; a piece
+// nothing holds is placed and cut as fill cuts it. done reports every span
+// complete or holding nothing to take. unusable is why the VOD can never
+// supply the rest; reason why it cannot yet.
+func (f *twitchGapFiller) completeStaged(ctx context.Context, plan *twitchGapFillPlan, job *database.Job, stagingDir string, staged []*stagedSpan, work []spanWork) (done bool, unusable, reason string) {
+	rv, out, reason := f.readyVod(ctx, plan, job)
+	if out != nil {
+		return false, out.Reason, ""
+	}
+	if rv == nil {
+		return false, "", reason
+	}
+	look := rv.look
+	playlists := map[string]*vodPlaylist{rv.pick.Name: rv.vod}
+	// playlistOf is the final playlist of the rendition named name, nil when
+	// the VOD does not offer it or it is not final.
+	playlistOf := func(name string) (*vodPlaylist, error) {
+		if pl, ok := playlists[name]; ok {
+			return pl, nil
+		}
+		for _, v := range rv.variants {
+			if v.Name != name {
+				continue
+			}
+			pl, err := look.loadVodPlaylist(ctx, v.URL)
+			if err != nil {
+				return nil, err
+			}
+			if !pl.EndList {
+				pl = nil
+			}
+			playlists[name] = pl
+			return pl, nil
+		}
+		playlists[name] = nil
+		return nil, nil
+	}
+	failed := func(err error) (bool, string, string) {
+		plan.cutFailed = true
+		return false, "", fmt.Sprintf("a staged stretch could not be completed from the archive VOD (%v)", withoutURLs(err))
+	}
+	staged = append([]*stagedSpan(nil), staged...)
+	for _, w := range work {
+		s := w.Resume
+		var pl *vodPlaylist
+		if s == nil {
+			r, _, err := look.spanRange(ctx, w.Span, plan.Parts, rv.start, rv.vod.Segs, rv.vod.Offsets, rv.outDir)
+			if errors.Is(err, errVodMisaligned) {
+				return false, errVodMisaligned.Error(), ""
+			}
+			if err != nil {
+				return failed(err)
+			}
+			// A piece beside a staged span starts or ends where that one does.
+			for _, st := range staged {
+				if st.Span.endMs() == w.Span.FromMs {
+					r.From = max(r.From, st.VodToSec)
+				}
+				if w.Span.ToMs > 0 && st.Span.FromMs == w.Span.ToMs {
+					r.To = min(r.To, st.VodFromSec)
+				}
+			}
+			r.From = max(r.From, 0)
+			if _, _, ok := vodSegmentRange(rv.vod.Offsets, r.From, r.To); !ok || r.To <= r.From {
+				f.logger.Info("gap-fill: the archive VOD does not reach a lost span; it stays a gap",
+					"jobID", plan.JobID, "kind", w.Span.Kind, "fromSec", math.Round(r.From), "toSec", math.Round(r.To))
+				continue
+			}
+			s, err = createStagedSpan(stagingDir, stagedSpan{
+				Span: w.Span, StreamStart: plan.StreamStart, VodID: plan.VodID, Variant: rv.pick.Name,
+				Width: rv.pick.Width, Height: rv.pick.Height, FPS: rv.pick.FPS,
+				VodFromSec: r.From, VodToSec: r.To,
+				Checked: "the archive VOD was final and passed the fill's checks",
+			})
+			if err != nil {
+				return failed(fmt.Errorf("the stretch's staging could not be made: %w", err))
+			}
+			staged = append(staged, s)
+			pl = rv.vod
+		} else {
+			if s.VodID != plan.VodID {
+				continue // another VOD's footage is added as it stands
+			}
+			var err error
+			if pl, err = playlistOf(s.Variant); err != nil {
+				return failed(err)
+			}
+			if pl == nil {
+				continue // its rendition is gone: added as it stands
+			}
+		}
+		if _, found := pl.next(s); !found {
+			continue // the final VOD holds none of it
+		}
+		err := look.fetchSpan(ctx, s, pl, spanFetchOpts{})
+		switch {
+		case ctx.Err() != nil:
+			return false, "", ""
+		case errors.Is(err, errSpanRefused):
+			f.logger.Info("gap-fill: the archive VOD refuses every segment of a lost span; it stays a gap",
+				"jobID", plan.JobID, "kind", s.Span.Kind)
+		case err != nil:
+			return failed(err)
+		case !s.Complete:
+			return false, "", "the archive VOD stopped short of a staged stretch"
+		}
+	}
+	return true, "", ""
+}
+
+// addStaged muxes every staged stretch and adds them to the job in one
+// commit, under the job's staging claim. A stretch that fails to mux is
+// counted in its record; the others wait for it until it has failed
+// gapFillMuxAttempts times and the 24-hour wait is over. why is why the VOD
+// could not supply more, for the outcome's reason.
+func (f *twitchGapFiller) addStaged(ctx context.Context, plan *twitchGapFillPlan, job *database.Job, stagingDir string, lastLook bool, why string) (*gapFillOutcome, string) {
+	folder := filepath.Join(stagingDir, gapFillDir)
+	read := readStagedSpans(stagingDir, plan.StreamStart)
+	if read.Err != nil {
+		plan.held = true
+		return nil, fmt.Sprintf("the staged footage in %s could not be listed (%v)", folder, read.Err)
+	}
+	fresh, err := f.db.GetJob(job.ID)
+	if err != nil || fresh == nil || fresh.Status != database.StatusFinished {
+		return nil, "the job changed while its gap-fill ran"
+	}
+	sum := stagedSummary{folder: folder, why: why, unread: len(read.Unread)+len(read.Foreign) > 0,
+		total: len(read.Spans) + len(remainingWithoutStaging(plan.Spans, read.Spans))}
+
+	// A commit that a crash cut off from what follows it: the parts are the
+	// job's already, so only what they came from is removed.
+	if n, added := committedSpans(fresh, plan.Spans, read.Spans); n > 0 {
+		if err := removeAddedSpans(stagingDir, added); err != nil {
+			f.logger.Warn("gap-fill: staged footage already added could not all be removed", "jobID", job.ID, "err", err)
+		}
+		f.logger.Info("gap-fill: the staged footage was already added; recording the outcome", "jobID", job.ID, "spans", n)
+		sum.made, sum.total = n, max(sum.total, n)
+		return sum.outcome(stagedGapFootage(stagingDir)), ""
+	}
+
+	if !lastLook {
+		for _, s := range read.Spans {
+			if s.MuxFails >= gapFillMuxAttempts {
+				plan.cutFailed = true
+				return nil, fmt.Sprintf("a staged stretch in %s failed to mux %d times; the others are added when the 24-hour wait is over", s.dir, s.MuxFails)
+			}
+		}
+	}
+
+	outDir, base := gapFillOutputLocation(fresh)
+	if outDir == "" {
+		f.logger.Warn("gap-fill: the archive's location is unknown; the staged footage is kept", "jobID", job.ID, "path", folder)
+		return &gapFillOutcome{State: GapFillKept, Reason: "the archive's location is unknown; the footage fetched early stays in " + folder}, ""
+	}
+	releaseStem := claimOutputStem(job.ID, filepath.Join(outDir, base+" - recovered"))
+	defer releaseStem()
+
+	// A stretch that has failed gapFillMuxAttempts times is left out at the
+	// last look, and the others are muxed again without it.
+	skip := map[*stagedSpan]bool{}
+	for {
+		made, added, bad, err := f.muxAll(ctx, read.Spans, skip, outDir, base)
+		if bad == nil {
+			return f.commitStaged(plan, fresh, stagingDir, made, added, sum)
+		}
+		if ctx.Err() != nil || (f.shuttingDown != nil && f.shuttingDown()) {
+			plan.held = true
+			return nil, "the mux was stopped"
+		}
+		if f.diskCritical != nil && f.diskCritical() {
+			plan.held = true
+			return nil, gapFillDiskFullReason
+		}
+		if serr := bad.update(func() { bad.MuxFails++ }); serr != nil {
+			f.logger.Warn("gap-fill: a staged stretch's mux failure could not be recorded", "jobID", job.ID, "path", bad.dir, "err", serr)
+		}
+		f.logger.Warn("gap-fill: a staged stretch could not be muxed", "jobID", job.ID, "path", bad.dir, "failures", bad.MuxFails, "err", err)
+		if !lastLook || bad.MuxFails < gapFillMuxAttempts {
+			plan.cutFailed = true
+			return nil, fmt.Sprintf("a staged stretch in %s could not be muxed (%v)", bad.dir, err)
+		}
+		skip[bad] = true
+		sum.failed++
+	}
+}
+
+// muxAll muxes each of spans that holds media and is not in skip, in time
+// order. At the first failure it removes what it muxed and returns the span
+// that failed.
+func (f *twitchGapFiller) muxAll(ctx context.Context, spans []*stagedSpan, skip map[*stagedSpan]bool, outDir, base string) (made []recoveredPart, added []*stagedSpan, bad *stagedSpan, err error) {
+	for _, s := range spans {
+		if skip[s] || s.Bytes == 0 {
+			continue
+		}
+		part, err := f.muxStaged(ctx, s, outDir, base, len(made)+1)
+		if err != nil {
+			for _, p := range made {
+				_ = os.Remove(p.path)
+			}
+			return nil, nil, s, err
+		}
+		made, added = append(made, part), append(added, s)
+	}
+	return made, added, nil, nil
+}
+
+// commitStaged commits made, then removes what it was muxed from: in that
+// order, so a crash between the two is caught by committedSpans and nothing
+// is added twice.
+func (f *twitchGapFiller) commitStaged(plan *twitchGapFillPlan, job *database.Job, stagingDir string, made []recoveredPart, added []*stagedSpan, sum stagedSummary) (*gapFillOutcome, string) {
+	if len(made) > 0 {
+		if err := f.commit(plan, job, made); err != nil {
+			for _, p := range made {
+				_ = os.Remove(p.path)
+			}
+			plan.cutFailed = true
+			return nil, fmt.Sprintf("the recovered parts could not be recorded (%v)", err)
+		}
+		for i, p := range made {
+			f.logger.Info("gap-fill: added a stretch fetched early as its own part",
+				"jobID", job.ID, "vodID", added[i].VodID, "kind", p.span.Kind, "file", filepath.Base(p.path),
+				"seconds", math.Round(p.duration), "complete", added[i].Complete)
+			if !added[i].Complete {
+				sum.partial++
+			}
+		}
+	}
+	if err := removeAddedSpans(stagingDir, added); err != nil {
+		f.logger.Warn("gap-fill: staged footage already added could not all be removed", "jobID", job.ID, "err", err)
+	}
+	sum.made = len(made)
+	out := sum.outcome(stagedGapFootage(stagingDir))
+	f.logger.Info("gap-fill: the staged footage is added", "jobID", job.ID, "spans", sum.made, "reason", out.Reason)
+	return out, ""
+}
+
+// muxStaged muxes s's media, cut to the bytes its record vouches for, into
+// the next free "<base> - recovered<k>.mp4". The MP4 is removed on failure.
+func (f *twitchGapFiller) muxStaged(ctx context.Context, s *stagedSpan, outDir, base string, k int) (recoveredPart, error) {
+	var part recoveredPart
+	if f.mux == nil {
+		return part, errors.New("no muxer")
+	}
+	media := filepath.Join(s.dir, gapMediaFile)
+	fi, err := os.Stat(media)
+	if err != nil {
+		return part, err
+	}
+	if fi.Size() > s.Bytes {
+		// A kill after a write and before the record's save: only the bytes
+		// the record names are known to be whole segments.
+		if err := os.Truncate(media, s.Bytes); err != nil {
+			return part, err
+		}
+	}
+	outPath, err := recoveredPartPath(ctx, outDir, base, k)
+	if err != nil {
+		return part, err
+	}
+	if err := f.mux(ctx, media, outPath); err != nil {
+		_ = os.Remove(outPath)
+		return part, err
+	}
+	out, err := os.Stat(outPath)
+	if err != nil {
+		return part, err
+	}
+	part = recoveredPart{
+		span: s.Span, path: outPath, size: out.Size(), duration: s.Duration, muted: s.Muted,
+		refusedSec: s.RefusedSec,
+		variant:    twitch.TwitchHLSVariant{Name: s.Variant, Width: s.Width, Height: s.Height, FPS: s.FPS},
+	}
+	return part, nil
+}
+
+// remainingWithoutStaging is the pieces of spans nothing staged holds.
+func remainingWithoutStaging(spans []gapSpan, staged []*stagedSpan) []gapSpan {
+	var out []gapSpan
+	for _, w := range remainingSpans(spans, staged) {
+		if w.Resume == nil {
+			out = append(out, w.Span)
+		}
+	}
+	return out
+}
+
+// stagedSummary is what a finish came to, for its outcome.
+type stagedSummary struct {
+	folder  string
+	why     string // why the VOD supplied no more
+	total   int    // spans staged or planned
+	made    int    // added
+	partial int    // added, though only partly fetched
+	failed  int    // left out after failing to mux
+	unread  bool   // unreadable or another broadcast's directories were left
+}
+
+// outcome is the plan's outcome; footageLeft says staging still holds
+// footage, which the reason then names the folder of.
+func (s stagedSummary) outcome(footageLeft bool) *gapFillOutcome {
+	var parts []string
+	if s.partial > 0 {
+		parts = append(parts, fmt.Sprintf("%d of %d spans only partly recovered: the archive VOD supplied no more", s.partial, s.total))
+	}
+	if gaps := s.total - s.made - s.failed; gaps > 0 {
+		parts = append(parts, fmt.Sprintf("%d of %d spans stay gaps: the archive VOD does not hold them", gaps, s.total))
+	}
+	if s.why != "" && (s.partial > 0 || s.total > s.made) {
+		parts = append(parts, s.why)
+	}
+	if s.failed > 0 {
+		parts = append(parts, fmt.Sprintf("%d staged stretches could not be muxed and stay in %s", s.failed, s.folder))
+	} else if s.unread || footageLeft {
+		parts = append(parts, "fetched footage that was not added stays in "+s.folder)
+	}
+	out := &gapFillOutcome{State: GapFillFilled, Spans: s.made, Reason: strings.Join(parts, "; ")}
+	if s.made == 0 {
+		out.State = GapFillKept
+		if out.Reason == "" {
+			out.Reason = "the staged footage held nothing to add"
+		}
+	}
+	return out
+}

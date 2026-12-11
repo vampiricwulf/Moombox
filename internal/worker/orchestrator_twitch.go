@@ -1666,10 +1666,18 @@ sessionLoop:
 	var gapPlan *twitchGapFillPlan
 	if !isVod {
 		coverageFor(curStagingDir).close(false)
-		gapPlan = newTwitchGapFillPlan(jobCtx.Job, variant, stagedPartCoverages(jobCtx.StagingDir), outageFinalize, !outageFinalize, time.Now())
+		parts := stagedPartCoverages(jobCtx.StagingDir)
+		gapPlan = newTwitchGapFillPlan(jobCtx.Job, variant, parts, outageFinalize, !outageFinalize, time.Now())
+		if gapPlan == nil {
+			gapPlan = stagedFootagePlan(jobCtx.Job, variant, jobCtx.StagingDir, parts, time.Now())
+		}
 		if gapPlan != nil {
 			gapPlan.Parts = withStartPTS(muxCtx, o.probeStagedStartPTS, jobCtx.StagingDir, gapPlan.Parts)
 		}
+		// Beside the staged footage before the mux, so a crash before the
+		// plan's row is written loses neither (restoreStagedPlan); with no
+		// plan, an older file goes, or the boot would bring it back.
+		stageGapFillPlan(o.logger, jobCtx.Job.ID, jobCtx.StagingDir, gapPlan)
 	}
 
 	// Mux Twitch .ts → .mp4
@@ -1691,10 +1699,11 @@ sessionLoop:
 }
 
 // keepTwitchGapFillPlan stores a finished live capture's gap-fill plan, due
-// at once, and wakes the gap-fill sweep: a VOD Twitch has already completed
-// is filled right away, and one that is not ready yet falls to the plan's
-// backoff (gapFillFirstCheck, then doubling). It applies only when the job
-// did finish. Nothing waits on it (owner decision D17 follow-up 4).
+// at once: a VOD Twitch has already completed is filled at the next sweep,
+// which the job's staging cleanup wakes (kickGapFills), and one that is not
+// ready yet falls to the plan's backoff (gapFillFirstCheck, then doubling).
+// It applies only when the job did finish. Nothing waits on it (owner
+// decision D17 follow-up 4).
 func (o *DownloadOrchestrator) keepTwitchGapFillPlan(plan *twitchGapFillPlan) {
 	if j, err := o.db.GetJob(plan.JobID); err != nil || j == nil || j.Status != database.StatusFinished {
 		return
@@ -1709,10 +1718,6 @@ func (o *DownloadOrchestrator) keepTwitchGapFillPlan(plan *twitchGapFillPlan) {
 	}
 	o.logger.Info("the capture lacks parts of the broadcast; they are filled from its archive VOD once it is complete (up to 24 hours)",
 		"jobID", plan.JobID, "spans", len(plan.Spans), "kinds", strings.Join(kinds, ","))
-	select {
-	case o.gapFillKick <- struct{}{}:
-	default:
-	}
 }
 
 // wireTwitchVodInfo gives a VOD capture its VideoMetadata re-read: the
