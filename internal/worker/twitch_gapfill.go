@@ -17,6 +17,7 @@ import (
 
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/database"
+	"github.com/vampiricwulf/Moombox/internal/disk"
 	"github.com/vampiricwulf/Moombox/internal/engine"
 	"github.com/vampiricwulf/Moombox/internal/twitch"
 )
@@ -284,6 +285,11 @@ type twitchGapFiller struct {
 	// (production: DownloadWorker.readOutputDisk's reading, the output half
 	// of what the backlog scheduler's admission gate closes on); nil never is.
 	diskCritical func() bool
+	// stagingCritical reports the staging volume at the disk_critical threshold
+	// (production: a fresh reading of the staging directory, which leaves the
+	// admission gate's memory of it, stagingNotClear, alone). The early fetch
+	// writes to staging and waits while it holds; nil never does.
+	stagingCritical func() bool
 	// archiveRewriting reports a chapter import holding the job's claim
 	// (production: DownloadWorker.chapterImportRunning); nil never is.
 	archiveRewriting func(jobID string) bool
@@ -326,6 +332,20 @@ func (w *DownloadWorker) newTwitchGapFiller() *twitchGapFiller {
 	f.diskCritical = func() bool {
 		r, err := w.readOutputDisk()
 		return err == nil && r.critical
+	}
+	f.stagingCritical = func() bool {
+		var staging string
+		var thresholds config.DiskConfig
+		w.readConfig(func(c *config.MoomboxConfig) {
+			staging = c.Paths.EffectiveStagingDir()
+			thresholds = c.Disk
+		})
+		query := w.diskSpace
+		if query == nil {
+			query = disk.GetDiskSpace
+		}
+		ds, err := query(staging)
+		return err == nil && thresholds.AtCritical(ds.UsedPct)
 	}
 	f.archiveRewriting = w.chapterImportRunning
 	if w.conn != nil {

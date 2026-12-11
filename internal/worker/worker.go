@@ -620,6 +620,7 @@ func NewDownloadWorker(
 	// archive the import's re-mux is about to rename its copy over.
 	if orchestrator != nil {
 		orchestrator.waitArchiveRewrite = w.waitChapterImport
+		orchestrator.newGapFiller = w.newTwitchGapFiller
 		orchestrator.shuttingDown = w.shuttingDown
 		orchestrator.beginFinishing = w.beginFinishing
 		orchestrator.globalOutputDir = func() (dir string) {

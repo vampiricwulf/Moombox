@@ -1,0 +1,568 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/vampiricwulf/Moombox/internal/twitch"
+	"github.com/vampiricwulf/Moombox/internal/utils"
+)
+
+// The early half of the archive-VOD gap-fill: while a live Twitch capture
+// runs, a goroutine beside it fetches each stretch the capture lacks from the
+// broadcast's still-growing archive VOD into <staging>/gapfill/, as soon as
+// both of the stretch's ends are known. The streamer may delete the VOD
+// before the broadcast ends, and footage fetched by then is not lost with it.
+// What this does not get, the fill after the stream still does.
+//
+// It never delays, stops or fails the capture: every failure stays here, is
+// logged and tried again later, and stop() cancels whatever is in flight.
+
+// earlyVodLengthSlack is how far a growing VOD's length may be from the time
+// since the broadcast's start for it to count as this broadcast's. The VODs
+// measured ran 2 to 13 s behind live.
+const earlyVodLengthSlack = 60 * time.Second
+
+// earlyRecheck is how often a fetch waiting on the device being offline, or on
+// a full staging volume, looks again.
+const earlyRecheck = 30 * time.Second
+
+// gapWantedFile in gapfill/ lists every stretch the capture lacks so far, for
+// the job's progress line.
+const gapWantedFile = "wanted.json"
+
+// earlyBackoff is the wait after the n-th (1-based) look in a row that could
+// not fetch: 1 minute doubling, capped at 15.
+func earlyBackoff(n int) time.Duration {
+	d := time.Minute
+	for i := 1; i < n && d < 15*time.Minute; i++ {
+		d *= 2
+	}
+	return min(d, 15*time.Minute)
+}
+
+// earlyVerdict is why a growing VOD is not used early, "" when it is.
+type earlyVerdict string
+
+const (
+	earlyNotRecording earlyVerdict = "the archive VOD is not recording, so it is an earlier broadcast's"
+	earlyLengthOff    earlyVerdict = "the archive VOD's length is not within 60 s of the time since the broadcast's start"
+)
+
+// earlyVodVerdict judges whether a VOD is this broadcast's: Twitch still
+// records it, and its length is within earlyVodLengthSlack of the time since
+// the broadcast's start. The timestamps cannot tell: most streams start them
+// near the same value.
+func earlyVodVerdict(recording bool, vodSec float64, sinceStart time.Duration) earlyVerdict {
+	if !recording {
+		return earlyNotRecording
+	}
+	if math.Abs(vodSec-sinceStart.Seconds()) > earlyVodLengthSlack.Seconds() {
+		return earlyLengthOff
+	}
+	return ""
+}
+
+// writeWantedSpans saves spans as gapfill/wanted.json. A removal cut short is
+// finished first, as createStagedSpan does, or it would take the file with it.
+func writeWantedSpans(stagingDir string, spans []gapSpan) error {
+	if gapFillDone(stagingDir) {
+		if err := finishGapRemoval(stagingDir); err != nil {
+			return err
+		}
+	}
+	root := filepath.Join(stagingDir, gapFillDir)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	data, err := json.Marshal(spans)
+	if err != nil {
+		return err
+	}
+	return utils.WriteFileAtomic(filepath.Join(root, gapWantedFile), data, 0o644)
+}
+
+// earlyGapFetcher is one live capture's early fetch. Its methods are safe on
+// nil, which is a capture with no early fetch.
+type earlyGapFetcher struct {
+	f           *twitchGapFiller
+	log         logger // the job's own, so its lines are in the job log
+	jobID       string
+	stagingDir  string
+	start       time.Time
+	startText   string
+	login       string
+	adBreaks    bool
+	qualityPref string
+	maxRes      int
+	prefer60    bool
+
+	// now and sleep are the clock and the waits (backoff and recheck);
+	// variables for a test.
+	now   func() time.Time
+	sleep func(ctx context.Context, d time.Duration) bool
+
+	wake chan struct{}
+
+	mu      sync.Mutex
+	variant string // the rendition being recorded
+
+	cancel   context.CancelFunc
+	done     chan struct{}
+	stopOnce sync.Once
+
+	// The rest belongs to the goroutine.
+	pts        map[ptsKey]float64  // parts' first timestamps read so far
+	misaligned map[spanVodKey]bool // spans this VOD cannot place
+	told       map[string]bool     // skip lines already logged
+	lastFail   string              // the failure last logged
+	left       int                 // spans not fetched at the last look
+	reason     string              // why, for stop's line
+}
+
+// ptsKey names a part by index and start: a discarded short part's directory
+// is reused under the same index by a part with another first timestamp.
+type ptsKey struct {
+	index   int
+	startMs int64
+}
+
+type spanVodKey struct {
+	vodID      string
+	fromMs, to int64
+}
+
+// newEarlyGapFetcher is a fetcher for jobCtx's capture of the broadcast that
+// began at start, not yet running (begin).
+func newEarlyGapFetcher(f *twitchGapFiller, jobCtx *JobContext, v *TwitchVariantInfo, start time.Time) *earlyGapFetcher {
+	lg := jobCtx.Logger
+	if lg == nil {
+		lg = f.logger
+	}
+	return &earlyGapFetcher{
+		f: f, log: lg, jobID: jobCtx.Job.ID, stagingDir: jobCtx.StagingDir,
+		start: start, startText: start.UTC().Format(time.RFC3339),
+		login: v.ChannelLogin, adBreaks: v.GapFillAdBreaks,
+		qualityPref: v.QualityPref, maxRes: v.MaxResolution, prefer60: v.Prefer60fps,
+		variant: v.Name,
+		now:     time.Now, sleep: gapFillPause,
+		wake:       make(chan struct{}, 1),
+		pts:        map[ptsKey]float64{},
+		misaligned: map[spanVodKey]bool{},
+		told:       map[string]bool{},
+	}
+}
+
+// startEarlyGapFetch starts the early fetch of a live capture on ctx, or
+// returns nil when there is nothing to run it with: no filler, a seam
+// missing, no channel to find the VOD by, or no broadcast start to place it.
+func (o *DownloadOrchestrator) startEarlyGapFetch(ctx context.Context, jobCtx *JobContext, v *TwitchVariantInfo) *earlyGapFetcher {
+	if o == nil || o.newGapFiller == nil || jobCtx == nil || jobCtx.Job == nil || v == nil || v.ChannelLogin == "" {
+		return nil
+	}
+	start, err := time.Parse(time.RFC3339, jobCtx.Job.StreamStartTime)
+	if err != nil {
+		return nil
+	}
+	f := o.newGapFiller()
+	if f == nil || f.findVod == nil || f.vodInfo == nil || f.vodVariants == nil || f.fetch == nil || f.startPTS == nil {
+		return nil
+	}
+	e := newEarlyGapFetcher(f, jobCtx, v, start)
+	e.begin(ctx)
+	return e
+}
+
+// begin runs the fetcher on a child of ctx.
+func (e *earlyGapFetcher) begin(ctx context.Context) {
+	ctx, e.cancel = context.WithCancel(ctx)
+	e.done = make(chan struct{})
+	go e.run(ctx)
+}
+
+// partStarted wakes the fetcher: a part wrote its first segment, or the
+// capture (re)started. It never blocks.
+func (e *earlyGapFetcher) partStarted() {
+	if e == nil {
+		return
+	}
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
+}
+
+// recording names the rendition the capture records now, which a new span is
+// fetched in.
+func (e *earlyGapFetcher) recording(variant string) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.variant = variant
+	e.mu.Unlock()
+}
+
+func (e *earlyGapFetcher) recorded() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.variant
+}
+
+// stop cancels the fetcher and waits for it to end. It may be called more
+// than once.
+func (e *earlyGapFetcher) stop() {
+	if e == nil {
+		return
+	}
+	e.stopOnce.Do(func() {
+		if e.cancel != nil {
+			e.cancel()
+		}
+	})
+	if e.done != nil {
+		<-e.done
+	}
+}
+
+// run looks at each wake, and again on the backoff while a look could not
+// fetch, until ctx ends. A wake during a backoff does not shorten it.
+func (e *earlyGapFetcher) run(ctx context.Context) {
+	defer close(e.done)
+	defer e.logLeft()
+	defer func() {
+		if r := recover(); r != nil {
+			e.reason = "the early fetch stopped on an internal error"
+			e.log.Error("panic in the Twitch early gap-fill", "panic", fmt.Sprint(r), "jobID", e.jobID)
+		}
+	}()
+	failures := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-e.wake:
+		}
+		for {
+			select { // this look covers a wake that came meanwhile
+			case <-e.wake:
+			default:
+			}
+			res := e.look(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			if res.completed {
+				failures = 0
+			}
+			if !res.backoff {
+				break
+			}
+			failures++
+			if !e.sleep(ctx, earlyBackoff(failures)) {
+				return
+			}
+		}
+	}
+}
+
+// logLeft says what the after-stream fill is left with, and why.
+func (e *earlyGapFetcher) logLeft() {
+	if e.left > 0 {
+		e.log.Info("gap-fill: missed stretches are left to the fill after the stream",
+			"jobID", e.jobID, "spans", e.left, "reason", e.reason)
+	}
+}
+
+// wait holds while the device is offline or the staging volume is at
+// disk_critical, and reports false when ctx ended first.
+func (e *earlyGapFetcher) wait(ctx context.Context) bool {
+	for ctx.Err() == nil && (e.f.offline() || (e.f.stagingCritical != nil && e.f.stagingCritical())) {
+		if !e.sleep(ctx, earlyRecheck) {
+			return false
+		}
+	}
+	return ctx.Err() == nil
+}
+
+type lookResult struct {
+	completed bool // a span was completed
+	backoff   bool // something is left that waits on the VOD or a failure
+}
+
+// spanOutcome is what one span came to in a look.
+type spanOutcome int
+
+const (
+	spanDone    spanOutcome = iota // complete
+	spanSkipped                    // left to the after-stream fill for now
+	spanWaiting                    // the VOD is not ready, or a failure: back off
+)
+
+// look recomputes what the capture lacks and works through it, one span at a
+// time, oldest first.
+func (e *earlyGapFetcher) look(ctx context.Context) lookResult {
+	var res lookResult
+	if !e.wait(ctx) {
+		return res
+	}
+	look := e.f.forOneLook()
+	parts := e.parts(ctx, look)
+	spans := gapSpansFor(e.start, parts, e.adBreaks, false)
+	if len(spans) == 0 {
+		e.left = 0
+		return res
+	}
+	if err := writeWantedSpans(e.stagingDir, spans); err != nil {
+		e.log.Debug("gap-fill: the list of missed stretches could not be saved", "jobID", e.jobID, "err", err)
+	}
+	read := readStagedSpans(e.stagingDir, e.startText)
+	if read.Err != nil {
+		e.left = len(spans)
+		e.failed(fmt.Errorf("the staged stretches could not be listed: %w", read.Err))
+		res.backoff = true
+		return res
+	}
+	work := remainingSpans(spans, read.Spans)
+	e.left = len(work)
+	for _, w := range work {
+		out := e.take(ctx, look, w, parts, read.Spans)
+		if ctx.Err() != nil {
+			return res
+		}
+		switch out {
+		case spanDone:
+			res.completed = true
+			e.left--
+		case spanWaiting:
+			res.backoff = true
+			return res
+		}
+	}
+	return res
+}
+
+// parts is the capture's parts, each with its first timestamp where it has
+// been read. Each part is probed once, while its file is still there; a
+// failed read is tried again at the next look.
+func (e *earlyGapFetcher) parts(ctx context.Context, look *twitchGapFiller) []stagedPartCoverage {
+	parts := stagedPartCoverages(e.stagingDir)
+	var need []stagedPartCoverage
+	for i := range parts {
+		k := ptsKey{parts[i].Index, parts[i].Cov.StartMs}
+		if pts, ok := e.pts[k]; ok {
+			parts[i].StartPTS = &pts
+		} else if parts[i].HasMedia && parts[i].Cov.StartMs > 0 {
+			need = append(need, parts[i])
+		}
+	}
+	if len(need) == 0 {
+		return parts
+	}
+	for _, p := range withStartPTS(ctx, look.startPTS, e.stagingDir, need) {
+		if p.StartPTS == nil {
+			continue
+		}
+		e.pts[ptsKey{p.Index, p.Cov.StartMs}] = *p.StartPTS
+		for i := range parts {
+			if parts[i].Index == p.Index {
+				parts[i].StartPTS = p.StartPTS
+			}
+		}
+	}
+	return parts
+}
+
+// take works on one span: a new one is placed in the VOD and checked first,
+// a resumed one continues from its own record.
+func (e *earlyGapFetcher) take(ctx context.Context, look *twitchGapFiller, w spanWork, parts []stagedPartCoverage, staged []*stagedSpan) spanOutcome {
+	s := w.Resume
+	var url string
+	var pl *vodPlaylist
+	if s != nil {
+		// The footage was trusted when it began: the same VOD and rendition.
+		pick, out := e.rendition(ctx, look, s.VodID, s.Variant, false)
+		if pick == nil {
+			return out
+		}
+		url = pick.URL
+		var err error
+		if pl, err = look.loadVodPlaylist(ctx, url); err != nil {
+			return e.failed(err)
+		}
+		e.log.Info("gap-fill: fetching a missed stretch from the archive VOD while the stream is live",
+			"jobID", e.jobID, "kind", s.Span.Kind, "vodID", s.VodID, "seconds", math.Round(s.VodToSec-s.VodFromSec), "resumed", true)
+	} else {
+		var out spanOutcome
+		if s, url, pl, out = e.newSpan(ctx, look, w, parts, staged); s == nil {
+			return out
+		}
+	}
+	err := look.fetchSpan(ctx, s, pl, spanFetchOpts{
+		Early: true,
+		Wait:  e.wait,
+		Refresh: func(ctx context.Context) (*vodPlaylist, error) {
+			return look.loadVodPlaylist(ctx, url)
+		},
+	})
+	switch {
+	case ctx.Err() != nil:
+		return spanWaiting
+	case err != nil:
+		return e.failed(err)
+	case !s.Complete:
+		return e.notYet("the archive VOD has not reached further into the stretch yet")
+	}
+	e.log.Info("gap-fill: a missed stretch is fetched and waits in staging for the end of the capture",
+		"jobID", e.jobID, "kind", s.Span.Kind, "vodID", s.VodID, "seconds", math.Round(s.Duration), "mutedSegments", s.Muted)
+	return spanDone
+}
+
+// newSpan finds the VOD for a new span, checks it, places the span and makes
+// its staging directory. s is nil when it did not get that far, and out says
+// why.
+func (e *earlyGapFetcher) newSpan(ctx context.Context, look *twitchGapFiller, w spanWork, parts []stagedPartCoverage, staged []*stagedSpan) (s *stagedSpan, url string, pl *vodPlaylist, out spanOutcome) {
+	sp := w.Span
+	id, err := look.findVod(ctx, e.login, e.start, e.now())
+	if err != nil {
+		return nil, "", nil, e.failed(fmt.Errorf("the archive VOD lookup failed: %w", withoutURLs(err)))
+	}
+	if id == "" {
+		return nil, "", nil, e.notYet("no archive VOD of this broadcast is listed yet")
+	}
+	info, err := look.vodInfo(ctx, id)
+	if err != nil {
+		if errors.Is(err, twitch.ErrSubscriberOnlyNotEntitled) {
+			return nil, "", nil, e.notYet("the archive VOD is subscriber-only and this login has no access")
+		}
+		return nil, "", nil, e.failed(fmt.Errorf("the archive VOD could not be read: %w", withoutURLs(err)))
+	}
+	pick, o := e.rendition(ctx, look, id, e.recorded(), true)
+	if pick == nil {
+		return nil, "", nil, o
+	}
+	if pl, err = look.loadVodPlaylist(ctx, pick.URL); err != nil {
+		return nil, "", nil, e.failed(err)
+	}
+	vodEnd := pl.Offsets[len(pl.Offsets)-1]
+	since := e.now().Sub(e.start)
+	// The span's end must be in the VOD, a segment to spare, before the part
+	// after it can be placed: the wall clock overstates the offset, since the
+	// VOD starts a few seconds after the broadcast.
+	approxTo := float64(sp.ToMs-e.start.UnixMilli()) / 1000
+	longest := 0.0
+	for _, seg := range pl.Segs {
+		longest = max(longest, seg.Duration)
+	}
+	if vodEnd < approxTo+longest {
+		return nil, "", nil, e.notYet("the archive VOD has not reached the end of the stretch yet")
+	}
+	if v := earlyVodVerdict(info.IsRecording, vodEnd, since); v != "" {
+		return nil, "", nil, e.notYet(string(v))
+	}
+	key := spanVodKey{id, sp.FromMs, sp.ToMs}
+	if e.misaligned[key] {
+		return nil, "", nil, spanSkipped
+	}
+	scratch := filepath.Join(e.stagingDir, gapFillDir)
+	if err := os.MkdirAll(scratch, 0o755); err != nil {
+		return nil, "", nil, e.failed(err)
+	}
+	r, exact, err := look.spanRange(ctx, sp, parts, e.start, pl.Segs, pl.Offsets, scratch)
+	switch {
+	case errors.Is(err, errVodMisaligned):
+		e.misaligned[key] = true
+		return nil, "", nil, e.skip(sp, errVodMisaligned.Error())
+	case err != nil:
+		return nil, "", nil, e.failed(err)
+	case !exact:
+		return nil, "", nil, e.skip(sp, "a part beside it could not be placed by its timestamps")
+	}
+	shift := r.To - approxTo
+	// A piece of a hole that grew begins, or ends, where the staged piece
+	// beside it does: spanRange places the whole hole.
+	for _, st := range staged {
+		if st.Span.endMs() == sp.FromMs {
+			r.From = max(r.From, st.VodToSec)
+		}
+		if sp.ToMs > 0 && st.Span.FromMs == sp.ToMs {
+			r.To = min(r.To, st.VodFromSec)
+		}
+	}
+	if r.To <= r.From {
+		return nil, "", nil, e.skip(sp, "the staged stretches beside it already hold it")
+	}
+	s, err = createStagedSpan(e.stagingDir, stagedSpan{
+		Span: sp, StreamStart: e.startText, VodID: id, Variant: pick.Name,
+		Width: pick.Width, Height: pick.Height, FPS: pick.FPS,
+		VodFromSec: r.From, VodToSec: r.To,
+		Checked: fmt.Sprintf("recording; vodSec %.1f, %.1f s since the start; next part %+.1f s from the wall clock", vodEnd, since.Seconds(), shift),
+	})
+	if err != nil {
+		return nil, "", nil, e.failed(fmt.Errorf("the stretch's staging could not be made: %w", err))
+	}
+	e.log.Info("gap-fill: fetching a missed stretch from the archive VOD while the stream is live",
+		"jobID", e.jobID, "kind", sp.Kind, "vodID", id, "seconds", math.Round(r.To-r.From))
+	return s, pick.URL, pl, spanDone
+}
+
+// rendition is vodID's rendition named name, or, with fallback (a new span)
+// when that is not offered, the one the job's preference selects; nil with
+// the outcome when there is none.
+func (e *earlyGapFetcher) rendition(ctx context.Context, look *twitchGapFiller, vodID, name string, fallback bool) (*twitch.TwitchHLSVariant, spanOutcome) {
+	variants, err := look.vodVariants(ctx, vodID)
+	if err != nil {
+		if errors.Is(err, twitch.ErrSubscriberOnlyNotEntitled) {
+			return nil, e.notYet("the archive VOD is subscriber-only and this login has no access")
+		}
+		return nil, e.failed(fmt.Errorf("the archive VOD's playlist could not be read: %w", withoutURLs(err)))
+	}
+	for i := range variants {
+		if variants[i].Name == name {
+			return &variants[i], spanDone
+		}
+	}
+	if fallback {
+		if pick := twitch.SelectBestVariant(variants, e.qualityPref, e.maxRes, e.prefer60); pick != nil {
+			return pick, spanDone
+		}
+	}
+	return nil, e.failed(fmt.Errorf("the archive VOD does not offer the %q rendition", name))
+}
+
+// notYet is a wait for the VOD, logged at Debug: it is no failure.
+func (e *earlyGapFetcher) notYet(reason string) spanOutcome {
+	e.reason = reason
+	e.log.Debug("gap-fill: the early fetch waits for the archive VOD", "jobID", e.jobID, "reason", reason)
+	return spanWaiting
+}
+
+// failed logs a failure, once while it repeats, and backs off. err names no
+// URL.
+func (e *earlyGapFetcher) failed(err error) spanOutcome {
+	msg := withoutURLs(err).Error()
+	e.reason = msg
+	if msg != e.lastFail {
+		e.lastFail = msg
+		e.log.Info("gap-fill: the early fetch failed; it tries again later", "jobID", e.jobID, "err", msg)
+	}
+	return spanWaiting
+}
+
+// skip leaves one span to the after-stream fill, logged once per reason.
+func (e *earlyGapFetcher) skip(sp gapSpan, reason string) spanOutcome {
+	e.reason = reason
+	if k := fmt.Sprint(sp.FromMs, sp.ToMs, reason); !e.told[k] {
+		e.told[k] = true
+		e.log.Info("gap-fill: a missed stretch is left to the fill after the stream",
+			"jobID", e.jobID, "kind", sp.Kind, "reason", reason)
+	}
+	return spanSkipped
+}

@@ -366,6 +366,17 @@ func (o *DownloadOrchestrator) ExecuteTwitch(ctx context.Context, jobCtx *JobCon
 			defer o.startTwitchCategoryPoll(parentCtx, jobCtx.StagingDir, variant.CategoryFn)()
 		}
 	}
+	// The early gap-fill (twitch_gapfill_early.go): fetches the stretches the
+	// capture lacks from the growing archive VOD while the broadcast runs. It
+	// is woken now, for the parts a resumed capture already has, and at each
+	// part's first segment, and stopped before the finalize builds its plan.
+	// Nothing it does reaches the capture.
+	var early *earlyGapFetcher
+	if !isVod {
+		early = o.startEarlyGapFetch(parentCtx, jobCtx, variant)
+	}
+	defer early.stop()
+	early.partStarted()
 
 	// Pre-download Twitch thumbnail to staging while stream is still live
 	// (Twitch live preview URLs 404 after stream ends, so muxFinalize would be too late)
@@ -483,7 +494,12 @@ func (o *DownloadOrchestrator) ExecuteTwitch(ctx context.Context, jobCtx *JobCon
 		}
 		var onSegmentWritten func(time.Time, float64)
 		if !isVod {
-			onSegmentWritten = coverageFor(stagingDir).note
+			note := coverageFor(stagingDir).note
+			var woke sync.Once
+			onSegmentWritten = func(pdt time.Time, durSec float64) {
+				note(pdt, durSec)
+				woke.Do(early.partStarted) // the part's first segment: its coverage is on disk
+			}
 		}
 		dl := newSegmentDownloader(engine.DownloaderOptions{
 			OnFirstSegment: onFirstSegment,
@@ -599,6 +615,7 @@ func (o *DownloadOrchestrator) ExecuteTwitch(ctx context.Context, jobCtx *JobCon
 	// used to leave the row naming the variant the job had split away from.
 	recordedVariant := variant.Name
 	recordVariant := func(v *twitch.TwitchHLSVariant) {
+		early.recording(v.Name)
 		if v.Name == recordedVariant {
 			return
 		}
@@ -1441,6 +1458,7 @@ sessionLoop:
 
 	// Wait for any background segment muxes to finish
 	segmentMuxWg.Wait()
+	early.stop()
 
 	if !finalize || parentCtx.Err() != nil || userCancelled.Load() {
 		// Shutdown/user cancel (including either arriving during an outage
