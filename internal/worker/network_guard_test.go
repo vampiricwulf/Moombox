@@ -54,16 +54,20 @@ func TestMain(m *testing.M) {
 		mu.Unlock()
 		http.Error(w, "the worker unit suite does not reach the network", http.StatusBadGateway)
 	}))
-	for _, k := range networkGuardProxyVars {
-		if err := os.Setenv(k, trip.URL); err != nil {
-			fmt.Fprintf(os.Stderr, "network guard: set %s: %v\n", k, err)
-			os.Exit(1)
+	// The live Twitch gate (live-tests.sh, group twitch) is the one test that
+	// is meant to reach the network, so the guard stays off for that run.
+	if os.Getenv("MOOMBOX_LIVE_TWITCH_TEST") != "1" {
+		for _, k := range networkGuardProxyVars {
+			if err := os.Setenv(k, trip.URL); err != nil {
+				fmt.Fprintf(os.Stderr, "network guard: set %s: %v\n", k, err)
+				os.Exit(1)
+			}
 		}
-	}
-	for _, k := range networkGuardClearVars {
-		if err := os.Unsetenv(k); err != nil {
-			fmt.Fprintf(os.Stderr, "network guard: unset %s: %v\n", k, err)
-			os.Exit(1)
+		for _, k := range networkGuardClearVars {
+			if err := os.Unsetenv(k); err != nil {
+				fmt.Fprintf(os.Stderr, "network guard: unset %s: %v\n", k, err)
+				os.Exit(1)
+			}
 		}
 	}
 
