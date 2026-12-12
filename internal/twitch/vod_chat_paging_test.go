@@ -469,3 +469,136 @@ func TestVodChatStartReportsARecoveredPanic(t *testing.T) {
 		t.Fatalf("Start returned %v after a recovered panic, want an error naming the panic", err)
 	}
 }
+
+// installCursorRefusingVodCommentStub serves a fake VOD the way Twitch serves
+// an anonymous client since 2026-12: every cursor request is answered with the
+// measured integrity refusal, and an offset request with the first pageSize
+// comments at or after that offset (comment i has id "c<i>", offset
+// offsets[i], cursor "cur-<i>"). It records how each page was asked for.
+func installCursorRefusingVodCommentStub(t *testing.T, offsets []float64, pageSize int) *[]string {
+	t.Helper()
+	var mu sync.Mutex
+	asked := []string{}
+	prev := twitchHTTPClient
+	t.Cleanup(func() { twitchHTTPClient = prev })
+	reply := func(req *http.Request, body string) *http.Response {
+		h := make(http.Header)
+		h.Set("Content-Type", "application/json")
+		return &http.Response{StatusCode: http.StatusOK, Header: h,
+			Body: io.NopCloser(strings.NewReader(body)), Request: req}
+	}
+	twitchHTTPClient = &http.Client{Transport: probeRoundTripper(func(req *http.Request) (*http.Response, error) {
+		raw, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		var q struct {
+			Variables struct {
+				ContentOffsetSeconds *float64 `json:"contentOffsetSeconds"`
+				Cursor               *string  `json:"cursor"`
+			} `json:"variables"`
+		}
+		if err := json.Unmarshal(raw, &q); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if q.Variables.Cursor != nil && *q.Variables.Cursor != "" {
+			asked = append(asked, "cursor:"+*q.Variables.Cursor)
+			return reply(req, `{"errors":[{"message":"failed integrity check","path":["video","comments"],"extensions":{"code":"IntegrityCheckFailed"}}],"data":{"video":{"id":"v1","comments":null}}}`), nil
+		}
+		if q.Variables.ContentOffsetSeconds == nil {
+			return nil, fmt.Errorf("stub: the request carried neither an offset nor a cursor")
+		}
+		off := *q.Variables.ContentOffsetSeconds
+		asked = append(asked, fmt.Sprintf("offset:%v", off))
+		if len(asked) > 50 {
+			return nil, fmt.Errorf("stub: more than 50 requests — the loop is not advancing")
+		}
+		start := len(offsets)
+		for i, o := range offsets {
+			if o >= off {
+				start = i
+				break
+			}
+		}
+		end := min(start+pageSize, len(offsets))
+		edges := []map[string]any{}
+		for i := start; i < end; i++ {
+			edges = append(edges, map[string]any{
+				"cursor": fmt.Sprintf("cur-%d", i),
+				"node": map[string]any{
+					"id":                   fmt.Sprintf("c%d", i),
+					"contentOffsetSeconds": offsets[i],
+					"commenter":            map[string]any{"displayName": "Viewer", "id": "u1", "login": "viewer"},
+					"message": map[string]any{
+						"fragments":  []map[string]any{{"text": "hello"}},
+						"userBadges": []map[string]any{},
+						"userColor":  nil,
+					},
+				},
+			})
+		}
+		body, err := json.Marshal(map[string]any{
+			"data": map[string]any{"video": map[string]any{"id": "v1", "comments": map[string]any{
+				"edges":    edges,
+				"pageInfo": map[string]any{"hasNextPage": end < len(offsets)},
+			}}},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return reply(req, string(body)), nil
+	})}
+	return &asked
+}
+
+// TestVodChatDownloaderPagesPastAnIntegrityRefusal: anonymously, Twitch
+// refuses the second (cursor) page of every VOD's chat. The downloader used
+// to spend its error budget on the refusal and fail with about one page of
+// chat; it now pages by offset and archives every comment once.
+//
+// Mutant: VodChatDownloader paging without the pager's fallback (Start
+// returns "too many VOD chat errors" with 3 of 10 comments).
+func TestVodChatDownloaderPagesPastAnIntegrityRefusal(t *testing.T) {
+	offsets := []float64{0, 1, 2, 2, 3, 4, 5, 5, 6, 8}
+	asked := installCursorRefusingVodCommentStub(t, offsets, 3)
+
+	out := filepath.Join(t.TempDir(), "vod.chat.json")
+	vcd := NewVodChatDownloader(NewAPI(&testLogger{}), VodChatOptions{
+		VodID:      "v1",
+		OutputPath: out,
+	}, &testLogger{})
+	if err := vcd.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v (requests %v)", err, *asked)
+	}
+
+	if len(*asked) < 2 || (*asked)[1] != "cursor:cur-2" {
+		t.Errorf("requests = %v, want the second to try the cursor cur-2", *asked)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("read chat file: %v", err)
+	}
+	var data TwitchChatData
+	if err := json.Unmarshal(raw, &data); err != nil {
+		t.Fatalf("parse chat file: %v", err)
+	}
+	var ids []string
+	for _, m := range data.Messages {
+		ids = append(ids, m.ID)
+	}
+	want := make([]string, len(offsets))
+	for i := range offsets {
+		want[i] = fmt.Sprintf("c%d", i)
+	}
+	if !slices.Equal(ids, want) {
+		t.Errorf("chat file holds %v, want each of %v once", ids, want)
+	}
+	if vcd.MessageCount() != len(offsets) {
+		t.Errorf("MessageCount = %d, want %d", vcd.MessageCount(), len(offsets))
+	}
+	if _, err := os.Stat(out + ".resume.json"); !os.IsNotExist(err) {
+		t.Errorf("resume sidecar left behind after a complete run: %v", err)
+	}
+}

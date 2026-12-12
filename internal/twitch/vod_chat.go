@@ -222,12 +222,12 @@ func (vcd *VodChatDownloader) Start(ctx context.Context) (retErr error) {
 	vcd.lastProgressLog = time.Now()
 
 	var contentOffset float64
-	// cursor is empty for the FIRST request of a run (a fresh start or a
-	// resume, both of which enter by offset) and holds the previous page's
-	// last edge cursor thereafter. It is deliberately not persisted: a Twitch
-	// cursor is opaque and undocumented as durable, and a stale one answers
-	// with an empty page that this loop reads as the end of the VOD.
-	var cursor string
+	// The FIRST request of a run (a fresh start or a resume) enters by offset;
+	// the pager below follows the previous page's last edge cursor after that.
+	// The cursor is deliberately not persisted: a Twitch cursor is opaque and
+	// undocumented as durable, a stale one answers with an empty page that
+	// reads as the end of the VOD, and anonymously Twitch refuses cursors
+	// outright (ErrIntegrityRefused).
 	consecutiveErrors := 0
 
 	// A previous run on this instance — the orchestrator re-Starts the same
@@ -301,6 +301,23 @@ func (vcd *VodChatDownloader) Start(ctx context.Context) (retErr error) {
 
 	lastFlush := time.Now()
 
+	// Every request goes through the shared pager: it enters by contentOffset,
+	// follows cursors while Twitch answers them, and pages by offset for the
+	// rest of the run once Twitch refuses the cursor (anonymous paging,
+	// measured 2026-12-11). contentOffset follows pager.offset() after each
+	// page with a next one, because it is what the resume sidecar and the
+	// progress line are written from. The cursor stays unpersisted (above), so
+	// a resume always enters by offset and never retries a refused cursor.
+	pager := newVodCommentPager(func(ctx context.Context, offsetSec float64, cursor string) ([]VodCommentEdge, bool, error) {
+		return vcd.api.GetVodComments(ctx, vcd.vodID, offsetSec, cursor, vcd.currentAuthToken())
+	}, contentOffset, "", vcd.logger)
+	defer func() {
+		if n := pager.skippedSeconds(); n > 0 {
+			vcd.logger.Info("[TwitchVodChat] offset paging skipped the rest of crowded seconds",
+				"vodID", vcd.vodID, "seconds", n)
+		}
+	}()
+
 	for vcd.running.Load() {
 		select {
 		case <-ctx.Done():
@@ -309,7 +326,17 @@ func (vcd *VodChatDownloader) Start(ctx context.Context) (retErr error) {
 		default:
 		}
 
-		edges, hasNext, err := vcd.api.GetVodComments(ctx, vcd.vodID, contentOffset, cursor, vcd.currentAuthToken())
+		edges, done, err := pager.next(ctx)
+		var stall *errVodPagingStalled
+		if errors.As(err, &stall) {
+			// Twitch claims more pages exist yet gave nothing to page by: a
+			// page with zero edges, a cursor that did not advance, or a
+			// cursorless page whose offset did not either. That is a stall,
+			// never completion (fix round R4): returning keeps the resume
+			// sidecar so a relaunch or a restart continues from here, rather
+			// than the archive being silently marked complete and truncated.
+			return vcd.pagingStalled(contentOffset, pager.cursor(), stall.reason)
+		}
 		if err != nil {
 			// A cancelled session is not a fetch error. Stop() fires
 			// sessionCancel while a page is in flight, so this arm saw
@@ -393,71 +420,20 @@ func (vcd *VodChatDownloader) Start(ctx context.Context) (retErr error) {
 			vcd.reportProgress(contentOffset)
 		}
 
-		// Zero edges.
-		if len(edges) == 0 {
-			if !hasNext {
-				// Genuine end of VOD comments.
-				vcd.logger.Info("[TwitchVodChat] Reached end of VOD comments", "vodID", vcd.vodID)
-				break
-			}
-			// Twitch claims more pages exist (hasNextPage=true) yet sent none
-			// — a stall, not completion (fix round R4). Returning an error
-			// instead of breaking keeps the resume sidecar so a relaunch or a
-			// restart continues from here, rather than the archive being
-			// silently marked complete and truncated.
-			return vcd.pagingStalled(contentOffset, cursor, "page carried zero edges with hasNextPage=true")
-		}
-
-		// If this page was entirely duplicates AND the server has no more
-		// pages, we're done. Previously we broke on newCount==0 alone,
-		// which killed the download on resume whenever the first page
-		// back matched already-seen IDs — the rest of the VOD past that
-		// offset was never archived. With hasNext==true we keep paging.
-		if newCount == 0 && !hasNext {
+		// The natural end: hasNextPage=false. A page entirely of comments
+		// already seen is NOT the end while Twitch says more exist — on a
+		// resume the first page back often matches the file's newest IDs, and
+		// breaking there left the rest of the VOD unarchived.
+		if done {
+			vcd.logger.Info("[TwitchVodChat] Reached end of VOD comments", "vodID", vcd.vodID)
 			break
 		}
 
-		if !hasNext {
-			break
-		}
-
-		// Advance by the LAST edge's cursor, not by its offset.
-		// contentOffsetSeconds is an integer second, and a second of a busy
-		// VOD holds more than one page of comments — so an offset-based next
-		// request asks for the page just read, sees only duplicates, and used
-		// to break here with the rest of the VOD's chat unarchived (T1-3).
-		//
-		// contentOffset keeps tracking the last edge's offset because it is
-		// what the resume sidecar and the progress line are written from; it
-		// is no longer what the next request is built from.
-		//
-		// Reaching here means hasNext is true (the two breaks above already
-		// handled the false case), so every branch below is a paging
-		// decision — never a completion signal (fix round R4).
-		last := edges[len(edges)-1]
-		switch {
-		case last.Cursor == "":
-			// A schema surprise, not completion: Twitch still says more
-			// pages exist. Fall back to the pre-T1-3 offset paging rather
-			// than stopping here; if the offset itself fails to advance
-			// either, that IS a genuine stall (below).
-			newOffset := last.ContentOffsetSeconds
-			if newOffset <= contentOffset {
-				return vcd.pagingStalled(contentOffset, cursor,
-					"page carried no cursor and the offset fallback did not advance")
-			}
-			vcd.logger.Warn("[TwitchVodChat] page carried no cursor; falling back to offset paging",
-				"offset", newOffset)
-			cursor = ""
-			contentOffset = newOffset
-		case last.Cursor == cursor:
-			// A server that answers a cursor with the page that cursor came
-			// from would otherwise spin forever — a genuine stall.
-			return vcd.pagingStalled(contentOffset, cursor, "cursor did not advance")
-		default:
-			cursor = last.Cursor
-			contentOffset = last.ContentOffsetSeconds
-		}
+		// The pager advanced by the last edge's cursor (T1-3: an integer
+		// second of a busy VOD holds more than one page, so asking by offset
+		// re-reads the page just read), or by offset once the cursor was
+		// refused. contentOffset follows it for the sidecar and progress.
+		contentOffset = pager.offset()
 
 		// Periodic flush every 5 seconds
 		if time.Since(lastFlush) >= vodChatFlushInterval {
