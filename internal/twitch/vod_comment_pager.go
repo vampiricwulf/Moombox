@@ -33,6 +33,9 @@ type vodCommentPager struct {
 	byOffset bool
 	seen     *utils.OrderedDedup[string]
 	skipped  int
+	// switchAtDebug logs the switch to offset paging at Debug: the range
+	// fetch meets the refusal on every VOD, where VodChatDownloader keeps Info.
+	switchAtDebug bool
 
 	logger interface {
 		Debug(msg string, args ...any)
@@ -76,7 +79,11 @@ func (p *vodCommentPager) next(ctx context.Context) (edges []VodCommentEdge, don
 	// never asks by cursor again, so this runs (and logs) at most once a run.
 	if err != nil && p.cur != "" && errors.Is(err, ErrIntegrityRefused) {
 		p.byOffset = true
-		p.logger.Info("[TwitchVodChat] cursor paging refused; paging by offset", "offset", p.off)
+		log := p.logger.Info
+		if p.switchAtDebug {
+			log = p.logger.Debug
+		}
+		log("[TwitchVodChat] cursor paging refused; paging by offset", "offset", p.off)
 		p.cur = ""
 		raw, hasNext, err = p.fetch(ctx, p.off, "")
 	}

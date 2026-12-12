@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -320,7 +322,6 @@ func TestVodChatRangeDoesNotRetryWhatCannotRecover(t *testing.T) {
 		want   error
 	}{
 		{"integrity refusal", 200, refusal, ErrIntegrityRefused},
-		{"auth expired", 401, `{"error":"Unauthorized"}`, ErrTwitchAuthExpired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			asked := installRangeStub(t, nil, 10, 0, func(int, float64) (int, string, bool) {
@@ -338,5 +339,140 @@ func TestVodChatRangeDoesNotRetryWhatCannotRecover(t *testing.T) {
 				t.Errorf("%d requests, want 1", len(*asked))
 			}
 		})
+	}
+}
+
+// TestVodChatRangeFloorsAFractionalStart: a stretch's media base is a VOD
+// segment offset (3541.667), but Twitch's GraphQL types contentOffsetSeconds
+// as an Int. The range is asked from the whole second below it, every
+// request carries a whole number, and the comments before FromSec that the
+// first page brings are not written.
+//
+// Mutant: FromSec sent as it is (a float in the request).
+func TestVodChatRangeFloorsAFractionalStart(t *testing.T) {
+	cs := []rangeComment{{"a", 3540}, {"b", 3541}, {"c", 3542}, {"d", 3550}, {"e", 3561}}
+	asked := installRangeStub(t, cs, 2, 0, nil)
+	out := filepath.Join(t.TempDir(), "comments.json")
+	n, err := FetchVodChatRange(context.Background(), NewAPI(&testLogger{}), VodChatRangeOptions{
+		VodID: "v1", FromSec: 3541.667, ToSec: 3560, BaseSec: 3541.667, OutputPath: out,
+	}, &testLogger{})
+	if err != nil || n != 2 {
+		t.Fatalf("FetchVodChatRange = %d, %v; want 2, nil", n, err)
+	}
+	if len(*asked) == 0 || (*asked)[0] != 3541 {
+		t.Errorf("requests at %v, want the first at 3541", *asked)
+	}
+	for _, off := range *asked {
+		if off != math.Trunc(off) {
+			t.Errorf("a request asked for offset %v, not a whole second", off)
+		}
+	}
+	var ids []string
+	for _, m := range readRangeFile(t, out).Messages {
+		ids = append(ids, m.ID)
+	}
+	if !slices.Equal(ids, []string{"c", "d"}) {
+		t.Errorf("ids = %v, want [c d]: nothing before FromSec", ids)
+	}
+}
+
+// TestChatMessageFromEdgeRoundsAsPlacementDoes: offsetMs is the comment's
+// rounded millisecond less the base's rounded millisecond, the arithmetic
+// placeStretchChat reads it back with, so a comment is never a millisecond
+// off between the fetch and the placement.
+//
+// Mutant: truncation (1.005 s reads as 1004 ms).
+func TestChatMessageFromEdgeRoundsAsPlacementDoes(t *testing.T) {
+	for _, tc := range []struct{ off, base float64 }{{100.3, 100}, {1.005, 0}, {2, 1.005}, {3541.667, 3541.667}} {
+		m := chatMessageFromEdge(VodCommentEdge{ID: "x", ContentOffsetSeconds: tc.off}, tc.base, 1_000_000)
+		want := int64(math.Round(tc.off*1000)) - int64(math.Round(tc.base*1000))
+		if m.OffsetMs != want {
+			t.Errorf("off %v base %v: OffsetMs = %d, want %d", tc.off, tc.base, m.OffsetMs, want)
+		}
+		if wantTs := 1_000_000 + int64(math.Round(tc.off*1000)); m.TimestampMs != wantTs {
+			t.Errorf("off %v: TimestampMs = %d, want %d", tc.off, m.TimestampMs, wantTs)
+		}
+	}
+}
+
+// TestVodChatRangeRetriesAnExpiredLoginAnonymously: a login Twitch refuses
+// is not the VOD's answer: the range is asked again without it, and the
+// login is not sent again for the rest of the range.
+//
+// Mutants: no anonymous retry; the retry sending the token again.
+func TestVodChatRangeRetriesAnExpiredLoginAnonymously(t *testing.T) {
+	noBackoff(t)
+	// recordAuth wraps the stub's transport: each request's Authorization
+	// header, in order.
+	recordAuth := func() *[]string {
+		var auths []string
+		inner := twitchHTTPClient.Transport
+		twitchHTTPClient = &http.Client{Transport: probeRoundTripper(func(req *http.Request) (*http.Response, error) {
+			auths = append(auths, req.Header.Get("Authorization"))
+			return inner.RoundTrip(req)
+		})}
+		return &auths
+	}
+	var auths *[]string
+	asked := installRangeStub(t, []rangeComment{{"a", 100}, {"b", 110}}, 10, 0, func(int, float64) (int, string, bool) {
+		if a := *auths; a[len(a)-1] != "" {
+			return 401, `{"error":"Unauthorized"}`, true
+		}
+		return 0, "", false
+	})
+	auths = recordAuth()
+	out := filepath.Join(t.TempDir(), "comments.json")
+	n, err := FetchVodChatRange(context.Background(), NewAPI(&testLogger{}), VodChatRangeOptions{
+		VodID: "v1", FromSec: 100, ToSec: 160, OutputPath: out,
+		AuthToken: func() string { return "tok" },
+	}, &testLogger{})
+	if err != nil || n != 2 {
+		t.Fatalf("FetchVodChatRange = %d, %v; want 2, nil (requests %v)", n, err, *asked)
+	}
+	if a := *auths; len(a) != 2 || a[0] == "" || a[1] != "" {
+		t.Errorf("authorization per request = %q, want the login then none", a)
+	}
+
+	// Refused anonymously too: an error, and the login is never sent again
+	// (an anonymous refusal is an ordinary page failure, retried as one).
+	installRangeStub(t, nil, 10, 0, func(int, float64) (int, string, bool) {
+		return 401, `{"error":"Unauthorized"}`, true
+	})
+	auths = recordAuth()
+	if _, err = FetchVodChatRange(context.Background(), NewAPI(&testLogger{}), VodChatRangeOptions{
+		VodID: "v1", FromSec: 100, ToSec: 160, OutputPath: out,
+		AuthToken: func() string { return "tok" },
+	}, &testLogger{}); err == nil {
+		t.Fatal("FetchVodChatRange = nil, want an error")
+	}
+	for i, a := range *auths {
+		if (i == 0) != (a != "") {
+			t.Errorf("authorization per request = %q, want the login on the first alone", *auths)
+			break
+		}
+	}
+}
+
+// TestVodChatRangeLogsTheCursorRefusalAtDebug: a range fetch meets the
+// cursor refusal on every VOD it pages past one page, so its switch to
+// offset paging is a Debug line, not Info (VodChatDownloader keeps Info).
+//
+// Mutant: the range path logging the switch at Info.
+func TestVodChatRangeLogsTheCursorRefusalAtDebug(t *testing.T) {
+	cs := []rangeComment{{"a", 100}, {"b", 110}, {"c", 120}}
+	installRangeStub(t, cs, 2, 0, nil)
+	rl := &renderingLogger{}
+	out := filepath.Join(t.TempDir(), "comments.json")
+	if _, err := FetchVodChatRange(context.Background(), NewAPI(&testLogger{}), VodChatRangeOptions{
+		VodID: "v1", FromSec: 100, ToSec: 160, OutputPath: out,
+	}, rl); err != nil {
+		t.Fatal(err)
+	}
+	all := rl.allLines()
+	if strings.Contains(all, "INFO [TwitchVodChat] cursor paging refused") {
+		t.Errorf("the switch was logged at Info: %q", all)
+	}
+	if !strings.Contains(all, "DEBUG [TwitchVodChat] cursor paging refused; paging by offset") {
+		t.Errorf("the switch was not logged at Debug: %q", all)
 	}
 }
