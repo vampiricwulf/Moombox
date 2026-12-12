@@ -504,6 +504,9 @@ func TestFinishChatSkipsAnotherVodsStretch(t *testing.T) {
 	if calls := c.callList(); len(calls) != 0 {
 		t.Errorf("chat fetched %+v for another VOD's stretch", calls)
 	}
+	if _, ok := f.log.field(gapChatOtherVodLine, "jobID"); !ok {
+		t.Error("the job's log does not say the other VOD's stretch had no chat try")
+	}
 	if o := f.outcome(t); o == nil || o.State != GapFillFilled {
 		t.Errorf("outcome %+v, want filled", o)
 	}
@@ -702,5 +705,94 @@ func TestFinishChatReusesTheReadyVod(t *testing.T) {
 	}
 	if record == nil || record.ChatToSec != 30 {
 		t.Errorf("record %+v, want its chat counted to 30 (final VOD)", record)
+	}
+}
+
+// shortChatBudget makes chatTryBudget d for the test.
+func shortChatBudget(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := chatTryBudget
+	chatTryBudget = d
+	t.Cleanup(func() { chatTryBudget = prev })
+}
+
+// blockingChat is a vodChat that answers only when its context ends (or
+// after 10 s, an error: no budget came).
+func blockingChat(t *testing.T) func(ctx context.Context, opts twitch.VodChatRangeOptions) (int, error) {
+	return func(ctx context.Context, opts twitch.VodChatRangeOptions) (int, error) {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(10 * time.Second):
+			t.Error("the chat fetch ran with no time budget")
+			return 0, errors.New("no budget")
+		}
+	}
+}
+
+// TestAfterStreamChatTryHasATimeBudget: the after-stream chat try runs under
+// chatTryBudget. When that runs out, the try ends with a Warn, and the
+// stretch is added with the chat it already had.
+//
+// Mutants: no deadline (the fetch never returns); the deadline taken as the
+// look stopping (nothing added); the stretch's earlier chat dropped.
+func TestAfterStreamChatTryHasATimeBudget(t *testing.T) {
+	shortChatBudget(t, 50*time.Millisecond)
+	f, staging := stagedRig(t)
+	f.plan(t, finishParts, []gapSpan{finishOpening}, gapStart.Add(25*time.Hour))
+	chatOn(t, f)
+	s := stageGap(t, staging, finishOpening, 0, 26, 26, "[o]", true)
+	writeStagedChat(t, s, `{"platform":"twitch","messageCount":0,"messages":[]}`)
+	if err := s.update(func() { s.ChatToSec = 10 }); err != nil { // behind
+		t.Fatal(err)
+	}
+	f.filler.vodChat = blockingChat(t)
+
+	f.lookAt(t, gapStart.Add(70*time.Minute))
+
+	if o := f.outcome(t); o == nil || o.State != GapFillFilled {
+		t.Fatalf("outcome %+v, want filled", o)
+	}
+	job, _ := f.db.GetJob("tw_1")
+	if seg := recoveredSeg(t, job, "Streamer - Big day - recovered1.mp4"); seg.ChatFile == "" {
+		t.Error("the part was added without the chat its stretch already had")
+	}
+	if _, ok := f.log.field(gapChatOutOfTimeLine, "jobID"); !ok {
+		t.Error("the try running out of time was not logged")
+	}
+}
+
+// TestCutPartChatHasATimeBudget: each cut part's chat fetch runs under
+// chatTryBudget; when it runs out the part is added without chat, never
+// discarded.
+//
+// Mutants: no deadline; the deadline taken as the look stopping (the cut
+// part removed and nothing added).
+func TestCutPartChatHasATimeBudget(t *testing.T) {
+	shortChatBudget(t, 50*time.Millisecond)
+	f := newGapFillFixture(t)
+	lateStartPlan(t, f, gapStart.Add(25*time.Hour))
+	chatOn(t, f)
+	f.vodInfo = twitch.TwitchVodInfo{Duration: 60, CreatedAt: gapStart.Format(time.RFC3339), ChannelLogin: "streamer"}
+	f.filler.vodChat = blockingChat(t)
+
+	f.lookAt(t, gapStart.Add(70*time.Minute))
+
+	if o := f.outcome(t); o == nil || o.State != GapFillFilled {
+		t.Fatalf("outcome %+v, want filled", o)
+	}
+	job, _ := f.db.GetJob("tw_1")
+	seg := recoveredSeg(t, job, "Streamer - Big day - recovered1.mp4")
+	if seg.ChatFile != "" {
+		t.Errorf("part chat %q, want none", seg.ChatFile)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "Streamer - Big day - recovered1.mp4")); err != nil {
+		t.Errorf("the cut part is gone: %v", err)
+	}
+	if got := recoveredChats(t, f.dir); len(got) != 0 {
+		t.Errorf("chat files %v beside the parts", got)
+	}
+	if _, ok := f.log.field(gapChatOutOfTimeLine, "jobID"); !ok {
+		t.Error("the chat running out of time was not logged")
 	}
 }

@@ -46,6 +46,21 @@ const muxClosedHoleSec = 10.0
 // chat fetched nearer than this is fetched again (whole) at a later look.
 const chatEdgeMargin = 2 * time.Minute
 
+// chatTryBudget is how long the after-stream chat try may take in one look,
+// and each cut part's chat fetch: a stretch's chat never holds up its video
+// longer. When it runs out the stretch is added with the chat it already has
+// and a cut part with none. A variable for a test.
+var chatTryBudget = 3 * time.Minute
+
+// gapChatOutOfTimeLine is the line for a chat try that ran out of
+// chatTryBudget: the stretches or the part are added with what they have.
+const gapChatOutOfTimeLine = "gap-fill: fetching the chat ran out of time; the stretch is added with the chat it has"
+
+// gapChatOtherVodLine is the line for a stretch staged from another archive
+// VOD than the one the after-stream try fetches from: its offsets are that
+// VOD's, so its chat is not tried and it is added with what it has.
+const gapChatOtherVodLine = "gap-fill: a stretch was staged from another archive VOD; its chat was not tried"
+
 // mediaBase is the VOD offset that is time 0 of the part s's media becomes:
 // the first segment written to it (MuxCopy starts the part there), which is
 // up to a segment before VodFromSec. A record staged before MediaFromSec was
@@ -193,7 +208,16 @@ func anyChatBehind(spans []*stagedSpan) bool {
 // When completeStaged's readyVod read the VOD this look (plan.readyInfo),
 // that read is used.
 // Neither touches the plan: the stretches are added with what they have.
-func (f *twitchGapFiller) tryStagedChat(ctx context.Context, plan *twitchGapFillPlan, stagingDir string) {
+// The whole try runs under chatTryBudget: when that runs out it ends with a
+// Warn, and only parent ending (a shutdown, a yield) ends it unlogged.
+func (f *twitchGapFiller) tryStagedChat(parent context.Context, plan *twitchGapFillPlan, stagingDir string) {
+	ctx, cancel := context.WithTimeout(parent, chatTryBudget)
+	defer cancel()
+	defer func() {
+		if parent.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			f.logger.Warn(gapChatOutOfTimeLine, "jobID", plan.JobID, "budget", chatTryBudget.String())
+		}
+	}()
 	read := readStagedSpans(stagingDir, plan.StreamStart)
 	if read.Err != nil {
 		return
@@ -253,7 +277,10 @@ func (f *twitchGapFiller) tryStagedChat(ctx context.Context, plan *twitchGapFill
 			return
 		}
 		if s.VodID != id {
-			continue // its offsets are another VOD's
+			// Its offsets are another VOD's.
+			f.logger.Info(gapChatOtherVodLine, "jobID", plan.JobID,
+				"vodFromSec", roundTenth(s.mediaBase()), "vodToSec", roundTenth(s.NextSec))
+			continue
 		}
 		if err := f.fetchSpanChat(ctx, s, vod); err != nil {
 			if ctx.Err() != nil {
@@ -271,7 +298,7 @@ func (f *twitchGapFiller) tryStagedChat(ctx context.Context, plan *twitchGapFill
 // vodChatGone reports a chat fetch error that is the VOD's answer for every
 // range, not one range's failure: the VOD is gone, Twitch refuses the
 // request's integrity, or the login expired (the errors FetchVodChatRange
-// does not retry).
+// does not retry; it asks once anonymously after a refused login).
 func vodChatGone(err error) bool {
 	return errors.Is(err, twitch.ErrVodCommentsVideoGone) || errors.Is(err, twitch.ErrIntegrityRefused) ||
 		errors.Is(err, twitch.ErrTwitchAuthExpired)
@@ -282,8 +309,9 @@ func vodChatGone(err error) bool {
 // the cut segments' VOD offsets and the end of the last. The chat is placed
 // from the first segment written to the part (time 0 of its mux), and the
 // segments the VOD refused are closed as a staged stretch's are (ruling C2).
-// It returns the file, "" when the fetch failed (logged at Warn unless ctx
-// ended): the part is added without chat.
+// The fetch runs under chatTryBudget. It returns the file, "" when the fetch
+// failed or ran out of time (logged at Warn unless ctx ended): the part is
+// added without chat, its video kept.
 func (f *twitchGapFiller) cutPartChat(ctx context.Context, jobID string, vod chatVod, start time.Time, offsets []float64, part recoveredPart) string {
 	refusedIdx := map[int]bool{}
 	var refused [][2]float64
@@ -300,8 +328,16 @@ func (f *twitchGapFiller) cutPartChat(ctx context.Context, jobID string, vod cha
 	}
 	dst := partChatPath(part.path)
 	recStart := start.Add(time.Duration(base * float64(time.Second)))
-	if err := f.fetchChatFile(ctx, vod, base, to, recStart, refused, dst); err != nil {
-		if ctx.Err() == nil {
+	chatCtx, cancel := context.WithTimeout(ctx, chatTryBudget)
+	defer cancel()
+	if err := f.fetchChatFile(chatCtx, vod, base, to, recStart, refused, dst); err != nil {
+		switch {
+		case ctx.Err() != nil:
+			// The look is stopping: the caller takes the part back.
+		case chatCtx.Err() != nil:
+			f.logger.Warn(gapChatOutOfTimeLine, "jobID", jobID, "vodFromSec", roundTenth(base), "vodToSec", roundTenth(to),
+				"budget", chatTryBudget.String())
+		default:
 			f.logger.Warn(gapChatFailedLine, "jobID", jobID,
 				"vodFromSec", roundTenth(base), "vodToSec", roundTenth(to), "err", withoutURLs(err).Error())
 		}
@@ -407,4 +443,10 @@ func planCapturesChat(plan *twitchGapFillPlan, segs []database.Segment) bool {
 		}
 	}
 	return false
+}
+
+// hasStagedChat reports whether s has a chat file staged.
+func hasStagedChat(s *stagedSpan) bool {
+	_, err := os.Stat(filepath.Join(s.dir, stagedChatName))
+	return err == nil
 }

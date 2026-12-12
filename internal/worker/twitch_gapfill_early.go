@@ -714,15 +714,18 @@ func (e *earlyGapFetcher) skip(sp gapSpan, reason string) spanOutcome {
 
 // lookChat fetches the chat of every staged stretch whose chat is behind its
 // video, oldest first, complete ones included, under the look's context. A
-// failure is logged and ends the walk (each failing span costs a fetch's
-// retries, and the next video look waits on it); the next look starts again
-// from the oldest. It touches nothing of the video's (its outcomes, its
-// failure line, the backoff).
+// span with a chat file whose fetch could not advance its record (the edge
+// cap has not moved past ChatToSec) is not fetched; the edge wake is armed for it. A span's
+// failure is logged (once per span while this fetcher runs) and the walk goes
+// on; an answer for the whole VOD (vodChatGone) ends it. The next look
+// starts again from the oldest. It touches nothing of the video's (its
+// outcomes, its failure line, the backoff).
 func (e *earlyGapFetcher) lookChat(ctx context.Context) {
 	read := readStagedSpans(e.stagingDir, e.startText)
 	if read.Err != nil {
 		return
 	}
+	vods := map[string]chatVod{} // this look's, one per VOD
 	for _, s := range read.Spans {
 		if ctx.Err() != nil {
 			return
@@ -730,14 +733,36 @@ func (e *earlyGapFetcher) lookChat(ctx context.Context) {
 		if !s.chatBehind() {
 			continue
 		}
-		err := e.f.fetchSpanChat(ctx, s, e.chatVod(s.VodID))
+		vod, ok := vods[s.VodID]
+		if !ok {
+			vod = e.chatVod(ctx, s.VodID)
+			vods[s.VodID] = vod
+		}
+		if min(s.NextSec, vod.VodSec-chatEdgeMargin.Seconds()) <= s.ChatToSec && hasStagedChat(s) {
+			// The fetch could record no more than it has: the VOD has not
+			// grown past the cap since. A long opening is a thousand pages.
+			// A span with no chat file yet is still fetched once, so what
+			// Twitch serves is kept should the VOD go.
+			e.edgeCapped = true
+			continue
+		}
+		err := e.f.fetchSpanChat(ctx, s, vod)
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			e.log.Warn("[TwitchGapFill] stretch chat failed; retried on the next look", "jobID", e.jobID,
-				"vodFromSec", roundTenth(s.mediaBase()), "vodToSec", roundTenth(s.NextSec), "err", withoutURLs(err).Error())
-			return
+			if k := "chat:" + s.dir; !e.told[k] {
+				e.told[k] = true
+				e.log.Warn("[TwitchGapFill] stretch chat failed; retried on the next look", "jobID", e.jobID,
+					"vodFromSec", roundTenth(s.mediaBase()), "vodToSec", roundTenth(s.NextSec), "err", withoutURLs(err).Error())
+			} else {
+				e.log.Debug("[TwitchGapFill] stretch chat failed again", "jobID", e.jobID,
+					"vodFromSec", roundTenth(s.mediaBase()), "err", withoutURLs(err).Error())
+			}
+			if vodChatGone(err) {
+				return // every later span would get the same answer
+			}
+			continue
 		}
 		if s.chatBehind() {
 			// Capped short of the growing VOD's edge (chatEdgeMargin): run
@@ -748,16 +773,26 @@ func (e *earlyGapFetcher) lookChat(ctx context.Context) {
 }
 
 // chatVod is what a stretch of vodID fetches its chat with: the VOD's
-// metadata where a look has read it (createdAt as the VOD's start), else the
-// channel's login and the broadcast's start, which the VOD's offset 0 is;
-// and the VOD's length, as this look read its playlist, else estimated from
-// the wall clock (earlyVodBehindLive). The VOD is still recording: not final.
-func (e *earlyGapFetcher) chatVod(vodID string) chatVod {
+// metadata where this fetcher has read it (createdAt as the VOD's start);
+// for a VOD it has not (a span resumed after a capture restart), one read of
+// it now, so the channel id (third-party emotes), names and start are the
+// VOD's own; failing that, the channel's login and the broadcast's start,
+// which the VOD's offset 0 is. VodSec is the VOD's length as this look read
+// its playlist, else estimated from the wall clock (earlyVodBehindLive). The
+// VOD is still recording: not final.
+func (e *earlyGapFetcher) chatVod(ctx context.Context, vodID string) chatVod {
 	vodSec, read := e.vodSec[vodID]
 	if !read {
 		vodSec = (e.now().Sub(e.start) - earlyVodBehindLive).Seconds()
 	}
-	v := newChatVod(vodID, e.login, e.start, e.vods[vodID])
+	info := e.vods[vodID]
+	if info == nil && vodID != "" && e.f.vodInfo != nil {
+		if got, err := e.f.vodInfo(ctx, vodID); err == nil && got != nil {
+			info = got
+			e.vods[vodID] = got
+		}
+	}
+	v := newChatVod(vodID, e.login, e.start, info)
 	v.VodSec = vodSec
 	return v
 }

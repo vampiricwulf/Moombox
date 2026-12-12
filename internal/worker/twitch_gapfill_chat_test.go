@@ -25,12 +25,13 @@ import (
 // chatFake is a vodChat that records each call and writes a chat file of
 // msgs (VOD offsets in seconds), placed as FetchVodChatRange places them.
 type chatFake struct {
-	mu    sync.Mutex
-	calls []twitch.VodChatRangeOptions
-	msgs  []float64
-	fail  int                                   // the first this many calls fail
-	block func(ctx context.Context)             // when set, called before a late write that reports success
-	after func(opts twitch.VodChatRangeOptions) // called after a write
+	mu      sync.Mutex
+	calls   []twitch.VodChatRangeOptions
+	msgs    []float64
+	fail    int                                   // the first this many calls fail
+	failErr error                                 // what a failing call returns (nil: a page failure)
+	block   func(ctx context.Context)             // when set, called before a late write that reports success
+	after   func(opts twitch.VodChatRangeOptions) // called after a write
 }
 
 func (c *chatFake) fetch(ctx context.Context, opts twitch.VodChatRangeOptions) (int, error) {
@@ -47,6 +48,9 @@ func (c *chatFake) fetch(ctx context.Context, opts twitch.VodChatRangeOptions) (
 		return 1, writeChatFixture(opts.OutputPath, opts, []float64{opts.FromSec})
 	}
 	if fail {
+		if c.failErr != nil {
+			return 0, c.failErr
+		}
 		return 0, errors.New("vod chat range: page failed")
 	}
 	var in []float64
@@ -637,25 +641,127 @@ func TestChatToSecIsCappedWhileLive(t *testing.T) {
 	}
 }
 
-// TestLookChatStopsAtTheFirstFailure: one failed chat fetch ends the look's
-// chat walk; the next look starts again from the oldest.
-//
-// Mutant: the walk going on to every span after a failure.
-func TestLookChatStopsAtTheFirstFailure(t *testing.T) {
+// chatWalkRig stages complete stretches at the given VOD offsets (20 s each)
+// and a fetcher whose wall clock reads now seconds into the broadcast, for
+// lookChat called directly.
+func chatWalkRig(t *testing.T, now float64, from ...float64) (*earlyRig, *chatFake, []*stagedSpan) {
 	r, c := chatRig(t)
-	c.fail = 100
 	start := r.start.Format(time.RFC3339)
-	for i, from := range []float64{100, 140} {
-		stageSpan(t, r.dir, stagedSpan{Span: gapSpan{FromMs: r.at(from).UnixMilli(), ToMs: r.at(from + 20).UnixMilli(), Kind: gapKindLost, AfterPart: i},
-			StreamStart: start, VodID: "555", Variant: "chunked", VodFromSec: from, VodToSec: from + 20, NextSec: from + 20,
-			Duration: 20, MediaFromSec: from, Complete: true}, "media")
+	var spans []*stagedSpan
+	for i, at := range from {
+		spans = append(spans, stageSpan(t, r.dir, stagedSpan{Span: gapSpan{FromMs: r.at(at).UnixMilli(), ToMs: r.at(at + 20).UnixMilli(), Kind: gapKindLost, AfterPart: i},
+			StreamStart: start, VodID: "555", Variant: "chunked", VodFromSec: at, VodToSec: at + 20, NextSec: at + 20,
+			Duration: 20, MediaFromSec: at, Complete: true}, "media"))
 	}
 	r.e = newEarlyGapFetcher(r.f, &JobContext{Job: &database.Job{ID: "tw_early"}, StagingDir: r.dir, Logger: r.jlog},
 		&TwitchVariantInfo{ChannelLogin: "streamer", DownloadChat: r.chat}, r.start)
-	r.e.now = func() time.Time { return r.at(600) }
+	r.e.now = func() time.Time { return r.start.Add(time.Duration(now * float64(time.Second))) }
+	return r, c, spans
+}
+
+// chatFailures counts the lookChat failure lines logged.
+func (r *earlyRig) chatFailures() int {
+	n := 0
+	for _, l := range r.jlog.lines() {
+		if len(l) > 0 && l[0] == "[TwitchGapFill] stretch chat failed; retried on the next look" {
+			n++
+		}
+	}
+	return n
+}
+
+// TestLookChatGoesOnPastASpanFailure: a span's failed chat fetch does not end
+// the look's chat walk; an answer for the whole VOD (gone, integrity refused,
+// login expired) does. Each span's failure is logged once per fetcher, not at
+// every look.
+//
+// Mutants: the walk ending at the first failure; the walk going on past a
+// VOD-level answer; the failure logged at every look.
+func TestLookChatGoesOnPastASpanFailure(t *testing.T) {
+	r, c, _ := chatWalkRig(t, 600, 100, 140)
+	c.fail = 100
 	r.e.lookChat(context.Background())
-	if calls := c.callList(); len(calls) != 1 || calls[0].FromSec != 100 {
-		t.Errorf("calls %+v, want the oldest span's alone", calls)
+	if calls := c.callList(); len(calls) != 2 || calls[0].FromSec != 100 || calls[1].FromSec != 140 {
+		t.Errorf("calls %+v, want both spans'", calls)
+	}
+	r.e.lookChat(context.Background())
+	if n := len(c.callList()); n != 4 {
+		t.Errorf("%d calls after two looks, want 4", n)
+	}
+	if n := r.chatFailures(); n != 2 {
+		t.Errorf("the failure was logged %d times over two looks, want once per span (2)", n)
+	}
+
+	for _, vodErr := range []error{fmt.Errorf("page: %w", twitch.ErrVodCommentsVideoGone), twitch.ErrIntegrityRefused, twitch.ErrTwitchAuthExpired} {
+		r, c, _ := chatWalkRig(t, 600, 100, 140)
+		c.fail, c.failErr = 100, vodErr
+		r.e.lookChat(context.Background())
+		if calls := c.callList(); len(calls) != 1 {
+			t.Errorf("%v: calls %+v, want the oldest span's alone", vodErr, calls)
+		}
+	}
+}
+
+// TestLookChatSkipsASpanItCannotAdvance: while the VOD grows, a span whose
+// chat is counted up to the edge cap is fetched again only once the cap can
+// move past what is recorded; a look that could not advance it fetches
+// nothing (a multi-hour opening is a thousand pages), and arms the edge wake.
+//
+// Mutants: no skip (a fetch at every look); the skip not arming the wake;
+// a span the cap has moved past skipped too; a span with no chat file yet
+// skipped (TestPartlyFetchedStretchHasChat).
+func TestLookChatSkipsASpanItCannotAdvance(t *testing.T) {
+	// The wall clock 215 s in: the VOD about 200 s long, its chat counted to 80.
+	r, c, spans := chatWalkRig(t, 215, 100)
+	writeStagedChat(t, spans[0], `{"platform":"twitch","messageCount":0,"messages":[]}`)
+	if err := spans[0].update(func() { spans[0].ChatToSec = 80 }); err != nil {
+		t.Fatal(err)
+	}
+	r.e.lookChat(context.Background())
+	if calls := c.callList(); len(calls) != 0 {
+		t.Errorf("calls %+v: the cap could not move past 80", calls)
+	}
+	if !r.e.edgeCapped {
+		t.Error("a span left behind at the edge armed no wake")
+	}
+	r.e.now = func() time.Time { return r.start.Add(250 * time.Second) } // the cap at 115
+	r.e.lookChat(context.Background())
+	if calls := c.callList(); len(calls) != 1 {
+		t.Errorf("calls %+v, want one once the cap can move", calls)
+	}
+	if got := r.record(t, spans[0]); got.ChatToSec != 115 {
+		t.Errorf("ChatToSec %v, want 115", got.ChatToSec)
+	}
+}
+
+// TestLookChatReadsTheVodOnAMiss: a span resumed after a capture restart has
+// no VOD metadata from this fetcher; its chat look reads the VOD once, so
+// the channel id (third-party emotes), the names and the VOD's start are the
+// VOD's own.
+//
+// Mutants: no read (no channel id); a read for every span.
+func TestLookChatReadsTheVodOnAMiss(t *testing.T) {
+	r, c, _ := chatWalkRig(t, 600, 100, 140)
+	created := r.start.Add(7 * time.Second)
+	reads := 0
+	r.f.vodInfo = func(_ context.Context, id string) (*twitch.TwitchVodInfo, error) {
+		reads++
+		return &twitch.TwitchVodInfo{VodID: id, IsRecording: true, ChannelID: "77", ChannelLogin: "streamer",
+			ChannelDisplayName: "Streamer", CreatedAt: created.Format(time.RFC3339)}, nil
+	}
+	r.e.lookChat(context.Background())
+	r.e.lookChat(context.Background())
+	if reads != 1 {
+		t.Errorf("the VOD was read %d times, want once", reads)
+	}
+	calls := c.callList()
+	if len(calls) != 2 {
+		t.Fatalf("calls %+v, want two", calls)
+	}
+	for _, o := range calls {
+		if o.ChannelID != "77" || o.ChannelName != "Streamer" || o.VodStartMs != created.UnixMilli() {
+			t.Errorf("call %+v, want the VOD's channel and start", o)
+		}
 	}
 }
 
