@@ -279,7 +279,7 @@ func TestFetchingGapFillState(t *testing.T) {
 		t.Fatalf("no wanted.json: state %+v, want none", s)
 	}
 	two := []gapSpan{lostSpan(20_000, 60_000), lostSpan(90_000, 95_000)}
-	if err := writeWantedSpans(dir, two); err != nil {
+	if err := writeWantedSpans(dir, two, false); err != nil {
 		t.Fatal(err)
 	}
 	if s := at(job(nil)); s == nil || *s != (GapFillState{State: GapFillFetching, Spans: 2}) {

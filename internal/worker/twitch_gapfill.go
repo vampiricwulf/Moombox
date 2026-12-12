@@ -67,6 +67,11 @@ type twitchGapFillPlan struct {
 	// measured against the broadcast's span (gapFillDriftLimit, owner
 	// decision PR-R6).
 	EndKnown bool `json:"endKnown,omitempty"`
+	// Chat is whether the capture recorded chat (download_chat at its start),
+	// so its recovered stretches get chat too; nil in a plan written before it
+	// was recorded, or by the Mux action without the capture's wanted.json
+	// (planCapturesChat then reads the job's segments).
+	Chat *bool `json:"chat,omitempty"`
 	// CutFailures counts the looks that found the VOD complete and then failed
 	// to download or mux a span from it, or to record the parts on the job.
 	// They wait on gapFillCutBackoff, apart from Attempts: a failed download
@@ -335,6 +340,7 @@ func gapFillPlanOf(job *database.Job, variant *TwitchVariantInfo, start time.Tim
 		Parts:         parts,
 		Spans:         spans,
 		EndKnown:      endKnown,
+		Chat:          variant.DownloadChat,
 	}
 }
 
@@ -407,6 +413,10 @@ type twitchGapFiller struct {
 	// shuttingDown reports the worker stopping, so a mux it killed is not
 	// counted as the span's failure; nil never is.
 	shuttingDown func() bool
+	// vodChat is twitch.FetchVodChatRange with the service's API, emote
+	// resolver and auth token: it writes a stretch's chat replay to
+	// opts.OutputPath; nil fetches no chat.
+	vodChat func(ctx context.Context, opts twitch.VodChatRangeOptions) (int, error)
 }
 
 // newTwitchGapFiller is the production filler.
@@ -418,6 +428,11 @@ func newTwitchGapFiller(db *database.Database, tw *twitch.Service, o *DownloadOr
 		}
 		f.vodInfo = tw.GetVodInfo
 		f.vodVariants = tw.GetVodHLSPlaylist
+		f.vodChat = func(ctx context.Context, opts twitch.VodChatRangeOptions) (int, error) {
+			opts.AuthToken = tw.Auth.GetAuthToken
+			opts.Emotes = tw.Emotes
+			return twitch.FetchVodChatRange(ctx, tw.API, opts, lg)
+		}
 	}
 	if o != nil {
 		f.mux = func(ctx context.Context, tsPath, outPath string) error {

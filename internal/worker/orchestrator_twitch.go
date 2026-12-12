@@ -74,6 +74,11 @@ type TwitchVariantInfo struct {
 	// The Mux action's path builds its own (twitchMuxGapFillPlan).
 	ChannelLogin    string
 	GapFillAdBreaks bool
+	// DownloadChat is a live capture's download_chat as its start read it
+	// (StreamProcessResult.TwitchDownloadChat): the early gap-fill fetches
+	// each stretch's chat when it is on, and the plan records it. Nil when
+	// not known: a VOD, a test, or the Mux action with no wanted.json.
+	DownloadChat *bool
 }
 
 // newTwitchVariantInfo builds the variant a Twitch capture runs on from the

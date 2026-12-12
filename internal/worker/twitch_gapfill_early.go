@@ -72,9 +72,18 @@ func earlyVodVerdict(recording bool, vodSec float64, sinceStart time.Duration) e
 	return ""
 }
 
-// writeWantedSpans saves spans as gapfill/wanted.json. A removal cut short is
-// finished first, as createStagedSpan does, or it would take the file with it.
-func writeWantedSpans(stagingDir string, spans []gapSpan) error {
+// wantedFile is gapfill/wanted.json: the stretches the capture lacks so far,
+// and whether the capture records chat (download_chat at its start). A file
+// written before the flag is a bare list of spans (readWanted).
+type wantedFile struct {
+	Spans []gapSpan `json:"spans"`
+	Chat  bool      `json:"chat"`
+}
+
+// writeWantedSpans saves spans and the chat setting as gapfill/wanted.json. A
+// removal cut short is finished first, as createStagedSpan does, or it would
+// take the file with it.
+func writeWantedSpans(stagingDir string, spans []gapSpan, chat bool) error {
 	if gapFillDone(stagingDir) {
 		if err := finishGapRemoval(stagingDir); err != nil {
 			return err
@@ -84,7 +93,7 @@ func writeWantedSpans(stagingDir string, spans []gapSpan) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
-	data, err := json.Marshal(spans)
+	data, err := json.Marshal(wantedFile{Spans: spans, Chat: chat})
 	if err != nil {
 		return err
 	}
@@ -94,15 +103,27 @@ func writeWantedSpans(stagingDir string, spans []gapSpan) error {
 // readWantedSpans is gapfill/wanted.json's list, nil when it is missing,
 // damaged or empty. It is the progress line's, so a doubt shows no line.
 func readWantedSpans(stagingDir string) []gapSpan {
+	spans, _ := readWanted(stagingDir)
+	return spans
+}
+
+// readWanted is gapfill/wanted.json: its spans, and the capture's chat
+// setting, nil when the file is missing, damaged or a bare list of spans
+// (written before the setting was recorded, by a capture that ran across the
+// upgrade).
+func readWanted(stagingDir string) (spans []gapSpan, chat *bool) {
 	data, err := os.ReadFile(filepath.Join(stagingDir, gapFillDir, gapWantedFile))
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	var spans []gapSpan
+	var w wantedFile
+	if json.Unmarshal(data, &w) == nil {
+		return w.Spans, &w.Chat
+	}
 	if json.Unmarshal(data, &spans) != nil {
-		return nil
+		return nil, nil
 	}
-	return spans
+	return spans, nil
 }
 
 // earlyGapFetcher is one live capture's early fetch. Its methods are safe on
@@ -119,6 +140,9 @@ type earlyGapFetcher struct {
 	qualityPref string
 	maxRes      int
 	prefer60    bool
+	// chat: the capture records chat (download_chat at its start), so each
+	// stretch's chat is fetched beside its video.
+	chat bool
 
 	// now and sleep are the clock and the waits (backoff and recheck);
 	// variables for a test.
@@ -135,12 +159,13 @@ type earlyGapFetcher struct {
 	stopOnce sync.Once
 
 	// The rest belongs to the goroutine.
-	pts        map[ptsKey]float64  // parts' first timestamps read so far
-	misaligned map[spanVodKey]bool // spans this VOD cannot place
-	told       map[string]bool     // skip lines already logged
-	announced  map[string]bool     // span directories whose start was logged
-	lastFail   string              // the failure last logged
-	reason     string              // why the span being taken is not fetched
+	pts        map[ptsKey]float64               // parts' first timestamps read so far
+	misaligned map[spanVodKey]bool              // spans this VOD cannot place
+	told       map[string]bool                  // skip lines already logged
+	announced  map[string]bool                  // span directories whose start was logged
+	vods       map[string]*twitch.TwitchVodInfo // VOD metadata read so far, for the chat
+	lastFail   string                           // the failure last logged
+	reason     string                           // why the span being taken is not fetched
 	// left holds, for each span the current look works on, why it is not
 	// fetched yet ("" once it is), for stop's line.
 	left []string
@@ -177,6 +202,7 @@ func newEarlyGapFetcher(f *twitchGapFiller, jobCtx *JobContext, v *TwitchVariant
 		start: start, startText: start.UTC().Format(time.RFC3339),
 		login: v.ChannelLogin, adBreaks: v.GapFillAdBreaks,
 		qualityPref: v.QualityPref, maxRes: v.MaxResolution, prefer60: v.Prefer60fps,
+		chat:    v.DownloadChat != nil && *v.DownloadChat,
 		variant: v.Name,
 		now:     time.Now, sleep: gapFillPause,
 		wake:       make(chan struct{}, 1),
@@ -184,6 +210,7 @@ func newEarlyGapFetcher(f *twitchGapFiller, jobCtx *JobContext, v *TwitchVariant
 		misaligned: map[spanVodKey]bool{},
 		told:       map[string]bool{},
 		announced:  map[string]bool{},
+		vods:       map[string]*twitch.TwitchVodInfo{},
 	}
 }
 
@@ -350,8 +377,18 @@ const (
 )
 
 // look recomputes what the capture lacks and works through it, one span at a
-// time, oldest first.
+// time, oldest first, and then fetches the chat that is behind its video
+// (lookChat). Only the video decides the result.
 func (e *earlyGapFetcher) look(ctx context.Context) lookResult {
+	res := e.lookVideo(ctx)
+	if e.chat && ctx.Err() == nil {
+		e.lookChat(ctx)
+	}
+	return res
+}
+
+// lookVideo is a look's video work.
+func (e *earlyGapFetcher) lookVideo(ctx context.Context) lookResult {
 	var res lookResult
 	if !e.wait(ctx) {
 		return res
@@ -363,7 +400,7 @@ func (e *earlyGapFetcher) look(ctx context.Context) lookResult {
 		e.left = nil
 		return res
 	}
-	if err := writeWantedSpans(e.stagingDir, spans); err != nil {
+	if err := writeWantedSpans(e.stagingDir, spans, e.chat); err != nil {
 		e.log.Debug("gap-fill: the list of missed stretches could not be saved", "jobID", e.jobID, "err", err)
 	}
 	read := readStagedSpans(e.stagingDir, e.startText)
@@ -496,6 +533,7 @@ func (e *earlyGapFetcher) newSpan(ctx context.Context, look *twitchGapFiller, w 
 		}
 		return nil, "", nil, e.failed(fmt.Errorf("the archive VOD could not be read: %w", withoutURLs(err)))
 	}
+	e.vods[id] = info
 	pick, o := e.rendition(ctx, look, id, e.recorded(), true)
 	if pick == nil {
 		return nil, "", nil, o
@@ -646,4 +684,50 @@ func (e *earlyGapFetcher) skip(sp gapSpan, reason string) spanOutcome {
 			"jobID", e.jobID, "kind", sp.Kind, "reason", reason)
 	}
 	return spanSkipped
+}
+
+// lookChat fetches the chat of every staged stretch whose chat is behind its
+// video, oldest first, complete ones included, under the look's context. A
+// failure is logged and left for the next look: it touches nothing of the
+// video's (its outcomes, its failure line, the backoff).
+func (e *earlyGapFetcher) lookChat(ctx context.Context) {
+	read := readStagedSpans(e.stagingDir, e.startText)
+	if read.Err != nil {
+		return
+	}
+	for _, s := range read.Spans {
+		if ctx.Err() != nil {
+			return
+		}
+		if !s.chatBehind() {
+			continue
+		}
+		if err := e.f.fetchSpanChat(ctx, s, e.chatVod(s.VodID)); err != nil && ctx.Err() == nil {
+			e.log.Warn("[TwitchGapFill] stretch chat failed; retried on the next look", "jobID", e.jobID,
+				"vodFromSec", roundTenth(s.mediaBase()), "vodToSec", roundTenth(s.NextSec), "err", withoutURLs(err).Error())
+		}
+	}
+}
+
+// chatVod is what a stretch of vodID fetches its chat with: the VOD's
+// metadata where a look has read it (createdAt as the VOD's start), else the
+// channel's login and the broadcast's start, which the VOD's offset 0 is.
+func (e *earlyGapFetcher) chatVod(vodID string) chatVod {
+	v := chatVod{ID: vodID, Login: e.login, Name: e.login, StartMs: e.start.UnixMilli(),
+		RecordingStart: func(s *stagedSpan) time.Time {
+			return e.start.Add(time.Duration(s.mediaBase() * float64(time.Second)))
+		}}
+	if info := e.vods[vodID]; info != nil {
+		if info.ChannelLogin != "" {
+			v.Login = info.ChannelLogin
+		}
+		if info.ChannelDisplayName != "" {
+			v.Name = info.ChannelDisplayName
+		}
+		v.ChannelID = info.ChannelID
+		if at, err := time.Parse(time.RFC3339, info.CreatedAt); err == nil {
+			v.StartMs = at.UnixMilli()
+		}
+	}
+	return v
 }

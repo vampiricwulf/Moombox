@@ -1600,6 +1600,8 @@ func (w *DownloadWorker) processJob(ctx context.Context, jobID string) {
 					return info.GameCategory, nil
 				}
 				variant.ChannelLogin = login
+				downloadChat := result.TwitchDownloadChat
+				variant.DownloadChat = &downloadChat
 				w.readConfig(func(c *config.MoomboxConfig) {
 					variant.GapFillAdBreaks = twitchChannelGapFillAdBreaks(c.Channels, login)
 				})
