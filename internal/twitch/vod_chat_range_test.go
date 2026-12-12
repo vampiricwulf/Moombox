@@ -299,3 +299,44 @@ func TestVodChatRangeCancelledWritesNothing(t *testing.T) {
 		t.Errorf("OutputPath exists: %v", serr)
 	}
 }
+
+func TestChatMessageFromEdgeRebaseKeepsMilliseconds(t *testing.T) {
+	m := chatMessageFromEdge(VodCommentEdge{ID: "x", ContentOffsetSeconds: 100.3}, 100, 0)
+	if m.OffsetMs != 300 {
+		t.Errorf("OffsetMs = %d, want 300", m.OffsetMs)
+	}
+	if m := chatMessageFromEdge(VodCommentEdge{ID: "x", ContentOffsetSeconds: 100.3}, 0, 0); m.OffsetMs != 100300 {
+		t.Errorf("base 0 OffsetMs = %d, want 100300", m.OffsetMs)
+	}
+}
+
+func TestVodChatRangeDoesNotRetryWhatCannotRecover(t *testing.T) {
+	noBackoff(t)
+	refusal := `{"errors":[{"message":"failed integrity check","extensions":{"code":"IntegrityCheckFailed"}}],"data":{"video":{"id":"v1","comments":null}}}`
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"integrity refusal", 200, refusal, ErrIntegrityRefused},
+		{"auth expired", 401, `{"error":"Unauthorized"}`, ErrTwitchAuthExpired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			asked := installRangeStub(t, nil, 10, 0, func(int, float64) (int, string, bool) {
+				return tc.status, tc.body, true
+			})
+			out := filepath.Join(t.TempDir(), "comments.json")
+			_, err := FetchVodChatRange(context.Background(), NewAPI(&testLogger{}), VodChatRangeOptions{
+				VodID: "v1", FromSec: 100, ToSec: 160, OutputPath: out,
+				AuthToken: func() string { return "tok" },
+			}, &testLogger{})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+			if len(*asked) != 1 {
+				t.Errorf("%d requests, want 1", len(*asked))
+			}
+		})
+	}
+}

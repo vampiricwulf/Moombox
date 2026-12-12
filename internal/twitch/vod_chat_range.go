@@ -31,7 +31,7 @@ func chatMessageFromEdge(e VodCommentEdge, baseSec float64, vodStartMs int64) Tw
 	return TwitchChatMessage{
 		ID:           e.ID,
 		TimestampMs:  timestampMs,
-		OffsetMs:     int64((e.ContentOffsetSeconds - baseSec) * 1000),
+		OffsetMs:     vodMs - int64(baseSec*1000),
 		AuthorName:   authorName,
 		AuthorID:     e.CommenterID,
 		AuthorBadges: e.UserBadges,
@@ -94,7 +94,7 @@ paging:
 			if cerr := ctx.Err(); cerr != nil {
 				return 0, cerr
 			}
-			if errors.Is(err, ErrVodCommentsVideoGone) || retries >= vodChatRangeRetries {
+			if errors.Is(err, ErrVodCommentsVideoGone) || errors.Is(err, ErrTwitchAuthExpired) || errors.Is(err, ErrIntegrityRefused) || retries >= vodChatRangeRetries {
 				return 0, fmt.Errorf("vod chat range: %w", err)
 			}
 			retries++
