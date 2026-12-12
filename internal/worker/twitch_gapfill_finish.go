@@ -232,6 +232,9 @@ type gapFillCommit struct {
 	Partial int      `json:"partial,omitempty"`
 	Failed  int      `json:"failed,omitempty"`
 	Why     string   `json:"why,omitempty"`
+	// Chats is each staged directory's part chat file, as its row records
+	// it (recoverCommit copies one that is missing).
+	Chats map[string]string `json:"chats,omitempty"`
 }
 
 // recoverCommit finishes a look a crash cut off after its commit: it removes
@@ -278,6 +281,7 @@ func (f *twitchGapFiller) recoverCommit(plan *twitchGapFillPlan, job *database.J
 			}
 			release = rel
 		}
+		restoreCommittedChat(f.logger, job.ID, c, added)
 		if err := removeAddedSpans(stagingDir, added); err != nil {
 			f.logger.Warn("gap-fill: staged footage already added could not all be removed", "jobID", job.ID, "err", err)
 		}
@@ -296,6 +300,32 @@ func (f *twitchGapFiller) recoverCommit(plan *twitchGapFillPlan, job *database.J
 	}
 	f.logger.Info("gap-fill: the recovered parts were already added; recording the outcome", "jobID", job.ID, "spans", out.Spans)
 	f.settleOrDrop(plan, out, now)
+}
+
+// restoreCommittedChat copies a committed part's chat from its staged
+// stretch when the file the commit recorded beside the part (c.Chats, which
+// its row's ChatFile names) is missing. A file already there is left as it
+// is, so a recovery run twice copies once. A commit recorded before Chats
+// existed names none and copies nothing. Under the job's staging claim.
+func restoreCommittedChat(lg logger, jobID string, c *gapFillCommit, added []*stagedSpan) {
+	for _, s := range added {
+		dst := c.Chats[filepath.Base(s.dir)]
+		if dst == "" {
+			continue
+		}
+		if _, err := os.Stat(dst); !os.IsNotExist(err) {
+			continue
+		}
+		src := filepath.Join(s.dir, stagedChatName)
+		if _, err := os.Stat(src); err != nil {
+			continue
+		}
+		if err := copyFile(src, dst); err != nil {
+			lg.Warn("gap-fill: a recovered part's chat could not be copied beside it", "jobID", jobID, "file", filepath.Base(dst), "err", err)
+			continue
+		}
+		lg.Info("gap-fill: copied a recovered part's chat beside it after a crash", "jobID", jobID, "file", filepath.Base(dst))
+	}
 }
 
 // stagedComplete reports whether every span of plan is staged whole, so
@@ -322,9 +352,17 @@ func (f *twitchGapFiller) finishStaged(ctx context.Context, plan *twitchGapFillP
 		return nil, fmt.Sprintf("the staged footage in %s could not be listed (%v)", filepath.Join(stagingDir, gapFillDir), read.Err)
 	}
 	why := ""
+	// Chat behind its stretch's video gets one try before the claim, under
+	// the same registered download: it does not wait for a final VOD, and
+	// what it cannot fetch never holds the add (tryStagedChat).
+	// Offline, complete footage is added without asking Twitch for anything.
+	captures := f.vodChat != nil && !f.offline() && jobCapturesChat(plan, job)
+	work := stagedWork(plan.Spans, read.Spans)
+	chatOnly := len(work) == 0 && captures && anyChatBehind(read.Spans) &&
+		(f.stagingCritical == nil || !f.stagingCritical())
 	// A commit already made is recoverCommit's, which step runs first.
-	if work := stagedWork(plan.Spans, read.Spans); len(work) > 0 {
-		if f.stagingCritical != nil && f.stagingCritical() {
+	if len(work) > 0 || chatOnly {
+		if len(work) > 0 && f.stagingCritical != nil && f.stagingCritical() {
 			// The rest would be fetched into staging, and a fetch that
 			// cannot write would end the last look with less than the VOD
 			// still holds.
@@ -334,6 +372,11 @@ func (f *twitchGapFiller) finishStaged(ctx context.Context, plan *twitchGapFillP
 		dlCtx, end, ok := ctx, func() {}, true
 		if f.download != nil {
 			dlCtx, end, ok = f.download(ctx, job.ID)
+		}
+		if !ok && chatOnly {
+			// Only chat was to be fetched: the add goes on without it, and
+			// the claim below says whether the staging is free.
+			goto add
 		}
 		if !ok {
 			plan.held = true
@@ -364,6 +407,11 @@ func (f *twitchGapFiller) finishStaged(ctx context.Context, plan *twitchGapFillP
 		done, unusable, reason := true, "", ""
 		if work := stagedWork(plan.Spans, read.Spans); len(work) > 0 {
 			done, unusable, reason = f.completeStaged(dlCtx, plan, job, stagingDir, read.Spans, work)
+		}
+		if captures && dlCtx.Err() == nil && (done || unusable != "" || lastLook) {
+			// Only on a look that goes on to add: the chat of what the video
+			// now holds, the stretches completed above included.
+			f.tryStagedChat(dlCtx, plan, stagingDir)
 		}
 		end()
 		if op := gapDownloadYieldedTo(dlCtx); op != "" && ctx.Err() == nil {
@@ -397,6 +445,7 @@ func (f *twitchGapFiller) finishStaged(ctx context.Context, plan *twitchGapFillP
 			why = reason
 		}
 	}
+add:
 	if ctx.Err() != nil {
 		return nil, ""
 	}
@@ -608,7 +657,7 @@ func (f *twitchGapFiller) addStaged(ctx context.Context, plan *twitchGapFillPlan
 	// last look, and the others are muxed again without it.
 	skip := map[*stagedSpan]bool{}
 	for {
-		made, added, bad, err := f.muxAll(ctx, read.Spans, skip, outDir, base)
+		made, added, bad, err := f.muxAll(ctx, job.ID, read.Spans, skip, outDir, base)
 		if bad == nil {
 			return f.commitStaged(plan, fresh, stagingDir, made, added, sum)
 		}
@@ -641,15 +690,15 @@ func (f *twitchGapFiller) addStaged(ctx context.Context, plan *twitchGapFillPlan
 // muxAll muxes each of spans that holds media and is not in skip, in time
 // order. At the first failure it removes what it muxed and returns the span
 // that failed.
-func (f *twitchGapFiller) muxAll(ctx context.Context, spans []*stagedSpan, skip map[*stagedSpan]bool, outDir, base string) (made []recoveredPart, added []*stagedSpan, bad *stagedSpan, err error) {
+func (f *twitchGapFiller) muxAll(ctx context.Context, jobID string, spans []*stagedSpan, skip map[*stagedSpan]bool, outDir, base string) (made []recoveredPart, added []*stagedSpan, bad *stagedSpan, err error) {
 	for _, s := range spans {
 		if skip[s] || s.Bytes == 0 {
 			continue
 		}
-		part, err := f.muxStaged(ctx, s, outDir, base, len(made)+1)
+		part, err := f.muxStaged(ctx, jobID, s, outDir, base, len(made)+1)
 		if err != nil {
 			for _, p := range made {
-				_ = os.Remove(p.path)
+				removeRecoveredPart(p)
 			}
 			return nil, nil, s, err
 		}
@@ -673,7 +722,7 @@ func (f *twitchGapFiller) commitStaged(plan *twitchGapFillPlan, job *database.Jo
 		plan.Commit = &gapFillCommit{Staged: true, Total: sum.total, Partial: sum.partial, Failed: sum.failed, Why: sum.why}
 		if err := f.commit(plan, job, made); err != nil {
 			for _, p := range made {
-				_ = os.Remove(p.path)
+				removeRecoveredPart(p)
 			}
 			plan.cutFailed = true
 			return nil, fmt.Sprintf("the recovered parts could not be recorded (%v)", err)
@@ -694,8 +743,9 @@ func (f *twitchGapFiller) commitStaged(plan *twitchGapFillPlan, job *database.Jo
 }
 
 // muxStaged muxes s's media, cut to the bytes its record vouches for, into
-// the next free "<base> - recovered<k>.mp4". The MP4 is removed on failure.
-func (f *twitchGapFiller) muxStaged(ctx context.Context, s *stagedSpan, outDir, base string, k int) (recoveredPart, error) {
+// the next free "<base> - recovered<k>.mp4", with the stretch's chat beside
+// it as <partBase>.chat.json when it has one. The MP4 is removed on failure.
+func (f *twitchGapFiller) muxStaged(ctx context.Context, jobID string, s *stagedSpan, outDir, base string, k int) (recoveredPart, error) {
 	var part recoveredPart
 	if f.mux == nil {
 		return part, errors.New("no muxer")
@@ -729,6 +779,9 @@ func (f *twitchGapFiller) muxStaged(ctx context.Context, s *stagedSpan, outDir, 
 		refusedSec: s.RefusedSec,
 		variant:    twitch.TwitchHLSVariant{Name: s.Variant, Width: s.Width, Height: s.Height, FPS: s.FPS},
 		dir:        filepath.Base(s.dir),
+		// The stretch's chat goes beside the part before the commit, which
+		// records it; a copy that fails drops the chat, never the part.
+		chat: f.copyPartChat(jobID, filepath.Join(s.dir, stagedChatName), outPath),
 	}
 	return part, nil
 }

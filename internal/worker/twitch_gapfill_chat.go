@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/database"
@@ -25,9 +26,10 @@ import (
 // the live chat capture.
 const stagedChatName = "comments.json"
 
-// stagedChatFetchName is where a chat fetch writes before its file replaces
-// stagedChatName, so a fetch stopped part-way never leaves a file there.
-const stagedChatFetchName = stagedChatName + ".fetch"
+// chatFetchSuffix names where a chat fetch writes before its file replaces
+// the chat file (stagedChatName, or a cut part's <partBase>.chat.json), so a
+// fetch stopped part-way never leaves a file there.
+const chatFetchSuffix = ".fetch"
 
 // muxClosedHoleSec is the shortest hole in a stretch's media that the part's
 // mux closes up. MuxCopy reads the concatenated MPEG-TS as one discontinuous
@@ -83,31 +85,12 @@ type chatVod struct {
 // fetch that fails or is stopped leaves the file and the record as they were.
 // It writes nothing to the database.
 func (f *twitchGapFiller) fetchSpanChat(ctx context.Context, s *stagedSpan, vod chatVod) error {
-	if f.vodChat == nil {
-		return errors.New("no chat fetch")
-	}
 	base, to := s.mediaBase(), s.NextSec
-	tmp := filepath.Join(s.dir, stagedChatFetchName)
-	_ = os.Remove(tmp)
-	opts := twitch.VodChatRangeOptions{
-		VodID: vod.ID, ChannelLogin: vod.Login, ChannelName: vod.Name, ChannelID: vod.ChannelID,
-		FromSec: base, ToSec: to, BaseSec: base, VodStartMs: vod.StartMs, OutputPath: tmp,
-	}
+	var recStart time.Time
 	if vod.RecordingStart != nil {
-		opts.RecordingStart = vod.RecordingStart(s)
+		recStart = vod.RecordingStart(s)
 	}
-	_, err := f.vodChat(ctx, opts)
-	if err == nil {
-		err = ctx.Err() // stop() came during the fetch: nothing replaces the file
-	}
-	if err == nil {
-		err = placeStretchChat(tmp, base, s.Refused)
-	}
-	if err == nil {
-		err = os.Rename(tmp, filepath.Join(s.dir, stagedChatName))
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
+	if err := f.fetchChatFile(ctx, vod, base, to, recStart, s.Refused, filepath.Join(s.dir, stagedChatName)); err != nil {
 		return err
 	}
 	covered := to
@@ -115,6 +98,222 @@ func (f *twitchGapFiller) fetchSpanChat(ctx context.Context, s *stagedSpan, vod 
 		covered = max(0, min(to, vod.VodSec-chatEdgeMargin.Seconds()))
 	}
 	return s.update(func() { s.ChatToSec = covered })
+}
+
+// fetchChatFile writes dst with vod's chat replay for [base, to), placed from
+// base and closed over the refused ranges the mux closes (placeStretchChat).
+// It writes to dst + chatFetchSuffix first, so dst is replaced whole or not
+// at all: a fetch that fails or whose ctx ended leaves dst as it was and no
+// temp file. It writes nothing to the database.
+func (f *twitchGapFiller) fetchChatFile(ctx context.Context, vod chatVod, base, to float64, recStart time.Time, refused [][2]float64, dst string) error {
+	if f.vodChat == nil {
+		return errors.New("no chat fetch")
+	}
+	tmp := dst + chatFetchSuffix
+	_ = os.Remove(tmp)
+	opts := twitch.VodChatRangeOptions{
+		VodID: vod.ID, ChannelLogin: vod.Login, ChannelName: vod.Name, ChannelID: vod.ChannelID,
+		FromSec: base, ToSec: to, BaseSec: base, VodStartMs: vod.StartMs, RecordingStart: recStart, OutputPath: tmp,
+	}
+	_, err := f.vodChat(ctx, opts)
+	if err == nil {
+		err = ctx.Err() // stop() came during the fetch: nothing replaces the file
+	}
+	if err == nil {
+		err = placeStretchChat(tmp, base, refused)
+	}
+	if err == nil {
+		err = os.Rename(tmp, dst)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// newChatVod is what a stretch of VOD id fetches its chat with: the VOD's
+// metadata when info has it (createdAt as the VOD's start), else the
+// channel's login and the broadcast's start, which the VOD's offset 0 is. A
+// stretch's recording starts at the broadcast's start plus its media base
+// (ruling C3). Final and VodSec are the caller's.
+func newChatVod(id, login string, start time.Time, info *twitch.TwitchVodInfo) chatVod {
+	v := chatVod{ID: id, Login: login, Name: login, StartMs: start.UnixMilli(),
+		RecordingStart: func(s *stagedSpan) time.Time {
+			return start.Add(time.Duration(s.mediaBase() * float64(time.Second)))
+		}}
+	if info != nil {
+		if info.ChannelLogin != "" {
+			v.Login = info.ChannelLogin
+		}
+		if info.ChannelDisplayName != "" {
+			v.Name = info.ChannelDisplayName
+		}
+		v.ChannelID = info.ChannelID
+		if at, err := time.Parse(time.RFC3339, info.CreatedAt); err == nil {
+			v.StartMs = at.UnixMilli()
+		}
+	}
+	return v
+}
+
+// gapChatNoVodLine is the job log's line when the after-stream chat try
+// finds no VOD to fetch from: the stretches are added with what they have.
+const gapChatNoVodLine = "gap-fill: no archive VOD to fetch the stretches' chat from; they are added with the chat they have"
+
+// gapChatFailedLine is the line for a chat fetch that failed after the
+// stream: the stretch or part is added with the chat it has, or none.
+const gapChatFailedLine = "gap-fill: a stretch's chat could not be fetched; it is added with the chat it has"
+
+// jobCapturesChat is planCapturesChat for job, whose single-file archive (no
+// part rows) counts by the job's own chat file when the plan records nothing.
+func jobCapturesChat(plan *twitchGapFillPlan, job *database.Job) bool {
+	if planCapturesChat(plan, job.Segments) {
+		return true
+	}
+	return (plan == nil || plan.Chat == nil) && len(job.Segments) == 0 && job.ChatFile != ""
+}
+
+// anyChatBehind reports whether a span of spans has chat behind its media.
+func anyChatBehind(spans []*stagedSpan) bool {
+	for _, s := range spans {
+		if s.chatBehind() {
+			return true
+		}
+	}
+	return false
+}
+
+// tryStagedChat is the after-stream chat try (finishStaged): one fetch for
+// each staged span of the VOD the lookup answers whose chat is behind its
+// media, without waiting for the VOD to be final. It runs under the look's
+// registered download (dlCtx) and writes no database row. A VOD that cannot
+// be found or read skips the try, logged; a failed fetch ends it, logged.
+// Neither touches the plan: the stretches are added with what they have.
+func (f *twitchGapFiller) tryStagedChat(ctx context.Context, plan *twitchGapFillPlan, stagingDir string) {
+	read := readStagedSpans(stagingDir, plan.StreamStart)
+	if read.Err != nil {
+		return
+	}
+	var behind []*stagedSpan
+	for _, s := range read.Spans {
+		if s.chatBehind() {
+			behind = append(behind, s)
+		}
+	}
+	if len(behind) == 0 {
+		return
+	}
+	start, err := time.Parse(time.RFC3339, plan.StreamStart)
+	if err != nil || f.findVod == nil || f.vodInfo == nil {
+		return
+	}
+	id := plan.VodID
+	if id == "" {
+		end, _ := time.Parse(time.RFC3339, plan.EndedAt)
+		if id, err = f.findVod(ctx, plan.Login, start, end); err != nil {
+			if ctx.Err() == nil {
+				f.logger.Info(gapChatNoVodLine, "jobID", plan.JobID, "spans", len(behind),
+					"reason", "the archive VOD lookup failed: "+withoutURLs(err).Error())
+			}
+			return
+		}
+	}
+	if id == "" {
+		f.logger.Info(gapChatNoVodLine, "jobID", plan.JobID, "spans", len(behind), "reason", "no archive VOD is listed")
+		return
+	}
+	info, err := f.vodInfo(ctx, id)
+	if err != nil || info == nil {
+		if ctx.Err() == nil {
+			why := "the archive VOD could not be read"
+			if err != nil {
+				why += ": " + withoutURLs(err).Error()
+			}
+			f.logger.Info(gapChatNoVodLine, "jobID", plan.JobID, "spans", len(behind), "reason", why)
+		}
+		return
+	}
+	vod := newChatVod(id, plan.Login, start, info)
+	vod.Final, vod.VodSec = !info.IsRecording, float64(info.Duration)
+	for _, s := range behind {
+		if ctx.Err() != nil {
+			return
+		}
+		if s.VodID != id {
+			continue // its offsets are another VOD's
+		}
+		if err := f.fetchSpanChat(ctx, s, vod); err != nil {
+			if ctx.Err() == nil {
+				f.logger.Warn(gapChatFailedLine, "jobID", plan.JobID,
+					"vodFromSec", roundTenth(s.mediaBase()), "vodToSec", roundTenth(s.NextSec), "err", withoutURLs(err).Error())
+			}
+			return
+		}
+	}
+}
+
+// cutPartChat fetches the chat of a part fill cut from the final VOD into
+// <partBase>.chat.json beside it, for the part's own VOD range. offsets are
+// the cut segments' VOD offsets and the end of the last. The chat is placed
+// from the first segment written to the part (time 0 of its mux), and the
+// segments the VOD refused are closed as a staged stretch's are (ruling C2).
+// It returns the file, "" when the fetch failed (logged at Warn unless ctx
+// ended): the part is added without chat.
+func (f *twitchGapFiller) cutPartChat(ctx context.Context, jobID string, vod chatVod, start time.Time, offsets []float64, part recoveredPart) string {
+	refusedIdx := map[int]bool{}
+	var refused [][2]float64
+	for _, i := range part.refusedAt {
+		refusedIdx[i] = true
+		refused = addRefusedRange(refused, offsets[i], offsets[i+1])
+	}
+	base, to := offsets[0], offsets[len(offsets)-1]
+	for i := range len(offsets) - 1 {
+		if !refusedIdx[i] {
+			base = offsets[i]
+			break
+		}
+	}
+	dst := partChatPath(part.path)
+	recStart := start.Add(time.Duration(base * float64(time.Second)))
+	if err := f.fetchChatFile(ctx, vod, base, to, recStart, refused, dst); err != nil {
+		if ctx.Err() == nil {
+			f.logger.Warn(gapChatFailedLine, "jobID", jobID,
+				"vodFromSec", roundTenth(base), "vodToSec", roundTenth(to), "err", withoutURLs(err).Error())
+		}
+		return ""
+	}
+	return dst
+}
+
+// partChatPath is the chat file beside the recovered part at partPath:
+// <partBase>.chat.json, as muxSegment names a captured part's.
+func partChatPath(partPath string) string {
+	return strings.TrimSuffix(partPath, filepath.Ext(partPath)) + ".chat.json"
+}
+
+// copyPartChat copies the stretch's chat file src beside the part at
+// partPath and returns where, "" when src is missing or the copy failed: a
+// part goes on without its chat, never the other way round (logged at Warn).
+func (f *twitchGapFiller) copyPartChat(jobID, src, partPath string) string {
+	if _, err := os.Stat(src); err != nil {
+		return ""
+	}
+	dst := partChatPath(partPath)
+	if err := copyFile(src, dst); err != nil {
+		f.logger.Warn("gap-fill: a stretch's chat could not be copied beside its part; the part is added without it",
+			"jobID", jobID, "file", filepath.Base(partPath), "err", err)
+		return ""
+	}
+	return dst
+}
+
+// removeRecoveredPart removes a part not committed, and its chat file.
+func removeRecoveredPart(p recoveredPart) {
+	_ = os.Remove(p.path)
+	if p.chat != "" {
+		_ = os.Remove(p.chat)
+	}
 }
 
 // placeStretchChat rewrites the chat file at path, placed from base, to the

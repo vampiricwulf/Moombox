@@ -908,6 +908,12 @@ type recoveredPart struct {
 	// dir is the staged span's directory name under gapfill/ the part was
 	// muxed from, "" for a part cut from the VOD.
 	dir string
+	// chat is the part's chat file, already beside it (<partBase>.chat.json),
+	// "" when it has none; its row records it as ChatFile.
+	chat string
+	// refusedAt are the indices, within the segments cutSpan was given, of
+	// those the VOD refused.
+	refusedAt []int
 }
 
 // gapFillTimelineSlack is how much shorter than the capture's own covered
@@ -988,8 +994,15 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 	var made []recoveredPart
 	undo := func() {
 		for _, p := range made {
-			_ = os.Remove(p.path)
+			removeRecoveredPart(p)
 		}
+	}
+	// Each part gets its chat in the same pass, from the same final VOD.
+	withChat := f.vodChat != nil && jobCapturesChat(plan, job)
+	var vod chatVod
+	if withChat {
+		vod = newChatVod(plan.VodID, plan.Login, start, rv.info)
+		vod.Final = true
 	}
 	for i, sp := range plan.Spans {
 		fromSec, toSec := ranges[i].From, ranges[i].To
@@ -1013,6 +1026,16 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 		part.span = sp
 		part.variant = *pick
 		part.duration = offsets[last+1] - offsets[first] - part.refusedSec
+		if withChat {
+			part.chat = f.cutPartChat(ctx, plan.JobID, vod, start, offsets[first:last+2], part)
+			if ctx.Err() != nil {
+				// The look is stopping, not the chat failing: a part
+				// committed now would go without its chat for good.
+				removeRecoveredPart(part)
+				undo()
+				return nil, ""
+			}
+		}
 		made = append(made, part)
 		if part.refused > 0 {
 			f.logger.Info("gap-fill: a recovered span leaves out VOD segments Twitch refuses to serve — a muted stretch neither tool can fetch",
@@ -1055,7 +1078,8 @@ type readyVodLook struct {
 	pick         *twitch.TwitchHLSVariant
 	vod          *vodPlaylist
 	outDir, base string
-	look         *twitchGapFiller // f.forOneLook()
+	look         *twitchGapFiller      // f.forOneLook()
+	info         *twitch.TwitchVodInfo // the VOD's metadata as this look read it
 }
 
 // unplaced ends a look whose VOD could not be aligned with the recording:
@@ -1209,7 +1233,7 @@ func (f *twitchGapFiller) readyVod(ctx context.Context, plan *twitchGapFillPlan,
 		driftArgs = append(driftArgs, "capturedSec", roundTenth(float64(covered)/1000), "broadcastEndKnown", false)
 	}
 	f.logger.Info("gap-fill: the archive VOD's length against the broadcast's", driftArgs...)
-	return &readyVodLook{start: start, variants: variants, pick: pick, vod: vod, outDir: outDir, base: base, look: f}, nil, ""
+	return &readyVodLook{start: start, variants: variants, pick: pick, vod: vod, outDir: outDir, base: base, look: f, info: info}, nil, ""
 }
 
 // roundTenth rounds x to a tenth, for the drift's log fields.
@@ -1261,7 +1285,7 @@ func (f *twitchGapFiller) cutSpan(ctx context.Context, segs []engine.HlsSegment,
 	writeErr := func() error {
 		defer ts.Close()
 		mapURI := ""
-		for _, s := range segs {
+		for i, s := range segs {
 			if s.MapURI != "" && s.MapURI != mapURI {
 				init, err := f.fetchRetry(ctx, s.MapURI)
 				if err != nil {
@@ -1277,6 +1301,7 @@ func (f *twitchGapFiller) cutSpan(ctx context.Context, segs []engine.HlsSegment,
 				if ctx.Err() == nil && refusedVodSegment(err) {
 					part.refused++
 					part.refusedSec += s.Duration
+					part.refusedAt = append(part.refusedAt, i)
 					continue
 				}
 				return err
@@ -1475,6 +1500,7 @@ func (f *twitchGapFiller) commit(plan *twitchGapFillPlan, job *database.Job, mad
 			FilePath:        p.path,
 			FileSize:        &size,
 			DurationSeconds: p.duration,
+			ChatFile:        p.chat,
 		}
 		if w > 0 && h > 0 {
 			seg.VideoWidth, seg.VideoHeight = &w, &h
@@ -1506,10 +1532,16 @@ func (f *twitchGapFiller) commit(plan *twitchGapFillPlan, job *database.Job, mad
 	if plan.Commit == nil {
 		plan.Commit = &gapFillCommit{}
 	}
-	plan.Commit.Parts, plan.Commit.Dirs = len(made), nil
+	plan.Commit.Parts, plan.Commit.Dirs, plan.Commit.Chats = len(made), nil, nil
 	for _, p := range made {
 		if p.dir != "" {
 			plan.Commit.Dirs = append(plan.Commit.Dirs, p.dir)
+			if p.chat != "" {
+				if plan.Commit.Chats == nil {
+					plan.Commit.Chats = map[string]string{}
+				}
+				plan.Commit.Chats[p.dir] = p.chat
+			}
 		}
 	}
 	record, err := json.Marshal(plan)
@@ -1517,6 +1549,7 @@ func (f *twitchGapFiller) commit(plan *twitchGapFillPlan, job *database.Job, mad
 		plan.Commit = nil
 		return err
 	}
+	// Each part's ChatFile is recorded in this transaction with the part.
 	applied, err := f.db.ReplaceJobSegmentsWithGapFillIf(job.ID, database.StatusFinished, segs, string(record))
 	if err != nil || !applied {
 		plan.Commit = nil

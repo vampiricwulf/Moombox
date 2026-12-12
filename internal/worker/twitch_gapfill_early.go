@@ -731,22 +731,7 @@ func (e *earlyGapFetcher) chatVod(vodID string) chatVod {
 	if !read {
 		vodSec = (e.now().Sub(e.start) - earlyVodBehindLive).Seconds()
 	}
-	v := chatVod{ID: vodID, Login: e.login, Name: e.login, StartMs: e.start.UnixMilli(),
-		VodSec: vodSec,
-		RecordingStart: func(s *stagedSpan) time.Time {
-			return e.start.Add(time.Duration(s.mediaBase() * float64(time.Second)))
-		}}
-	if info := e.vods[vodID]; info != nil {
-		if info.ChannelLogin != "" {
-			v.Login = info.ChannelLogin
-		}
-		if info.ChannelDisplayName != "" {
-			v.Name = info.ChannelDisplayName
-		}
-		v.ChannelID = info.ChannelID
-		if at, err := time.Parse(time.RFC3339, info.CreatedAt); err == nil {
-			v.StartMs = at.UnixMilli()
-		}
-	}
+	v := newChatVod(vodID, e.login, e.start, e.vods[vodID])
+	v.VodSec = vodSec
 	return v
 }
