@@ -42,8 +42,10 @@ const muxClosedHoleSec = 10.0
 
 // chatEdgeMargin is how far short of a recording VOD's length its chat replay
 // is counted as whole. Measured 2026-12-11: Twitch serves the replay of a VOD
-// still recording, but only to within about 2 minutes of the live edge, so
-// chat fetched nearer than this is fetched again (whole) at a later look.
+// still recording, and comments were seen served within about 2 minutes of
+// the live edge. The margin is a caution, not a claim that Twitch withholds
+// newer comments: chat fetched nearer than this is fetched again (whole) at a
+// later look.
 const chatEdgeMargin = 2 * time.Minute
 
 // chatTryBudget is how long the after-stream chat try may take in one look,
