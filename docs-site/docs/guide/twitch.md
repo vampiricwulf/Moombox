@@ -234,6 +234,11 @@ split. Moombox fills what is missing from the broadcast's archive VOD
   captured, its timestamps do not line up with the live recording, or its
   timing drifts more than 5 seconds from it. Segments Twitch has muted or
   will not serve are left as gaps.
+- **A stretch that will not mux** is tried again at later looks. Once it has
+  failed three times and the 24 hours are over, the others are added
+  without it. Its fetched footage stays in the job's staging folder, which
+  the gap-fill line names, so nothing is lost and you can take it from
+  there by hand.
 
 The job details show the state on a live Twitch job:
 
