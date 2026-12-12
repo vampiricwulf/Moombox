@@ -32,6 +32,11 @@ import (
 // measured ran 2 to 13 s behind live.
 const earlyVodLengthSlack = 60 * time.Second
 
+// earlyVodBehindLive is how far a growing VOD's length is taken to run behind
+// the time since the broadcast's start when no playlist of it was read this
+// look: the VODs measured ran 2 to 13 s behind live.
+const earlyVodBehindLive = 15 * time.Second
+
 // earlyRecheck is how often a fetch waiting on the device being offline, or on
 // a full staging volume, looks again.
 const earlyRecheck = 30 * time.Second
@@ -164,6 +169,7 @@ type earlyGapFetcher struct {
 	told       map[string]bool                  // skip lines already logged
 	announced  map[string]bool                  // span directories whose start was logged
 	vods       map[string]*twitch.TwitchVodInfo // VOD metadata read so far, for the chat
+	vodSec     map[string]float64               // each VOD's length as this look read it
 	lastFail   string                           // the failure last logged
 	reason     string                           // why the span being taken is not fetched
 	// left holds, for each span the current look works on, why it is not
@@ -381,7 +387,7 @@ const (
 // (lookChat). Only the video decides the result.
 func (e *earlyGapFetcher) look(ctx context.Context) lookResult {
 	res := e.lookVideo(ctx)
-	if e.chat && ctx.Err() == nil {
+	if e.chat && e.f.vodChat != nil && ctx.Err() == nil {
 		e.lookChat(ctx)
 	}
 	return res
@@ -389,6 +395,7 @@ func (e *earlyGapFetcher) look(ctx context.Context) lookResult {
 
 // lookVideo is a look's video work.
 func (e *earlyGapFetcher) lookVideo(ctx context.Context) lookResult {
+	e.vodSec = map[string]float64{}
 	var res lookResult
 	if !e.wait(ctx) {
 		return res
@@ -483,6 +490,7 @@ func (e *earlyGapFetcher) take(ctx context.Context, look *twitchGapFiller, w spa
 		if pl, err = look.loadVodPlaylist(ctx, url); err != nil {
 			return e.failed(err)
 		}
+		e.vodSec[s.VodID] = pl.Offsets[len(pl.Offsets)-1]
 		if !e.announced[s.dir] {
 			e.announced[s.dir] = true
 			e.log.Info("gap-fill: fetching a missed stretch from the archive VOD while the stream is live",
@@ -542,6 +550,7 @@ func (e *earlyGapFetcher) newSpan(ctx context.Context, look *twitchGapFiller, w 
 		return nil, "", nil, e.failed(err)
 	}
 	vodEnd := pl.Offsets[len(pl.Offsets)-1]
+	e.vodSec[id] = vodEnd
 	since := e.now().Sub(e.start)
 	// The span's end must be in the VOD, a segment to spare, before the part
 	// after it can be placed: the wall clock overstates the offset, since the
@@ -688,8 +697,10 @@ func (e *earlyGapFetcher) skip(sp gapSpan, reason string) spanOutcome {
 
 // lookChat fetches the chat of every staged stretch whose chat is behind its
 // video, oldest first, complete ones included, under the look's context. A
-// failure is logged and left for the next look: it touches nothing of the
-// video's (its outcomes, its failure line, the backoff).
+// failure is logged and ends the walk (each failing span costs a fetch's
+// retries, and the next video look waits on it); the next look starts again
+// from the oldest. It touches nothing of the video's (its outcomes, its
+// failure line, the backoff).
 func (e *earlyGapFetcher) lookChat(ctx context.Context) {
 	read := readStagedSpans(e.stagingDir, e.startText)
 	if read.Err != nil {
@@ -705,15 +716,23 @@ func (e *earlyGapFetcher) lookChat(ctx context.Context) {
 		if err := e.f.fetchSpanChat(ctx, s, e.chatVod(s.VodID)); err != nil && ctx.Err() == nil {
 			e.log.Warn("[TwitchGapFill] stretch chat failed; retried on the next look", "jobID", e.jobID,
 				"vodFromSec", roundTenth(s.mediaBase()), "vodToSec", roundTenth(s.NextSec), "err", withoutURLs(err).Error())
+			return
 		}
 	}
 }
 
 // chatVod is what a stretch of vodID fetches its chat with: the VOD's
 // metadata where a look has read it (createdAt as the VOD's start), else the
-// channel's login and the broadcast's start, which the VOD's offset 0 is.
+// channel's login and the broadcast's start, which the VOD's offset 0 is;
+// and the VOD's length, as this look read its playlist, else estimated from
+// the wall clock (earlyVodBehindLive). The VOD is still recording: not final.
 func (e *earlyGapFetcher) chatVod(vodID string) chatVod {
+	vodSec, read := e.vodSec[vodID]
+	if !read {
+		vodSec = (e.now().Sub(e.start) - earlyVodBehindLive).Seconds()
+	}
 	v := chatVod{ID: vodID, Login: e.login, Name: e.login, StartMs: e.start.UnixMilli(),
+		VodSec: vodSec,
 		RecordingStart: func(s *stagedSpan) time.Time {
 			return e.start.Add(time.Duration(s.mediaBase() * float64(time.Second)))
 		}}

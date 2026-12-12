@@ -38,6 +38,12 @@ const stagedChatFetchName = stagedChatName + ".fetch"
 // segment is 10 s, so one refused segment closes the timeline.
 const muxClosedHoleSec = 10.0
 
+// chatEdgeMargin is how far short of a recording VOD's length its chat replay
+// is counted as whole. Measured 2026-12-11: Twitch serves the replay of a VOD
+// still recording, but only to within about 2 minutes of the live edge, so
+// chat fetched nearer than this is fetched again (whole) at a later look.
+const chatEdgeMargin = 2 * time.Minute
+
 // mediaBase is the VOD offset that is time 0 of the part s's media becomes:
 // the first segment written to it (MuxCopy starts the part there), which is
 // up to a segment before VodFromSec. A record staged before MediaFromSec was
@@ -62,11 +68,18 @@ type chatVod struct {
 	ID, Login, Name, ChannelID string
 	StartMs                    int64
 	RecordingStart             func(s *stagedSpan) time.Time
+	// Final: the VOD is complete, so its replay is whole to NextSec. While
+	// it grows, the chat counts only to chatEdgeMargin short of VodSec, its
+	// length at the look.
+	Final  bool
+	VodSec float64
 }
 
 // fetchSpanChat rewrites s's comments.json for [mediaBase, NextSec), placed
 // from mediaBase and closed over the refused ranges the mux closes, then
-// saves ChatToSec = NextSec. The file is replaced whole, or not at all: a
+// saves ChatToSec: NextSec for a final VOD, else no further than
+// chatEdgeMargin short of vod.VodSec, so chat fetched near a growing VOD's
+// edge stays behind and is fetched again. The file is replaced whole, or not at all: a
 // fetch that fails or is stopped leaves the file and the record as they were.
 // It writes nothing to the database.
 func (f *twitchGapFiller) fetchSpanChat(ctx context.Context, s *stagedSpan, vod chatVod) error {
@@ -97,7 +110,11 @@ func (f *twitchGapFiller) fetchSpanChat(ctx context.Context, s *stagedSpan, vod 
 		_ = os.Remove(tmp)
 		return err
 	}
-	return s.update(func() { s.ChatToSec = to })
+	covered := to
+	if !vod.Final {
+		covered = max(0, min(to, vod.VodSec-chatEdgeMargin.Seconds()))
+	}
+	return s.update(func() { s.ChatToSec = covered })
 }
 
 // placeStretchChat rewrites the chat file at path, placed from base, to the

@@ -178,10 +178,14 @@ func TestPartlyFetchedStretchHasChat(t *testing.T) {
 	r.onSleep = func(time.Duration) bool { return false }
 	r.begin(t)
 	r.e.partStarted()
-	waitFor(t, "the chat", func() bool { return r.record(t, s).ChatToSec != 0 })
+	waitFor(t, "the chat", func() bool { _, err := os.Stat(filepath.Join(s.dir, stagedChatName)); return err == nil })
 	r.e.stop()
-	if got := r.record(t, s); got.Complete || got.NextSec != 120 || got.ChatToSec != 120 {
-		t.Errorf("record %+v, want incomplete at 120 with chat to 120", got)
+	// The VOD ends at 120: the chat there is too near its edge to count yet.
+	if got := r.record(t, s); got.Complete || got.NextSec != 120 || !got.chatBehind() {
+		t.Errorf("record %+v, want incomplete at 120 with its chat still behind", got)
+	}
+	if data := readChatFixture(t, filepath.Join(s.dir, stagedChatName)); data.MessageCount != 4 {
+		t.Errorf("chat holds %d comments, want the 4 of [100,120)", data.MessageCount)
 	}
 	if calls := c.callList(); len(calls) != 1 || calls[0].ToSec != 120 {
 		t.Errorf("calls %+v, want one to 120", calls)
@@ -284,7 +288,7 @@ func TestStaleChatFileIsRewrittenWhole(t *testing.T) {
 	s := stageSpan(t, t.TempDir(), stagedSpan{Span: lostSpan(1000, 31000), VodID: "555", Variant: "chunked",
 		VodFromSec: 100, VodToSec: 130, NextSec: 130, Duration: 30, MediaFromSec: 100, Complete: true}, "[v10][v11][v12]")
 	writeFixtureFile(t, filepath.Join(s.dir, stagedChatName), `{"messages":[{"id":"stale"}]} trailing`)
-	if err := f.fetchSpanChat(context.Background(), s, chatVod{ID: "555"}); err != nil {
+	if err := f.fetchSpanChat(context.Background(), s, chatVod{ID: "555", Final: true}); err != nil {
 		t.Fatal(err)
 	}
 	data := readChatFixture(t, filepath.Join(s.dir, stagedChatName))
@@ -407,7 +411,7 @@ func TestStretchChatSkipsARefusedRange(t *testing.T) {
 		s := stageSpan(t, t.TempDir(), stagedSpan{Span: lostSpan(1000, 61000), VodID: "555", Variant: "chunked",
 			VodFromSec: 102, VodToSec: 160, NextSec: 160, Duration: 46, RefusedSec: 14, MediaFromSec: 100,
 			Refused: [][2]float64{{110, 120}, {130, 134}}, Complete: true}, "media")
-		if err := f.fetchSpanChat(context.Background(), s, chatVod{ID: "555"}); err != nil {
+		if err := f.fetchSpanChat(context.Background(), s, chatVod{ID: "555", Final: true}); err != nil {
 			t.Fatal(err)
 		}
 		data := readChatFixture(t, filepath.Join(s.dir, stagedChatName))
@@ -430,7 +434,7 @@ func TestStretchChatSkipsARefusedRange(t *testing.T) {
 		s := stageSpan(t, t.TempDir(), stagedSpan{Span: lostSpan(1000, 31000), VodID: "555", Variant: "chunked",
 			VodFromSec: 103, VodToSec: 130, NextSec: 130, Duration: 26, RefusedSec: 4,
 			Refused: [][2]float64{{100, 104}}, Complete: true}, "media")
-		if err := f.fetchSpanChat(context.Background(), s, chatVod{ID: "555"}); err != nil {
+		if err := f.fetchSpanChat(context.Background(), s, chatVod{ID: "555", Final: true}); err != nil {
 			t.Fatal(err)
 		}
 		data := readChatFixture(t, filepath.Join(s.dir, stagedChatName))
@@ -519,6 +523,10 @@ func TestMuxClosedHoleSecMatchesFFmpeg(t *testing.T) {
 	if _, err := exec.LookPath("ffprobe"); err != nil {
 		t.Skip("ffprobe not on PATH")
 	}
+	encoders, err := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output()
+	if err != nil || !strings.Contains(string(encoders), " libx264 ") || !strings.Contains(string(encoders), " aac ") {
+		t.Skip("ffmpeg lacks the libx264 or aac encoder")
+	}
 	dir := t.TempDir()
 	seg := func(name string, at float64) string {
 		p := filepath.Join(dir, name)
@@ -563,5 +571,107 @@ func TestMuxClosedHoleSecMatchesFFmpeg(t *testing.T) {
 		if !near(got, tc.want, 0.2) {
 			t.Errorf("a %.1f s hole muxes to %.3f s, want about %.1f s", tc.hole, got, tc.want)
 		}
+	}
+}
+
+// TestEdgeChatIsFetchedAgainOnceTheVodGrows: chat fetched up to a growing
+// VOD's edge counts only as far as chatEdgeMargin short of it, so the stretch
+// stays behind, and a later look, the VOD longer, fetches it again whole and
+// completes it.
+//
+// Mutants: ChatToSec = NextSec while live (never refetched); the margin left
+// out; the file appended to on the second fetch.
+func TestEdgeChatIsFetchedAgainOnceTheVodGrows(t *testing.T) {
+	r, c := chatRig(t)
+	s := r.stageHole(t)
+	r.segs = 13 // the VOD ends where the stretch does
+	r.begin(t)
+	r.e.partStarted()
+	waitFor(t, "the first chat", func() bool { return len(c.callList()) == 1 && r.record(t, s).Complete })
+	waitFor(t, "the first chat saved", func() bool { _, err := os.Stat(filepath.Join(s.dir, stagedChatName)); return err == nil })
+	if got := r.record(t, s); !got.chatBehind() || got.ChatToSec >= 130 {
+		t.Fatalf("after a fetch at the edge: %+v, want its chat still behind", got)
+	}
+	r.mu.Lock()
+	r.segs = 30
+	r.mu.Unlock()
+	r.e.partStarted()
+	waitFor(t, "the chat completed", func() bool { return r.record(t, s).ChatToSec == 130 })
+	r.e.stop()
+	calls := c.callList()
+	if len(calls) != 2 || calls[1].FromSec != 100 || calls[1].ToSec != 130 {
+		t.Errorf("calls %+v, want a second whole fetch of [100,130)", calls)
+	}
+	if data := readChatFixture(t, filepath.Join(s.dir, stagedChatName)); data.MessageCount != 6 {
+		t.Errorf("chat holds %d comments, want the 6 of [100,130) once", data.MessageCount)
+	}
+}
+
+// TestChatToSecIsCappedWhileLive: while the VOD grows, the chat counts only
+// to chatEdgeMargin short of the VOD's length at the look; a final VOD's to
+// NextSec.
+//
+// Mutants: the cap applied to a final VOD; the cap missing while live.
+func TestChatToSecIsCappedWhileLive(t *testing.T) {
+	for _, tc := range []struct {
+		vod  chatVod
+		want float64
+	}{
+		{chatVod{ID: "555", VodSec: 200}, 80},
+		{chatVod{ID: "555", VodSec: 600}, 130},
+		{chatVod{ID: "555", VodSec: 200, Final: true}, 130},
+	} {
+		c := &chatFake{msgs: []float64{100, 110}}
+		f := &twitchGapFiller{logger: &captureLogger{}, vodChat: c.fetch}
+		s := stageSpan(t, t.TempDir(), stagedSpan{Span: lostSpan(1000, 31000), VodID: "555", Variant: "chunked",
+			VodFromSec: 100, VodToSec: 130, NextSec: 130, Duration: 30, MediaFromSec: 100, Complete: true}, "media")
+		if err := f.fetchSpanChat(context.Background(), s, tc.vod); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := readSpanRecord(s.dir); got.ChatToSec != tc.want {
+			t.Errorf("%+v: ChatToSec %v, want %v", tc.vod, got.ChatToSec, tc.want)
+		}
+		if calls := c.callList(); calls[0].ToSec != 130 {
+			t.Errorf("%+v: fetched to %v, want 130 whatever the cap", tc.vod, calls[0].ToSec)
+		}
+	}
+}
+
+// TestLookChatStopsAtTheFirstFailure: one failed chat fetch ends the look's
+// chat walk; the next look starts again from the oldest.
+//
+// Mutant: the walk going on to every span after a failure.
+func TestLookChatStopsAtTheFirstFailure(t *testing.T) {
+	r, c := chatRig(t)
+	c.fail = 100
+	start := r.start.Format(time.RFC3339)
+	for i, from := range []float64{100, 140} {
+		stageSpan(t, r.dir, stagedSpan{Span: gapSpan{FromMs: r.at(from).UnixMilli(), ToMs: r.at(from + 20).UnixMilli(), Kind: gapKindLost, AfterPart: i},
+			StreamStart: start, VodID: "555", Variant: "chunked", VodFromSec: from, VodToSec: from + 20, NextSec: from + 20,
+			Duration: 20, MediaFromSec: from, Complete: true}, "media")
+	}
+	r.e = newEarlyGapFetcher(r.f, &JobContext{Job: &database.Job{ID: "tw_early"}, StagingDir: r.dir, Logger: r.jlog},
+		&TwitchVariantInfo{ChannelLogin: "streamer", DownloadChat: r.chat}, r.start)
+	r.e.now = func() time.Time { return r.at(600) }
+	r.e.lookChat(context.Background())
+	if calls := c.callList(); len(calls) != 1 || calls[0].FromSec != 100 {
+		t.Errorf("calls %+v, want the oldest span's alone", calls)
+	}
+}
+
+// TestNoChatFetchMeansNoChatWalk: a filler without a chat fetch walks no
+// chat, though the capture records chat.
+//
+// Mutant: lookChat run with a nil vodChat (every span logged as failed).
+func TestNoChatFetchMeansNoChatWalk(t *testing.T) {
+	r, _ := chatRig(t)
+	r.f.vodChat = nil
+	s := r.stageHole(t)
+	r.begin(t)
+	r.e.partStarted()
+	waitFor(t, "the video", func() bool { return r.record(t, s).Complete })
+	r.e.stop()
+	if r.logged("[TwitchGapFill] stretch chat failed; retried on the next look") {
+		t.Error("a chat walk ran with no chat fetch")
 	}
 }
