@@ -59,21 +59,25 @@ type fakeComment struct {
 // fakeVod is a vodCommentPage over a list of comments sorted by offset. An
 // offset request answers the first pageSize comments at or after that offset;
 // a cursor ("k<index>") request answers the pageSize comments after that index,
-// or refuses when refuseCursor is set. Every request is recorded.
+// or refuses when refuseCursor is set, or once refuseAfter (> 0) cursor
+// requests have been answered. Every request is recorded.
 type fakeVod struct {
-	comments     []fakeComment
-	pageSize     int
-	refuseCursor bool
-	asked        []string
+	comments       []fakeComment
+	pageSize       int
+	refuseCursor   bool
+	refuseAfter    int
+	cursorAnswered int
+	asked          []string
 }
 
 func (f *fakeVod) page(_ context.Context, offsetSec float64, cursor string) ([]VodCommentEdge, bool, error) {
 	start := len(f.comments)
 	if cursor != "" {
 		f.asked = append(f.asked, "cursor:"+cursor)
-		if f.refuseCursor {
+		if f.refuseCursor || (f.refuseAfter > 0 && f.cursorAnswered >= f.refuseAfter) {
 			return nil, false, fmt.Errorf("gql error (VideoCommentsByOffsetOrCursor): %w", ErrIntegrityRefused)
 		}
+		f.cursorAnswered++
 		var idx int
 		if _, err := fmt.Sscanf(cursor, "k%d", &idx); err != nil {
 			return nil, false, fmt.Errorf("fake: unrecognised cursor %q", cursor)
@@ -224,5 +228,74 @@ func TestPagerReturnsARefusedOffsetRequest(t *testing.T) {
 	}
 	if p.offset() != 30 || p.cursor() != "" {
 		t.Errorf("position = (%v, %q), want (30, \"\")", p.offset(), p.cursor())
+	}
+}
+
+// TestPagerStallsOnAnOffsetPageBehindTheAsk: in offset mode, a page whose last
+// comment is BEFORE the asked offset (Twitch answered an older page) while it
+// says more pages exist cannot be paged past. Read as a saturated second it
+// stepped +1 s a request through the rest of the VOD — tens of thousands of
+// requests on a long one — so it is a stall, with the position left at the
+// ask and the page's new comments still returned.
+//
+// Mutant: treating last < offset as a saturated second (no error, offset 11).
+func TestPagerStallsOnAnOffsetPageBehindTheAsk(t *testing.T) {
+	var asked []string
+	fetch := func(_ context.Context, off float64, cursor string) ([]VodCommentEdge, bool, error) {
+		if cursor != "" {
+			asked = append(asked, "cursor:"+cursor)
+			return nil, false, fmt.Errorf("wrapped: %w", ErrIntegrityRefused)
+		}
+		asked = append(asked, fmt.Sprintf("offset:%v", off))
+		return []VodCommentEdge{{ID: "a", ContentOffsetSeconds: 3}, {ID: "b", ContentOffsetSeconds: 4}}, true, nil
+	}
+	p := newVodCommentPager(fetch, 10, "stale", &testLogger{})
+
+	edges, done, err := p.next(context.Background())
+	var stall *errVodPagingStalled
+	if !errors.As(err, &stall) {
+		t.Fatalf("next = (%d edges, done %v, err %v), want a paging stall", len(edges), done, err)
+	}
+	if stall.reason != "offset page did not reach the asked offset" {
+		t.Errorf("stall reason = %q", stall.reason)
+	}
+	if len(edges) != 2 {
+		t.Errorf("returned %d edges with the stall, want the page's 2 new ones", len(edges))
+	}
+	if p.offset() != 10 || p.skippedSeconds() != 0 {
+		t.Errorf("position = %v, skipped %d; want 10 and 0", p.offset(), p.skippedSeconds())
+	}
+	if want := []string{"cursor:stale", "offset:10"}; !slices.Equal(asked, want) {
+		t.Errorf("requests = %v, want %v", asked, want)
+	}
+}
+
+// TestPagerFallsBackAfterAnsweredCursorPages: cursors are answered for three
+// pages and then refused. The offset re-read starts at the last cursor page's
+// last-edge offset, and no comment repeats across the switch.
+//
+// Mutants: re-reading from the entry offset (offset:0) or from the next
+// second; dropping the dedup.
+func TestPagerFallsBackAfterAnsweredCursorPages(t *testing.T) {
+	f := &fakeVod{pageSize: 3, refuseAfter: 3}
+	for i := range 18 {
+		f.comments = append(f.comments, fakeComment{id: fmt.Sprintf("c%d", i), off: float64(i / 2)})
+	}
+	p := newVodCommentPager(f.page, 0, "", &testLogger{})
+
+	ids := drainPager(t, p)
+
+	// The third cursor page (cursor:k8) ends on c11 at offset 5.
+	wantAsked := []string{"offset:0", "cursor:k2", "cursor:k5", "cursor:k8", "cursor:k11",
+		"offset:5", "offset:6", "offset:7", "offset:8"}
+	if !slices.Equal(f.asked, wantAsked) {
+		t.Errorf("requests = %v, want %v", f.asked, wantAsked)
+	}
+	want := make([]string, 18)
+	for i := range want {
+		want[i] = fmt.Sprintf("c%d", i)
+	}
+	if !slices.Equal(ids, want) {
+		t.Errorf("ids = %v, want each of %v exactly once", ids, want)
 	}
 }

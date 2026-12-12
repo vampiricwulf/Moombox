@@ -327,15 +327,11 @@ func (vcd *VodChatDownloader) Start(ctx context.Context) (retErr error) {
 		}
 
 		edges, done, err := pager.next(ctx)
+		// A stall comes with the stalled page's new comments: they are kept
+		// below and the stall is returned after them.
 		var stall *errVodPagingStalled
 		if errors.As(err, &stall) {
-			// Twitch claims more pages exist yet gave nothing to page by: a
-			// page with zero edges, a cursor that did not advance, or a
-			// cursorless page whose offset did not either. That is a stall,
-			// never completion (fix round R4): returning keeps the resume
-			// sidecar so a relaunch or a restart continues from here, rather
-			// than the archive being silently marked complete and truncated.
-			return vcd.pagingStalled(contentOffset, pager.cursor(), stall.reason)
+			err = nil
 		}
 		if err != nil {
 			// A cancelled session is not a fetch error. Stop() fires
@@ -418,6 +414,17 @@ func (vcd *VodChatDownloader) Start(ctx context.Context) (retErr error) {
 		// vodChatProgressLogInterval).
 		if newCount > 0 {
 			vcd.reportProgress(contentOffset)
+		}
+
+		if stall != nil {
+			// Twitch claims more pages exist yet gave nothing to page by: a
+			// page with zero edges, a cursor that did not advance, a
+			// cursorless page whose offset did not either, or an offset page
+			// behind the ask. That is a stall, never completion (fix round
+			// R4): returning keeps the resume sidecar so a relaunch or a
+			// restart continues from here, rather than the archive being
+			// silently marked complete and truncated.
+			return vcd.pagingStalled(contentOffset, pager.cursor(), stall.reason)
 		}
 
 		// The natural end: hasNextPage=false. A page entirely of comments

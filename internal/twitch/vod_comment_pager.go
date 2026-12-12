@@ -65,7 +65,8 @@ func newVodCommentPager(fetch vodCommentPage, fromSec float64, cursor string, lo
 // began.
 //
 // A page whose edges were all seen returns no edges and done false: paging
-// goes on. A page that cannot be followed is an *errVodPagingStalled, and the
+// goes on. A page that cannot be followed is an *errVodPagingStalled returned
+// WITH that page's new edges (the caller keeps them before it stops), and the
 // position is left at the page that stalled. Any other error is the fetch's,
 // with the position unchanged; a refusal answered to an offset request is
 // returned too, never retried here.
@@ -108,18 +109,25 @@ func (p *vodCommentPager) next(ctx context.Context) (edges []VodCommentEdge, don
 	last := raw[len(raw)-1]
 	switch {
 	case p.byOffset:
-		if last.ContentOffsetSeconds > p.off {
+		switch {
+		case last.ContentOffsetSeconds > p.off:
 			p.off = last.ContentOffsetSeconds
-		} else {
+		case last.ContentOffsetSeconds == p.off:
+			// The whole page sits on the asked second: give up its rest.
 			p.off++
 			p.skipped++
+		default:
+			// Twitch answered a page older than the one asked for. Stepping
+			// +1 s from here would walk the rest of the VOD a request a
+			// second with nothing to tell it is lost.
+			return edges, false, &errVodPagingStalled{reason: "offset page did not reach the asked offset"}
 		}
 	case last.Cursor == "":
 		// A schema surprise, not completion: Twitch still says more pages
 		// exist. Ask the next page by offset once (cursors may come back on
 		// it); if the offset does not advance either, that IS a stall.
 		if last.ContentOffsetSeconds <= p.off {
-			return nil, false, &errVodPagingStalled{reason: "page carried no cursor and the offset fallback did not advance"}
+			return edges, false, &errVodPagingStalled{reason: "page carried no cursor and the offset fallback did not advance"}
 		}
 		p.logger.Warn("[TwitchVodChat] page carried no cursor; falling back to offset paging",
 			"offset", last.ContentOffsetSeconds)
@@ -128,7 +136,7 @@ func (p *vodCommentPager) next(ctx context.Context) (edges []VodCommentEdge, don
 	case last.Cursor == p.cur:
 		// A server answering a cursor with the page it came from would
 		// otherwise spin forever.
-		return nil, false, &errVodPagingStalled{reason: "cursor did not advance"}
+		return edges, false, &errVodPagingStalled{reason: "cursor did not advance"}
 	default:
 		p.cur = last.Cursor
 		p.off = last.ContentOffsetSeconds
