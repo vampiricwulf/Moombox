@@ -506,3 +506,118 @@ func TestFinishChatSkipsAnotherVodsStretch(t *testing.T) {
 		t.Errorf("outcome %+v, want filled", o)
 	}
 }
+
+// TestRefinalizeKeepsTheJobChatOnTheRecording: a re-finalize of a job whose
+// first part in time order is a recovered opening that carries its own chat
+// (a Mux of a Finished job, a boot re-mux) keeps the job's chat fields on the
+// recorded footage's first part, as the gap-fill commit does: they never
+// move to a recovered part.
+//
+// Mutant: the job chat taken from segments[0] whatever it is (chat_file
+// becomes the recovered opening's).
+func TestRefinalizeKeepsTheJobChatOnTheRecording(t *testing.T) {
+	w, db := testWorkerSetup(t)
+	o := w.orchestrator
+	job := &database.Job{ID: "tw_refin", VideoID: "refin", URL: "https://twitch.tv/x", Platform: "twitch", Status: database.StatusMuxing}
+	if _, err := db.AddJob(job); err != nil {
+		t.Fatal(err)
+	}
+	outDir := t.TempDir()
+	write := func(name string) string {
+		p := filepath.Join(outDir, name)
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	rec := write("show - recovered1.mp4")
+	recChat := write("show - recovered1.chat.json")
+	part := write("show - part1.mp4")
+	partChat := write("show - part1.chat.json")
+	jobCtx := &JobContext{Job: job, DB: db, Config: &JobConfig{}, StagingDir: t.TempDir(),
+		OutputDir: outDir, Filename: "show.mp4", Logger: &discardLogger{}}
+	segments := []database.Segment{
+		{SegmentIndex: 0, Filename: filepath.Base(rec), FilePath: rec, Quality: "chunked", ChatFile: recChat},
+		{SegmentIndex: 1, Filename: filepath.Base(part), FilePath: part, Quality: "chunked", ChatFile: partChat},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // no network for copyAssets' fallbacks
+	if err := o.finalizeMultiSegmentJob(ctx, jobCtx, segments, nil); err != nil {
+		t.Fatalf("finalizeMultiSegmentJob: %v", err)
+	}
+	got, _ := db.GetJob("tw_refin")
+	if got.ChatFile != partChat {
+		t.Errorf("chat_file %q, want the recording's %q", got.ChatFile, partChat)
+	}
+	if filepath.Base(got.ChatFilename) != filepath.Base(partChat) {
+		t.Errorf("chat_filename %q, want the recording's", got.ChatFilename)
+	}
+}
+
+// TestCutPartChatClosesARefusedSegment: on fill's path a refused segment
+// inside the part (10 s, which the mux closes) drops the comments inside it
+// and moves the later ones back by it (ruling C2).
+//
+// Mutant: cutPartChat passing no refused ranges (the comment at 12 kept, the
+// one at 22 at 22000 ms).
+func TestCutPartChatClosesARefusedSegment(t *testing.T) {
+	f := newGapFillFixture(t)
+	lateStartPlan(t, f, gapStart.Add(25*time.Hour))
+	chatOn(t, f)
+	f.refuse = map[string]bool{"https://vod.example/chunked/1.ts": true}
+	c := &chatFake{msgs: []float64{5, 12, 22}}
+	f.filler.vodChat = c.fetch
+
+	f.lookAt(t, gapStart.Add(70*time.Minute))
+
+	job, _ := f.db.GetJob("tw_1")
+	seg := recoveredSeg(t, job, "Streamer - Big day - recovered1.mp4")
+	if seg.ChatFile == "" {
+		t.Fatal("the cut part has no chat")
+	}
+	data := readChatFixture(t, seg.ChatFile)
+	var got []int64
+	for _, m := range data.Messages {
+		got = append(got, m.OffsetMs)
+	}
+	if len(got) != 2 || got[0] != 5000 || got[1] != 12000 || data.MessageCount != 2 {
+		t.Errorf("offsets %v (count %d), want [5000 12000]", got, data.MessageCount)
+	}
+}
+
+// TestFinishChatTryNeverHoldsTheAdd: the try is skipped, and the part added,
+// when the device is offline (complete footage is added without Twitch) and
+// when the download cannot be registered with chat its only work.
+//
+// Mutants: the offline check dropped (vodChat called offline); a refused
+// registration holding the look when only chat was to be fetched.
+func TestFinishChatTryNeverHoldsTheAdd(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(f *gapFillFixture)
+	}{
+		{"offline", func(f *gapFillFixture) { f.filler.online = func() bool { return false } }},
+		{"registration refused", func(f *gapFillFixture) {
+			f.filler.download = func(context.Context, string) (context.Context, func(), bool) { return nil, nil, false }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, staging := stagedRig(t)
+			f.plan(t, finishParts, []gapSpan{finishOpening}, gapStart.Add(25*time.Hour))
+			chatOn(t, f)
+			stageGap(t, staging, finishOpening, 0, 26, 26, "[o]", true)
+			c := &chatFake{}
+			f.filler.vodChat = c.fetch
+			tc.set(f)
+
+			f.lookAt(t, gapStart.Add(70*time.Minute))
+
+			if calls := c.callList(); len(calls) != 0 {
+				t.Errorf("chat fetched %+v", calls)
+			}
+			if o := f.outcome(t); o == nil || o.State != GapFillFilled {
+				t.Errorf("outcome %+v, want filled", o)
+			}
+		})
+	}
+}

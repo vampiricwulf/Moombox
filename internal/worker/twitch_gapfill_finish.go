@@ -172,7 +172,7 @@ func (w *DownloadWorker) restoreStagedPlan(job *database.Job, stagingDir string)
 func partCommittedSince(job *database.Job, p *twitchGapFillPlan) string {
 	ended, err := time.Parse(time.RFC3339, p.EndedAt)
 	for _, s := range job.Segments {
-		if !strings.Contains(s.Filename, " - recovered") {
+		if !isRecoveredPart(s) {
 			continue
 		}
 		if err != nil {
@@ -183,6 +183,31 @@ func partCommittedSince(job *database.Job, p *twitchGapFillPlan) string {
 		}
 	}
 	return ""
+}
+
+// isRecoveredPart reports a part the gap-fill added: one named as
+// recoveredPartPath names them.
+func isRecoveredPart(s database.Segment) bool {
+	name := s.Filename
+	if name == "" {
+		name = filepath.Base(s.FilePath)
+	}
+	return strings.Contains(name, " - recovered")
+}
+
+// firstRecordedPart is the first of segments the capture recorded, not one
+// the gap-fill added; segments[0] when every one is recovered. The zero
+// Segment for none.
+func firstRecordedPart(segments []database.Segment) database.Segment {
+	for _, s := range segments {
+		if !isRecoveredPart(s) {
+			return s
+		}
+	}
+	if len(segments) > 0 {
+		return segments[0]
+	}
+	return database.Segment{}
 }
 
 // claimGapFill is the filler's claim in production: the job's staging claim
