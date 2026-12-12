@@ -380,29 +380,7 @@ func (vcd *VodChatDownloader) Start(ctx context.Context) (retErr error) {
 				continue
 			}
 
-			authorName := edge.CommenterDisplayName
-			if authorName == "" {
-				authorName = "Deleted User"
-			}
-
-			offsetMs := int64(edge.ContentOffsetSeconds * 1000)
-			timestampMs := offsetMs
-			if vcd.vodStartMs > 0 {
-				timestampMs = vcd.vodStartMs + offsetMs
-			}
-
-			msg := TwitchChatMessage{
-				ID:           edge.ID,
-				TimestampMs:  timestampMs,
-				OffsetMs:     offsetMs,
-				AuthorName:   authorName,
-				AuthorID:     edge.CommenterID,
-				AuthorBadges: edge.UserBadges,
-				AuthorColor:  edge.UserColor,
-				Message:      edge.MessageText,
-				Emotes:       edge.Emotes,
-				MessageType:  "chat",
-			}
+			msg := chatMessageFromEdge(edge, 0, vcd.vodStartMs)
 
 			vcd.messages = append(vcd.messages, msg)
 			vcd.totalCount.Add(1)
