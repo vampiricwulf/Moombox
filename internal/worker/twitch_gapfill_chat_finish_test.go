@@ -2,6 +2,8 @@ package worker
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -619,5 +621,86 @@ func TestFinishChatTryNeverHoldsTheAdd(t *testing.T) {
 				t.Errorf("outcome %+v, want filled", o)
 			}
 		})
+	}
+}
+
+// TestAfterStreamChatTriesEverySpan: the after-stream try goes on past a
+// span whose fetch failed in passing, so every span behind gets its one try;
+// an answer that the VOD is gone (or refuses, or the login expired) ends it,
+// since every later fetch would get the same.
+//
+// Mutants: the walk ending at any failure (the second span gets no call);
+// the walk going on past a VOD-level answer (a second call).
+func TestAfterStreamChatTriesEverySpan(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		err       error
+		wantCalls int
+	}{
+		{"a failure in passing", errors.New("vod chat range: page failed"), 2},
+		{"the VOD is gone", fmt.Errorf("page: %w", twitch.ErrVodCommentsVideoGone), 1},
+		{"an integrity refusal", twitch.ErrIntegrityRefused, 1},
+		{"the login expired", twitch.ErrTwitchAuthExpired, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, staging := stagedRig(t)
+			f.plan(t, finishParts, []gapSpan{finishOpening, finishLost}, gapStart.Add(25*time.Hour))
+			stageGap(t, staging, finishOpening, 0, 26, 26, "[o]", true)
+			stageGap(t, staging, finishLost, 39, 50, 50, "[l]", true)
+			var calls []float64
+			f.filler.vodChat = func(ctx context.Context, opts twitch.VodChatRangeOptions) (int, error) {
+				calls = append(calls, opts.FromSec)
+				if len(calls) == 1 {
+					return 0, tc.err
+				}
+				return 0, writeChatFixture(opts.OutputPath, opts, nil)
+			}
+			f.filler.tryStagedChat(context.Background(), f.row(t), staging)
+			if len(calls) != tc.wantCalls {
+				t.Errorf("chat calls at %v, want %d", calls, tc.wantCalls)
+			}
+		})
+	}
+}
+
+// TestFinishChatReusesTheReadyVod: a look that completed a stretch from the
+// final VOD has read that VOD; the chat try takes its id, metadata and
+// recording state from that read instead of asking again, and counts the
+// final VOD's chat as whole.
+//
+// Mutants: the try looking the VOD up again (a second vodInfo); the ready
+// VOD read as still recording (ChatToSec capped).
+func TestFinishChatReusesTheReadyVod(t *testing.T) {
+	f, staging := stagedRig(t)
+	f.plan(t, []stagedPartCoverage{covPart(0, 25*time.Second, time.Minute, false)}, []gapSpan{finishOpening}, gapStart.Add(25*time.Hour))
+	chatOn(t, f)
+	s := stageGap(t, staging, finishOpening, 0, 26, 10, "[v0]", false)
+	f.vodInfo = twitch.TwitchVodInfo{Duration: 60, CreatedAt: gapStart.Format(time.RFC3339), ChannelDisplayName: "Streamer"}
+	infos, finds := 0, 0
+	vodInfo, findVod := f.filler.vodInfo, f.filler.findVod
+	f.filler.vodInfo = func(ctx context.Context, id string) (*twitch.TwitchVodInfo, error) { infos++; return vodInfo(ctx, id) }
+	f.filler.findVod = func(ctx context.Context, l string, a, b time.Time) (string, error) {
+		finds++
+		return findVod(ctx, l, a, b)
+	}
+	c := &chatFake{msgs: []float64{5, 15, 25}}
+	f.filler.vodChat = c.fetch
+	var record *stagedSpan
+	f.filler.download = func(ctx context.Context, _ string) (context.Context, func(), bool) {
+		var once sync.Once
+		return ctx, func() { once.Do(func() { record, _ = readSpanRecord(s.dir) }) }, true
+	}
+
+	f.lookAt(t, gapStart.Add(70*time.Minute))
+
+	if infos != 1 || finds != 1 {
+		t.Errorf("the VOD was read %d times and looked up %d, want once each", infos, finds)
+	}
+	calls := c.callList()
+	if len(calls) != 1 || calls[0].ChannelName != "Streamer" || calls[0].ToSec != 30 {
+		t.Fatalf("chat calls %+v, want one to 30 with the VOD's metadata", calls)
+	}
+	if record == nil || record.ChatToSec != 30 {
+		t.Errorf("record %+v, want its chat counted to 30 (final VOD)", record)
 	}
 }

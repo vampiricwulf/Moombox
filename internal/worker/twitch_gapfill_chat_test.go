@@ -675,3 +675,56 @@ func TestNoChatFetchMeansNoChatWalk(t *testing.T) {
 		t.Error("a chat walk ran with no chat fetch")
 	}
 }
+
+// TestEdgeChatWakesTheFetcher: a look whose chat fetch was capped at the
+// live edge arms one wake chatEdgeMargin later, so the stretch's chat is
+// fetched again while live without waiting for a new part. A look that caps
+// nothing arms none; stop stops the timer.
+//
+// Mutants: no wake armed (the chat stays behind); a wake armed after every
+// look (a second arm); the timer not stopped when the fetcher stops.
+func TestEdgeChatWakesTheFetcher(t *testing.T) {
+	r, c := chatRig(t)
+	s := r.stageHole(t)
+	r.segs = 13 // the VOD ends where the stretch does
+	var mu sync.Mutex
+	var arms []time.Duration
+	stops := 0
+	fire := make(chan time.Time, 1)
+	r.edgeTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		arms = append(arms, d)
+		return fire, func() bool { mu.Lock(); stops++; mu.Unlock(); return true }
+	}
+	armed := func() int { mu.Lock(); defer mu.Unlock(); return len(arms) }
+	r.begin(t)
+	r.e.partStarted()
+	waitFor(t, "the first chat", func() bool { return len(c.callList()) == 1 && r.record(t, s).Complete })
+	waitFor(t, "the wake armed", func() bool { return armed() == 1 })
+	if got := r.record(t, s); !got.chatBehind() {
+		t.Fatalf("after a fetch at the edge: %+v, want its chat behind", got)
+	}
+	mu.Lock()
+	if arms[0] != chatEdgeMargin {
+		t.Errorf("wake armed for %v, want %v", arms[0], chatEdgeMargin)
+	}
+	mu.Unlock()
+	r.mu.Lock()
+	r.segs = 30
+	r.mu.Unlock()
+	fire <- time.Now()
+	waitFor(t, "the chat completed", func() bool { return r.record(t, s).ChatToSec == 130 })
+	r.e.stop()
+	if n := armed(); n != 1 {
+		t.Errorf("armed %d times, want once: the second look capped nothing", n)
+	}
+	if len(c.callList()) != 2 {
+		t.Errorf("chat calls %+v, want two", c.callList())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if stops == 0 {
+		t.Error("the timer was not stopped")
+	}
+}

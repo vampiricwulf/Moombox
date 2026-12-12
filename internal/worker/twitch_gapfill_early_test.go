@@ -58,6 +58,8 @@ type earlyRig struct {
 	online     bool
 	critical   bool
 	chat       *bool // the capture's download_chat; nil leaves it unknown
+	// edgeTimer replaces the fetcher's edge-chat timer when set.
+	edgeTimer func(d time.Duration) (<-chan time.Time, func() bool)
 }
 
 func newEarlyRig(t *testing.T) *earlyRig {
@@ -203,6 +205,9 @@ func (r *earlyRig) begin(t *testing.T) {
 			return on(d)
 		}
 		return true
+	}
+	if r.edgeTimer != nil {
+		r.e.timer = r.edgeTimer
 	}
 	r.e.begin(context.Background())
 	t.Cleanup(r.e.stop)

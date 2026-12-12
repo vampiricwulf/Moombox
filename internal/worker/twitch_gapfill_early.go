@@ -155,6 +155,8 @@ type earlyGapFetcher struct {
 	sleep func(ctx context.Context, d time.Duration) bool
 
 	wake chan struct{}
+	// timer arms the edge-chat wake (realTimer); a variable for a test.
+	timer func(d time.Duration) (<-chan time.Time, func() bool)
 
 	mu      sync.Mutex
 	variant string // the rendition being recorded
@@ -170,6 +172,7 @@ type earlyGapFetcher struct {
 	announced  map[string]bool                  // span directories whose start was logged
 	vods       map[string]*twitch.TwitchVodInfo // VOD metadata read so far, for the chat
 	vodSec     map[string]float64               // each VOD's length as this look read it
+	edgeCapped bool                             // this look capped a span's chat at the live edge
 	lastFail   string                           // the failure last logged
 	reason     string                           // why the span being taken is not fetched
 	// left holds, for each span the current look works on, why it is not
@@ -211,6 +214,7 @@ func newEarlyGapFetcher(f *twitchGapFiller, jobCtx *JobContext, v *TwitchVariant
 		chat:    v.DownloadChat != nil && *v.DownloadChat,
 		variant: v.Name,
 		now:     time.Now, sleep: gapFillPause,
+		timer:      realTimer,
 		wake:       make(chan struct{}, 1),
 		pts:        map[ptsKey]float64{},
 		misaligned: map[spanVodKey]bool{},
@@ -308,20 +312,33 @@ func (e *earlyGapFetcher) run(ctx context.Context) {
 		}
 	}()
 	failures := 0
+	// edge is the one wake armed after a look that capped a span's chat at
+	// the live edge (lookChat), so that chat is fetched again chatEdgeMargin
+	// later while live, not only at the next part; each arm replaces the last.
+	var edge <-chan time.Time
+	stopEdge := func() bool { return false }
+	defer func() { stopEdge() }()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-e.wake:
+		case <-edge:
+			edge = nil
 		}
 		for {
 			select { // this look covers a wake that came meanwhile
 			case <-e.wake:
 			default:
 			}
+			e.edgeCapped = false
 			res := e.look(ctx)
 			if ctx.Err() != nil {
 				return
+			}
+			if e.edgeCapped {
+				stopEdge()
+				edge, stopEdge = e.timer(chatEdgeMargin)
 			}
 			if res.completed {
 				failures = 0
@@ -713,10 +730,19 @@ func (e *earlyGapFetcher) lookChat(ctx context.Context) {
 		if !s.chatBehind() {
 			continue
 		}
-		if err := e.f.fetchSpanChat(ctx, s, e.chatVod(s.VodID)); err != nil && ctx.Err() == nil {
+		err := e.f.fetchSpanChat(ctx, s, e.chatVod(s.VodID))
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
 			e.log.Warn("[TwitchGapFill] stretch chat failed; retried on the next look", "jobID", e.jobID,
 				"vodFromSec", roundTenth(s.mediaBase()), "vodToSec", roundTenth(s.NextSec), "err", withoutURLs(err).Error())
 			return
+		}
+		if s.chatBehind() {
+			// Capped short of the growing VOD's edge (chatEdgeMargin): run
+			// arms one wake to fetch it again.
+			e.edgeCapped = true
 		}
 	}
 }
@@ -734,4 +760,10 @@ func (e *earlyGapFetcher) chatVod(vodID string) chatVod {
 	v := newChatVod(vodID, e.login, e.start, e.vods[vodID])
 	v.VodSec = vodSec
 	return v
+}
+
+// realTimer is a time.Timer's channel and Stop: the fetcher's edge-chat wake.
+func realTimer(d time.Duration) (<-chan time.Time, func() bool) {
+	t := time.NewTimer(d)
+	return t.C, t.Stop
 }

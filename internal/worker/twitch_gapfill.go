@@ -92,6 +92,10 @@ type twitchGapFillPlan struct {
 	// an operation on the job's staging: the plan is left exactly as it is,
 	// due and uncounted, and nothing more is written.
 	gaveWay bool
+	// readyInfo is the metadata of the VOD readyVod found ready this look
+	// (plan.VodID, final), for the after-stream chat try; nil when no
+	// readyVod of this look got that far.
+	readyInfo *twitch.TwitchVodInfo
 	// Commit records the commit of recovered parts, written in the
 	// transaction that records them on the job: a look that finds it knows
 	// the parts are the job's already (recoverCommit), so nothing is added
@@ -1233,6 +1237,7 @@ func (f *twitchGapFiller) readyVod(ctx context.Context, plan *twitchGapFillPlan,
 		driftArgs = append(driftArgs, "capturedSec", roundTenth(float64(covered)/1000), "broadcastEndKnown", false)
 	}
 	f.logger.Info("gap-fill: the archive VOD's length against the broadcast's", driftArgs...)
+	plan.readyInfo = info
 	return &readyVodLook{start: start, variants: variants, pick: pick, vod: vod, outDir: outDir, base: base, look: f, info: info}, nil, ""
 }
 

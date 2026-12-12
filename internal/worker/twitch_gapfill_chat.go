@@ -188,7 +188,10 @@ func anyChatBehind(spans []*stagedSpan) bool {
 // each staged span of the VOD the lookup answers whose chat is behind its
 // media, without waiting for the VOD to be final. It runs under the look's
 // registered download (dlCtx) and writes no database row. A VOD that cannot
-// be found or read skips the try, logged; a failed fetch ends it, logged.
+// be found or read skips the try, logged. A failed fetch is logged and the
+// next span is tried; an answer for the whole VOD (vodChatGone) ends it.
+// When completeStaged's readyVod read the VOD this look (plan.readyInfo),
+// that read is used.
 // Neither touches the plan: the stretches are added with what they have.
 func (f *twitchGapFiller) tryStagedChat(ctx context.Context, plan *twitchGapFillPlan, stagingDir string) {
 	read := readStagedSpans(stagingDir, plan.StreamStart)
@@ -205,34 +208,43 @@ func (f *twitchGapFiller) tryStagedChat(ctx context.Context, plan *twitchGapFill
 		return
 	}
 	start, err := time.Parse(time.RFC3339, plan.StreamStart)
-	if err != nil || f.findVod == nil || f.vodInfo == nil {
+	if err != nil {
 		return
 	}
-	id := plan.VodID
-	if id == "" {
-		end, _ := time.Parse(time.RFC3339, plan.EndedAt)
-		if id, err = f.findVod(ctx, plan.Login, start, end); err != nil {
+	id, info := plan.VodID, (*twitch.TwitchVodInfo)(nil)
+	if plan.readyInfo != nil && id != "" {
+		// completeStaged's readyVod read this VOD this look: final, and
+		// nothing more to ask of Twitch about it.
+		info = plan.readyInfo
+	} else {
+		if f.findVod == nil || f.vodInfo == nil {
+			return
+		}
+		if id == "" {
+			end, _ := time.Parse(time.RFC3339, plan.EndedAt)
+			if id, err = f.findVod(ctx, plan.Login, start, end); err != nil {
+				if ctx.Err() == nil {
+					f.logger.Info(gapChatNoVodLine, "jobID", plan.JobID, "spans", len(behind),
+						"reason", "the archive VOD lookup failed: "+withoutURLs(err).Error())
+				}
+				return
+			}
+		}
+		if id == "" {
+			f.logger.Info(gapChatNoVodLine, "jobID", plan.JobID, "spans", len(behind), "reason", "no archive VOD is listed")
+			return
+		}
+		info, err = f.vodInfo(ctx, id)
+		if err != nil || info == nil {
 			if ctx.Err() == nil {
-				f.logger.Info(gapChatNoVodLine, "jobID", plan.JobID, "spans", len(behind),
-					"reason", "the archive VOD lookup failed: "+withoutURLs(err).Error())
+				why := "the archive VOD could not be read"
+				if err != nil {
+					why += ": " + withoutURLs(err).Error()
+				}
+				f.logger.Info(gapChatNoVodLine, "jobID", plan.JobID, "spans", len(behind), "reason", why)
 			}
 			return
 		}
-	}
-	if id == "" {
-		f.logger.Info(gapChatNoVodLine, "jobID", plan.JobID, "spans", len(behind), "reason", "no archive VOD is listed")
-		return
-	}
-	info, err := f.vodInfo(ctx, id)
-	if err != nil || info == nil {
-		if ctx.Err() == nil {
-			why := "the archive VOD could not be read"
-			if err != nil {
-				why += ": " + withoutURLs(err).Error()
-			}
-			f.logger.Info(gapChatNoVodLine, "jobID", plan.JobID, "spans", len(behind), "reason", why)
-		}
-		return
 	}
 	vod := newChatVod(id, plan.Login, start, info)
 	vod.Final, vod.VodSec = !info.IsRecording, float64(info.Duration)
@@ -244,13 +256,25 @@ func (f *twitchGapFiller) tryStagedChat(ctx context.Context, plan *twitchGapFill
 			continue // its offsets are another VOD's
 		}
 		if err := f.fetchSpanChat(ctx, s, vod); err != nil {
-			if ctx.Err() == nil {
-				f.logger.Warn(gapChatFailedLine, "jobID", plan.JobID,
-					"vodFromSec", roundTenth(s.mediaBase()), "vodToSec", roundTenth(s.NextSec), "err", withoutURLs(err).Error())
+			if ctx.Err() != nil {
+				return
 			}
-			return
+			f.logger.Warn(gapChatFailedLine, "jobID", plan.JobID,
+				"vodFromSec", roundTenth(s.mediaBase()), "vodToSec", roundTenth(s.NextSec), "err", withoutURLs(err).Error())
+			if vodChatGone(err) {
+				return // every later span would get the same answer
+			}
 		}
 	}
+}
+
+// vodChatGone reports a chat fetch error that is the VOD's answer for every
+// range, not one range's failure: the VOD is gone, Twitch refuses the
+// request's integrity, or the login expired (the errors FetchVodChatRange
+// does not retry).
+func vodChatGone(err error) bool {
+	return errors.Is(err, twitch.ErrVodCommentsVideoGone) || errors.Is(err, twitch.ErrIntegrityRefused) ||
+		errors.Is(err, twitch.ErrTwitchAuthExpired)
 }
 
 // cutPartChat fetches the chat of a part fill cut from the final VOD into
