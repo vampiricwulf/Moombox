@@ -79,11 +79,16 @@ type DownloadOrchestrator struct {
 	potProvider  *bgutils.PotProvider
 	notifier     notifications.Sender
 	// gapFillKick wakes the worker's gap-fill sweep (runTwitchGapFills) when
-	// a finished capture stores a plan, so its first look at the archive VOD
-	// happens at once rather than at the next 5-minute tick. Buffered 1: a
-	// kick while one is pending is dropped, the pending sweep covers it.
+	// a live Twitch job finishes and its staging cleanup has run
+	// (kickGapFills), so its first look at the archive VOD happens at once
+	// rather than at the next 5-minute tick. Buffered 1: a kick while one is
+	// pending is dropped, the pending sweep covers it.
 	gapFillKick chan struct{}
-	conn        Connectivity
+	// newGapFiller makes the filler a live Twitch capture's early fetch runs
+	// on (startEarlyGapFetch); the worker sets it to its newTwitchGapFiller.
+	// nil runs no early fetch.
+	newGapFiller func() *twitchGapFiller
+	conn         Connectivity
 	// twitchChats is the live Twitch IRC chat downloaders, shared with the
 	// DownloadWorker that owns this orchestrator (NewDownloadWorker assigns
 	// ONE registry to both). ExecuteTwitch registers into it; cmd/moombox

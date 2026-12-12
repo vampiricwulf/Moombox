@@ -651,6 +651,15 @@ func (w *DownloadWorker) muxJob(jobID string, failure func(error) string, bootRe
 	// (CancelJob, endMuxRun).
 	w.beginMuxRun(jobID)
 	w.wg.Go(func() {
+		// Deferred first so it runs last: the gap-fill sweep is woken after
+		// the staging cleanup and after the claim's release, so its look
+		// neither works beside the cleanup nor is refused by the claim.
+		kickGapFill := false
+		defer func() {
+			if kickGapFill {
+				w.kickGapFills(jobID)
+			}
+		}()
 		defer release()
 		defer func() {
 			if r := recover(); r != nil {
@@ -721,7 +730,25 @@ func (w *DownloadWorker) muxJob(jobID string, failure func(error) string, bootRe
 		jobCtx.Refinalize = true
 		// Read from the staging's coverage before the mux reclaims it, kept
 		// once the row is Finished (owner decision D17).
-		gapPlan := w.twitchMuxGapFillPlan(prior, job, jobCtx)
+		gapPlan := w.twitchMuxGapFillPlan(ctx, prior, job, jobCtx)
+		liveTwitch := job.Platform == "twitch" && !job.IsVod
+		if liveTwitch && !muxOfFinishedArchive(prior, bootRemux) {
+			// A finalize stopped during its mux plans nothing when re-muxed
+			// at boot: the plan it wrote beside its staged footage is the
+			// one (twitch_gapfill_finish.go). Without a plan file it can use
+			// (missing, unreadable, another broadcast's), the staged footage
+			// still gets a plan of its own, so it is never stranded.
+			if gapPlan == nil && bootRemux {
+				if p := readStagedPlan(jobCtx.StagingDir); p != nil && p.JobID == jobID && sameInstant(p.StreamStart, job.StreamStartTime) {
+					gapPlan = p
+				} else {
+					gapPlan = w.twitchMuxStagedPlan(ctx, job, jobCtx)
+				}
+			}
+			// And the file follows what this mux keeps, so the boot never
+			// restores a plan the mux dropped.
+			stageGapFillPlan(w.logger, jobID, jobCtx.StagingDir, gapPlan)
+		}
 
 		// This mux takes the same download slot a queued job takes: a boot
 		// that finds N interrupted Muxing rows would otherwise start N
@@ -825,6 +852,7 @@ func (w *DownloadWorker) muxJob(jobID string, failure func(error) string, bootRe
 		// off-queue route kept every restart-muxed job's raw recording forever
 		// (sweep-2 Task 2 review, finding 1).
 		w.cleanupStagingAfterMux(jobID, jobCtx.StagingDir)
+		kickGapFill = liveTwitch
 	})
 
 	return nil
@@ -925,6 +953,32 @@ func (w *DownloadWorker) acquireRecoverySlot(ctx context.Context, jobID string) 
 		}
 	}
 	return func() { w.queue.ReleaseDownloadSlot(key) }, true
+}
+
+// pruneRecoveredToGapFootage is RecoverAsides' cleanup for an Error or
+// Cancelled job whose staging still holds Twitch footage fetched early from
+// the archive VOD (stagedGapFootage). The post-mux cleanup keeps that footage
+// for a Finished job only, so for this row it would remove the staging, or
+// keep the chat capture alone, and the footage may be the only copy (owner
+// ruling R10 guard). It prunes to gapfill/ (and an incomplete chat capture)
+// instead and reports true; false leaves the job to cleanupStagingAfterMux,
+// whose other keeps hold the whole staging.
+func (w *DownloadWorker) pruneRecoveredToGapFootage(job *database.Job, stagingDir string) bool {
+	if job.Status == database.StatusFinished || !stagedGapFootage(stagingDir) {
+		return false
+	}
+	switch decideStagingCleanup(w.db, job, job.ID, stagingDir).keep {
+	case removeStaging, keepStagingChatOnly:
+	default:
+		return false
+	}
+	if _, err := pruneToGapFill(stagingDir, job.ChatStatus == database.ChatIncomplete); err != nil {
+		w.logger.Warn("failed to prune staging dir down to the Twitch gap footage",
+			"path", stagingDir, "jobID", job.ID, "err", err)
+	}
+	w.logger.Info("set-aside recordings recovered; the Twitch footage fetched early from the archive VOD is kept in staging",
+		"path", filepath.Join(stagingDir, gapFillDir), "status", job.Status, "jobID", job.ID)
+	return true
 }
 
 // RecoverAsides muxes every recording the engine set aside for this job into
@@ -1089,6 +1143,9 @@ func (w *DownloadWorker) RecoverAsides(jobID string) error {
 			return
 		}
 		if discoverStagingMedia(jobCtx.StagingDir) == nil && !w.hasUnmuxedParts(jobID, jobCtx.StagingDir) {
+			if w.pruneRecoveredToGapFootage(fresh, jobCtx.StagingDir) {
+				return
+			}
 			w.cleanupStagingAfterMux(jobID, jobCtx.StagingDir)
 			return
 		}

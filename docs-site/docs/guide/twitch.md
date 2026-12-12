@@ -186,9 +186,24 @@ use the job actions by hand. See
 ## Filling gaps from the VOD
 
 A live capture can miss footage: a late start, a restart, an outage, a gap
-split. After the archive is finished, Moombox looks for the broadcast's
-archive VOD (Twitch's saved past broadcast) and fills what is missing from
-it. This is always on for Twitch live captures.
+split. Moombox fills what is missing from the broadcast's archive VOD
+(Twitch's saved past broadcast). This is always on for Twitch live captures.
+
+- **While the stream is live,** Moombox fetches each missing stretch from the
+  VOD as soon as both of its ends are known: the opening soon after
+  recording starts, a hole soon after recording resumes. Twitch keeps adding
+  to the VOD while you stream, so this works on a stream that is still
+  going. The fetched footage is kept in the job's staging folder until the
+  capture finishes. This never slows or stops the live capture; if the VOD
+  is not there yet, Moombox tries again after 1 minute, then 2, up to every
+  15 minutes.
+- **If the streamer deletes the VOD**, what was already fetched is not lost.
+  It is added when the capture finishes, even with no VOD left to read.
+- **After the stream,** whatever was not fetched is filled as before, once
+  Twitch has finished processing the VOD.
+- **Where a stretch goes** is worked out from the video's own timestamps,
+  not from the stream's start time, which can be seconds off. A VOD whose
+  timestamps do not line up with your recording is not used.
 
 - **What is filled:** the opening, if recording started more than 1 minute
   after the broadcast did; each hole between parts wider than 3 seconds;
@@ -202,19 +217,34 @@ it. This is always on for Twitch live captures.
   `<name> - recovered1.mp4`, `- recovered2.mp4` …, in the right place in the
   job's parts. The recording itself is never changed, and a recovered part
   is never the job's main file.
-- **Timing.** Moombox waits until Twitch has finished processing the VOD,
-  checking again after 10 minutes, doubling up to every 3 hours, for up to
-  24 hours. It also waits while the output drive is at the critical disk
-  level.
+- **Timing.** After the stream, Moombox waits until Twitch has finished
+  processing the VOD, checking again after 10 minutes, doubling up to every
+  3 hours, for up to 24 hours. It also waits while the output drive is at
+  the critical disk level. The recovered parts are added together, once
+  every stretch is ready or the 24 hours are over. A stretch that cannot be
+  finished, such as the end of a broadcast whose VOD is still not ready,
+  can therefore hold back the others for up to 24 hours. A full disk or an
+  offline device never ends the wait while fetched footage is waiting.
+- **Mux, Delete and the like.** The after-stream download can run for
+  hours, so it does not block you: if you Mux or Delete the job, or start
+  another operation on its staging, the download stops, the operation goes
+  ahead, and the next look continues where it left off.
 - **When it gives up**, the archive is kept as recorded and the reason is
   shown: the VOD is gone or not found, it is much shorter than what was
-  captured, or its timing drifts more than 5 seconds from the live
-  recording. Segments Twitch has muted or will not serve are left as gaps.
+  captured, its timestamps do not line up with the live recording, or its
+  timing drifts more than 5 seconds from it. Segments Twitch has muted or
+  will not serve are left as gaps.
+- **A stretch that will not mux** is tried again at later looks. Once it has
+  failed three times and the 24 hours are over, the others are added
+  without it. Its fetched footage stays in the job's staging folder, which
+  the gap-fill line names, so nothing is lost and you can take it from
+  there by hand.
 
-The job details show the state on a finished live Twitch job:
+The job details show the state on a live Twitch job:
 
 | Gap-fill line | Meaning |
 |---|---|
+| *Gap-fill: N of M spans fetched* | While the capture is recording: M stretches are missing so far, and N of them are fully fetched into staging. Nothing is shown when nothing is missing. |
 | *Gap-fill pending: N spans, until …* | Waiting for the VOD (with the last reason, if any). Once the 24 hours are over the time is left off: the fill is waiting for its last look, and the reason says why (for example, the device is offline). |
 | *Filled N spans* | The missing stretches were added as recovered parts. |
 | *Kept as recorded: …* | Nothing was filled, and why. |

@@ -328,7 +328,7 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 		{name: "cipher without its fixture", args: []string{"--worktree", "{tree}", "cipher"}, mode: "pass", calls: 1, cookies: true,
 			cwd: "othertree", onlyPkg: "internal/youtube",
 			want: []string{"SKIP", "no player fixture", "PASS  internal/youtube"}},
-		{name: "twitch picks a live channel", args: []string{"twitch"}, mode: "pass", calls: 1, cookies: true, cwd: ownTree, channel: "somechannel",
+		{name: "twitch picks a live channel", args: []string{"twitch"}, mode: "pass", calls: 2, cookies: true, cwd: ownTree, channel: "somechannel",
 			want: []string{"Twitch channel: somechannel"}},
 	}
 	for _, tc := range cases {
@@ -388,7 +388,7 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 				if tc.onlyPkg != "" && c["pkg"] != tc.onlyPkg {
 					t.Errorf("package %s ran; only %s should", c["pkg"], tc.onlyPkg)
 				}
-				if tc.channel != "" && c["pkg"] == "internal/twitch" && c["channel"] != tc.channel {
+				if tc.channel != "" && (c["pkg"] == "internal/twitch" || c["pkg"] == "internal/worker") && c["channel"] != tc.channel {
 					t.Errorf("the Twitch channel tests got channel %q, want %q", c["channel"], tc.channel)
 				}
 				want := ""

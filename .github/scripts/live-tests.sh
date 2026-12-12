@@ -14,7 +14,8 @@
 #                 the session, the membership tab, a format URL served
 #   twitch        Twitch: token validation, the master playlist and the playback
 #                 token of a channel live now (picked from Twitch's top streams
-#                 unless one is set); the offline-channel probe needs
+#                 unless one is set), that channel's growing VOD placed by the
+#                 video's timestamps (needs ffprobe); the offline-channel probe needs
 #                 MOOMBOX_LIVE_TWITCH_OFFLINE_CHANNEL
 #   cookies       every test that reads the cookie file (YouTube and Twitch;
 #                 the Twitch channel is picked as for twitch)
@@ -120,7 +121,10 @@ group_entries() {
 	case $1 in
 	youtube-auth) printf 'internal/youtube\tTestLiveAuthenticatedAccountProbe,TestLivePremiumVerdict,TestLiveMembershipTabParses\n' ;;
 	youtube) printf 'internal/youtube\tTestLivePublicExtraction,TestLiveLoginMarkersPresent,TestLiveAuthenticatedAccountProbe,TestLivePremiumVerdict,TestLiveMembershipTabParses,TestLiveFormatURLServes\n' ;;
-	twitch) printf 'internal/twitch\tTestLiveAuthenticatedTokenValidate,TestLiveTwitchMasterPlaylistParses,TestLivePlaybackTokenShape,TestLiveOfflineChannelPlaybackToken\n' ;;
+	twitch)
+		printf 'internal/twitch\tTestLiveAuthenticatedTokenValidate,TestLiveTwitchMasterPlaylistParses,TestLivePlaybackTokenShape,TestLiveOfflineChannelPlaybackToken\n'
+		printf 'internal/worker\tTestLiveTwitchVodAlignsWithLive\n'
+		;;
 	cookies)
 		printf 'internal/youtube\tTestLiveAuthenticatedAccountProbe,TestLivePremiumVerdict,TestLiveMembershipTabParses,TestLiveFormatURLServes\n'
 		printf 'internal/twitch\tTestLiveAuthenticatedTokenValidate,TestLivePlaybackTokenShape,TestLiveOfflineChannelPlaybackToken\n'

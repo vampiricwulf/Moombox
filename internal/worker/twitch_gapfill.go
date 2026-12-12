@@ -10,12 +10,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/database"
+	"github.com/vampiricwulf/Moombox/internal/disk"
 	"github.com/vampiricwulf/Moombox/internal/engine"
 	"github.com/vampiricwulf/Moombox/internal/twitch"
 )
@@ -76,6 +79,19 @@ type twitchGapFillPlan struct {
 	// playlist), none of which is tried twice: the look may not have reached
 	// Twitch at all.
 	unreached bool
+	// held is finishStaged's word to step that the look could not run
+	// (the staging busy, the volume full, the footage unlisted): the plan
+	// stays due, uncounted, and is never settled for it.
+	held bool
+	// gaveWay is finishStaged's word to step that its download stopped for
+	// an operation on the job's staging: the plan is left exactly as it is,
+	// due and uncounted, and nothing more is written.
+	gaveWay bool
+	// Commit records the commit of recovered parts, written in the
+	// transaction that records them on the job: a look that finds it knows
+	// the parts are the job's already (recoverCommit), so nothing is added
+	// twice and nothing added is written off.
+	Commit *gapFillCommit `json:"commit,omitempty"`
 	// Outcome is set once the fill is over: the row then records it for the
 	// job's details (TwitchGapFillStateOf) and is no longer a plan to run.
 	Outcome *gapFillOutcome `json:"outcome,omitempty"`
@@ -86,6 +102,9 @@ const (
 	GapFillPending = "pending" // a plan waits for the archive VOD
 	GapFillFilled  = "filled"  // recovered parts were added beside the archive
 	GapFillKept    = "kept"    // the archive was kept as recorded
+	// GapFillFetching: the capture is running and stretches are being
+	// fetched from the growing archive VOD.
+	GapFillFetching = "fetching"
 )
 
 // gapFillOutcome is how a plan ended: State GapFillFilled with the number of
@@ -106,29 +125,42 @@ const gapFillOutcomeRecheck = 7 * 24 * time.Hour
 
 // GapFillState is a job's gap-fill as the job API reports it (field gapFill):
 // State is GapFillPending, GapFillFilled or GapFillKept; Spans the spans
-// planned (pending) or recovered (filled); Until the plan's deadline while
+// planned (pending, with staged footage the plan does not list), recovered
+// (filled) or wanted (fetching, Done of them fetched); Until the plan's deadline while
 // pending and still ahead (empty once it has passed: a plan waiting for its
 // last look is not "until" a time already gone); Reason why a pending plan is still waiting, why the archive was
 // kept, or why some spans of a fill stayed gaps.
 type GapFillState struct {
-	State  string `json:"state"`
-	Spans  int    `json:"spans"`
+	State string `json:"state"`
+	Spans int    `json:"spans"`
+	// Done is the stretches fetched so far (fetching only).
+	Done   int    `json:"done,omitempty"`
 	Until  string `json:"until,omitempty"`
 	Reason string `json:"reason,omitempty"`
 }
 
 // TwitchGapFillStateOf is job's gap-fill state, nil when it has none: not a
-// Finished live Twitch job, or one whose capture lacked nothing. Only a
-// Finished job shows one — a job re-run since keeps the row of its earlier
-// archive until its new finalize replaces or drops it, and that row says
-// nothing about the capture now running.
-func TwitchGapFillStateOf(db *database.Database, job *database.Job) *GapFillState {
-	return twitchGapFillStateAt(db, job, time.Now())
+// live Twitch job, a Finished one whose capture lacked nothing, or one that
+// is neither Finished nor Downloading. A Downloading job answers GapFillFetching
+// from the staging records under stagingBase while the early fetch has stretches
+// wanted; the state is derived, never stored. Only a Finished job shows the
+// plan's — a job re-run since keeps the row of its earlier archive until its
+// new finalize replaces or drops it, and that row says nothing about the
+// capture now running. It reads staging, so it is no call for a UI's hot path.
+func TwitchGapFillStateOf(db *database.Database, job *database.Job, stagingBase string) *GapFillState {
+	return twitchGapFillStateAt(db, job, stagingBase, time.Now())
 }
 
 // twitchGapFillStateAt is TwitchGapFillStateOf read at now.
-func twitchGapFillStateAt(db *database.Database, job *database.Job, now time.Time) *GapFillState {
-	if db == nil || job == nil || job.Platform != "twitch" || job.IsVod || job.Status != database.StatusFinished {
+func twitchGapFillStateAt(db *database.Database, job *database.Job, stagingBase string, now time.Time) *GapFillState {
+	if db == nil || job == nil || job.Platform != "twitch" || job.IsVod {
+		return nil
+	}
+	switch job.Status {
+	case database.StatusDownloading:
+		return fetchingGapFillState(job, stagingBase)
+	case database.StatusFinished:
+	default:
 		return nil
 	}
 	g, err := db.GetGapFill(job.ID)
@@ -143,6 +175,11 @@ func twitchGapFillStateAt(db *database.Database, job *database.Job, now time.Tim
 		return &GapFillState{State: o.State, Spans: o.Spans, Reason: o.Reason}
 	}
 	st := &GapFillState{State: GapFillPending, Spans: len(plan.Spans), Reason: plan.LastReason}
+	// Staged footage the plan does not list is added as well, so a plan with
+	// no spans of its own still reads as what it will add.
+	if stagingBase != "" {
+		st.Spans += unlistedStagedSpans(filepath.Join(stagingBase, job.ID), plan.StreamStart, plan.Spans)
+	}
 	// A deadline already past is left out: the plan is then waiting for its
 	// last look (owner ruling R2-F1), which an outage or a full volume holds
 	// for as long as it lasts, and "until <a time gone by>" would read as
@@ -151,6 +188,42 @@ func twitchGapFillStateAt(db *database.Database, job *database.Job, now time.Tim
 		st.Until = plan.Deadline
 	}
 	return st
+}
+
+// fetchingGapFillState is a running capture's gap-fill: gapfill/wanted.json
+// lists the stretches the capture lacks, and Done is how many of them nothing
+// is left to fetch of. Nil when none is listed.
+func fetchingGapFillState(job *database.Job, stagingBase string) *GapFillState {
+	if stagingBase == "" {
+		return nil
+	}
+	dir := filepath.Join(stagingBase, job.ID)
+	wanted := readWantedSpans(dir)
+	if len(wanted) == 0 {
+		return nil
+	}
+	staged := readStagedSpans(dir, job.StreamStartTime).Spans
+	done := 0
+	for _, w := range wanted {
+		if len(remainingSpans([]gapSpan{w}, staged)) == 0 {
+			done++
+		}
+	}
+	return &GapFillState{State: GapFillFetching, Spans: len(wanted), Done: done}
+}
+
+// unlistedStagedSpans is how many spans staging holds, not yet added, that
+// none of spans overlaps: what the finish adds beyond the plan.
+func unlistedStagedSpans(stagingDir, streamStart string, spans []gapSpan) int {
+	n := 0
+	for _, s := range readStagedSpans(stagingDir, streamStart).Spans {
+		if !slices.ContainsFunc(spans, func(w gapSpan) bool {
+			return s.Span.FromMs < w.endMs() && w.FromMs < s.Span.endMs()
+		}) {
+			n++
+		}
+	}
+	return n
 }
 
 // gapFillWindow is how long after the broadcast ends the fill waits for its
@@ -188,10 +261,9 @@ func gapFillCutBackoff(failures int) time.Duration {
 	return min(d, time.Hour)
 }
 
-// gapFillPad widens each span on both sides before it is mapped onto the
-// VOD's segments: the live program date-times and the VOD's offset from the
-// broadcast's createdAt agree to within a second or so, and the owner's rule
-// is a small overlap over a hole (D17, timestamp mapping).
+// gapFillPad widens a span placed by the wall clock (one spanRange cannot
+// place exactly) on both sides before it is mapped onto the VOD's segments:
+// the owner's rule is a small overlap over a hole (D17, timestamp mapping).
 const gapFillPad = time.Second
 
 // gapFillSegmentAttempts is how many refusals (refusedVodSegment) make a VOD
@@ -208,14 +280,15 @@ var gapFillRetryPauses = []time.Duration{time.Second, 3 * time.Second, 10 * time
 // gapFillDriftLimit is how far the archive VOD's length may differ from the
 // broadcast's span (createdAt to the end the capture saw) before the VOD's
 // timeline is distrusted and nothing is cut from it (owner decision PR-R6).
-// The fill maps wall-clock time onto VOD offsets as "minus createdAt" and
-// pads each cut by gapFillPad: a VOD that dropped or gained time against
-// the wall clock (a broadcaster reconnect Twitch stitched over) is off by
-// that much at every span after it, and five seconds is past what the pad
-// and a segment boundary absorb. It is measured, and the fill skipped, only
-// when the broadcast's end is known (twitchGapFillPlan.EndKnown); otherwise
-// the drift is not measurable and only the coarse shorter-than-the-capture
-// check (gapFillTimelineSlack) applies.
+// A VOD that dropped or gained time against the wall clock (a broadcaster
+// reconnect Twitch stitched over) is off by that much at every span after it,
+// and five seconds is past what gapFillPad and a segment boundary absorb. The
+// broadcast's span is measured from the last part's exact offset where its
+// timestamp gives one, since the VOD itself starts up to some six seconds
+// after createdAt, and from createdAt otherwise. It is measured, and the fill
+// skipped, only when the broadcast's end is known (twitchGapFillPlan.EndKnown);
+// otherwise the drift is not measurable and only the coarse
+// shorter-than-the-capture check (gapFillTimelineSlack) applies.
 const gapFillDriftLimit = 5 * time.Second
 
 // newTwitchGapFillPlan builds the plan for a live capture that finalized at
@@ -231,6 +304,24 @@ func newTwitchGapFillPlan(job *database.Job, variant *TwitchVariantInfo, parts [
 	if len(spans) == 0 {
 		return nil
 	}
+	return gapFillPlanOf(job, variant, start, parts, spans, endKnown && !tailOpen, now)
+}
+
+// stagedFootagePlan is the plan for a capture that lacks nothing by its parts
+// but whose staging holds footage the early fetch took (a span no longer
+// planned: the channel stopped filling ad breaks): a plan with no spans of
+// its own, so the finish still adds that footage. Nil when there is no such
+// footage or the plan cannot be placed.
+func stagedFootagePlan(job *database.Job, variant *TwitchVariantInfo, stagingDir string, parts []stagedPartCoverage, now time.Time) *twitchGapFillPlan {
+	start, err := time.Parse(time.RFC3339, job.StreamStartTime)
+	if err != nil || variant == nil || variant.ChannelLogin == "" || stagingDir == "" || !stagedGapFootage(stagingDir) {
+		return nil
+	}
+	return gapFillPlanOf(job, variant, start, parts, nil, false, now)
+}
+
+// gapFillPlanOf is the plan for spans of job's capture, finalized at now.
+func gapFillPlanOf(job *database.Job, variant *TwitchVariantInfo, start time.Time, parts []stagedPartCoverage, spans []gapSpan, endKnown bool, now time.Time) *twitchGapFillPlan {
 	return &twitchGapFillPlan{
 		JobID:         job.ID,
 		Login:         variant.ChannelLogin,
@@ -243,7 +334,7 @@ func newTwitchGapFillPlan(job *database.Job, variant *TwitchVariantInfo, parts [
 		Prefer60fps:   variant.Prefer60fps,
 		Parts:         parts,
 		Spans:         spans,
-		EndKnown:      endKnown && !tailOpen,
+		EndKnown:      endKnown,
 	}
 }
 
@@ -274,10 +365,20 @@ type twitchGapFiller struct {
 	fetch func(ctx context.Context, url string) ([]byte, error)
 	// mux turns the cut span's MPEG-TS into the part's MP4.
 	mux func(ctx context.Context, tsPath, outPath string) error
+	// startPTS reads a media file's first timestamp (probeStartPTS).
+	startPTS func(ctx context.Context, path string) (float64, error)
+	// aligned caches each part's place in the VOD by part index, for one look
+	// (forOneLook); nil caches nothing.
+	aligned map[int]alignedPart
 	// diskCritical reports the output volume at the disk_critical threshold
 	// (production: DownloadWorker.readOutputDisk's reading, the output half
 	// of what the backlog scheduler's admission gate closes on); nil never is.
 	diskCritical func() bool
+	// stagingCritical reports the staging volume at the disk_critical threshold
+	// (production: a fresh reading of the staging directory, which leaves the
+	// admission gate's memory of it, stagingNotClear, alone). The early fetch
+	// writes to staging and waits while it holds; nil never does.
+	stagingCritical func() bool
 	// archiveRewriting reports a chapter import holding the job's claim
 	// (production: DownloadWorker.chapterImportRunning); nil never is.
 	archiveRewriting func(jobID string) bool
@@ -289,6 +390,23 @@ type twitchGapFiller struct {
 	// pause waits d between two tries of a fetch and reports false when ctx
 	// ended first; nil is the real wait (gapFillPause).
 	pause func(ctx context.Context, d time.Duration) bool
+	// stagingDir is a job's staging directory, where the early fetch left
+	// its footage (twitch_gapfill_finish.go); nil has none.
+	stagingDir func(jobID string) string
+	// claim takes the job's staging claim for opGapFill, refusing while the
+	// job is queued or running; nil takes none.
+	claim func(jobID string) (release func(), err error)
+	// download registers the look's download into the job's gapfill/, which
+	// runs without the claim and gives way to the operator's Mux,
+	// Reinitialize or Delete (DownloadWorker.beginGapDownload); nil registers
+	// none and downloads on the look's own context.
+	download func(ctx context.Context, jobID string) (dlCtx context.Context, end func(), ok bool)
+	// cleanup is cleanupStagingAfterMux, run once staged footage was added;
+	// nil runs none.
+	cleanup func(jobID, stagingDir string)
+	// shuttingDown reports the worker stopping, so a mux it killed is not
+	// counted as the span's failure; nil never is.
+	shuttingDown func() bool
 }
 
 // newTwitchGapFiller is the production filler.
@@ -305,6 +423,9 @@ func newTwitchGapFiller(db *database.Database, tw *twitch.Service, o *DownloadOr
 		f.mux = func(ctx context.Context, tsPath, outPath string) error {
 			return o.mux().MuxCopy(ctx, tsPath, "", outPath)
 		}
+		f.startPTS = func(ctx context.Context, path string) (float64, error) {
+			return probeStartPTS(ctx, o.mux().FFprobePath(), path)
+		}
 	}
 	return f
 }
@@ -318,7 +439,30 @@ func (w *DownloadWorker) newTwitchGapFiller() *twitchGapFiller {
 		r, err := w.readOutputDisk()
 		return err == nil && r.critical
 	}
+	f.stagingCritical = func() bool {
+		var staging string
+		var thresholds config.DiskConfig
+		w.readConfig(func(c *config.MoomboxConfig) {
+			staging = c.Paths.EffectiveStagingDir()
+			thresholds = c.Disk
+		})
+		query := w.diskSpace
+		if query == nil {
+			query = disk.GetDiskSpace
+		}
+		ds, err := query(staging)
+		return err == nil && thresholds.AtCritical(ds.UsedPct)
+	}
 	f.archiveRewriting = w.chapterImportRunning
+	f.stagingDir = func(jobID string) string {
+		var base string
+		w.readConfig(func(c *config.MoomboxConfig) { base = c.Paths.EffectiveStagingDir() })
+		return filepath.Join(base, jobID)
+	}
+	f.claim = w.claimGapFill
+	f.download = w.beginGapDownload
+	f.cleanup = w.cleanupStagingAfterMux
+	f.shuttingDown = w.shuttingDown
 	if w.conn != nil {
 		f.online = w.conn.IsOnline
 	}
@@ -347,9 +491,9 @@ const gapFillPollInterval = 5 * time.Minute
 
 // runTwitchGapFills sweeps the due plans every gapFillPollInterval until ctx
 // ends, the first tick one interval after start (past the boot's cleanup and
-// its burst of requests), and at once whenever a finished capture stores a
-// plan (the orchestrator's gapFillKick), so a VOD that is already complete is
-// filled without waiting for a tick. A panic in one plan's look is recovered
+// its burst of requests), and at once whenever a live Twitch job finishes and
+// its staging cleanup has run (kickGapFills, the orchestrator's gapFillKick),
+// so a VOD that is already complete is filled without waiting for a tick. A panic in one plan's look is recovered
 // in sweep (stepRecovered), so this loop outlives it; the recover here is the
 // goroutine's own backstop.
 func (w *DownloadWorker) runTwitchGapFills(ctx context.Context, f *twitchGapFiller) {
@@ -393,15 +537,45 @@ func (f *twitchGapFiller) sweep(ctx context.Context, now time.Time) {
 // stepRecovered is step with a recover of its own. A plan whose look panicked
 // is settled — the archive kept as recorded — rather than left due, where it
 // would panic again at the next sweep and at every boot after; the sweep goes
-// on to the next plan.
+// on to the next plan. Footage the early fetch staged is not touched: it may
+// be the only copy, and the reason names the folder that keeps it. A look
+// that panicked after its commit leaves the plan due for recoverCommit.
 func (f *twitchGapFiller) stepRecovered(ctx context.Context, row database.GapFill, now time.Time) {
 	defer func() {
 		if r := recover(); r != nil {
 			f.logger.Error("panic in a Twitch gap-fill; its plan is dropped and the archive kept as recorded",
 				"jobID", row.JobID, "panic", fmt.Sprint(r))
-			var plan twitchGapFillPlan
-			if json.Unmarshal([]byte(row.Plan), &plan) != nil || plan.Outcome != nil ||
-				f.settle(&plan, &gapFillOutcome{State: GapFillKept, Reason: "the gap-fill failed unexpectedly"}, now) != nil {
+			reason := "the gap-fill failed unexpectedly"
+			if dir := f.jobStagingDir(row.JobID); dir != "" && stagedGapFootage(dir) {
+				reason += "; the footage fetched early stays in " + filepath.Join(dir, gapFillDir)
+			}
+			// The row as it stands now: a look that committed before it
+			// panicked wrote the commit there, and row is from before it.
+			cur := row
+			if fresh, err := f.db.GetGapFill(row.JobID); err == nil {
+				if fresh == nil {
+					return
+				}
+				cur = *fresh
+			}
+			var plan, was twitchGapFillPlan
+			if json.Unmarshal([]byte(cur.Plan), &plan) != nil || plan.Outcome != nil {
+				_ = f.db.DeleteGapFill(row.JobID)
+				return
+			}
+			out := &gapFillOutcome{State: GapFillKept, Reason: reason}
+			if plan.Commit != nil {
+				if json.Unmarshal([]byte(row.Plan), &was) == nil && was.Commit == nil {
+					// The commit is this look's: left due, the next sweep
+					// records it (recoverCommit) and removes what it added.
+					f.logger.Info("gap-fill: the panicking look had already added its parts; the next sweep records them", "jobID", row.JobID)
+					return
+				}
+				// recoverCommit itself panicked: the commit's record settles
+				// the plan, or it would panic again at every sweep.
+				out = &gapFillOutcome{State: GapFillFilled, Spans: plan.Commit.Parts, Reason: reason}
+			}
+			if f.settle(&plan, out, now) != nil {
 				_ = f.db.DeleteGapFill(row.JobID)
 			}
 		}
@@ -470,10 +644,24 @@ func (f *twitchGapFiller) step(ctx context.Context, row database.GapFill, now ti
 	// After it the window is final.
 	deadline, _ := time.Parse(time.RFC3339, plan.Deadline)
 	lastLook := !deadline.IsZero() && now.After(deadline)
+	if plan.Commit != nil {
+		// A commit a crash cut off from its outcome, read from the row
+		// alone: it needs nothing of Twitch, so it runs offline too.
+		f.db.TrackJobForLogs(job.ID)
+		defer restoreJobLogRouting(f.db, job.ID)
+		f.recoverCommit(&plan, job, row, now)
+		return
+	}
+	// Footage the early fetch staged takes finishStaged, which adds it with
+	// or without the VOD; a plan with none is filled as before.
+	stagingDir := f.jobStagingDir(job.ID)
+	staged := stagingDir != "" && stagedGapFootage(stagingDir)
 	// The two waits below come before the job is tracked for logs: they
 	// repeat at every sweep for as long as an outage or a full volume lasts,
 	// and would fill the job's own log with one sentence.
-	if f.offline() {
+	if f.offline() && (!staged || !stagedComplete(stagingDir, &plan)) {
+		// Staged footage that is complete needs nothing of Twitch and is
+		// added offline as well (spec §4.4); anything else waits.
 		// Every request of a look would fail, and the look would count
 		// toward the backoff: the plan is left as it is, due, and the next
 		// sweep looks again, as the backlog scheduler admits nothing offline.
@@ -497,8 +685,14 @@ func (f *twitchGapFiller) step(ctx context.Context, row database.GapFill, now ti
 	f.db.TrackJobForLogs(job.ID)
 	defer restoreJobLogRouting(f.db, job.ID)
 
-	plan.cutFailed, plan.unreached = false, false
-	out, reason := f.fill(ctx, &plan, job)
+	plan.cutFailed, plan.unreached, plan.held = false, false, false
+	var out *gapFillOutcome
+	var reason string
+	if staged {
+		out, reason = f.finishStaged(ctx, &plan, job, lastLook)
+	} else {
+		out, reason = f.fill(ctx, &plan, job)
+	}
 	if out != nil {
 		// Settled even when ctx ended meanwhile: a "filled" outcome means the
 		// recovered parts are already committed to the job, and a plan left
@@ -511,6 +705,15 @@ func (f *twitchGapFiller) step(ctx context.Context, row database.GapFill, now ti
 	if ctx.Err() != nil {
 		return
 	}
+	if plan.gaveWay {
+		return
+	}
+	if plan.held {
+		// Staged footage is never given up for a look that could not run.
+		f.logger.Debug("gap-fill: the staged footage waits; looking again at the next sweep", "jobID", plan.JobID, "reason", reason)
+		f.holdLastLook(&plan, row, reason)
+		return
+	}
 	if f.offline() {
 		// The look failed as the device went offline: the outage's failure,
 		// not the VOD's. Nothing is counted and the plan stays due.
@@ -518,7 +721,9 @@ func (f *twitchGapFiller) step(ctx context.Context, row database.GapFill, now ti
 			"jobID", plan.JobID, "reason", reason)
 		return
 	}
-	if lastLook && plan.unreached {
+	// A plan with staged footage settles only by adding it (finishStaged):
+	// past the deadline it is looked at again on the backoff below.
+	if lastLook && !staged && plan.unreached {
 		// A request failed outright, and the connectivity monitor needs a
 		// poll or two to read an outage that began seconds ago. The settle
 		// is for good, so the look waits once and asks again: a plan caught
@@ -540,7 +745,7 @@ func (f *twitchGapFiller) step(ctx context.Context, row database.GapFill, now ti
 			return
 		}
 	}
-	if lastLook {
+	if lastLook && !staged {
 		if fresh, err := f.db.GetJob(plan.JobID); err == nil && fresh != nil && fresh.Status == database.StatusMuxing {
 			// A mux began on the job while this look ran (it is what refused
 			// the look's commit): the row is that mux's to keep or drop, as
@@ -569,7 +774,7 @@ func (f *twitchGapFiller) step(ctx context.Context, row database.GapFill, now ti
 		wait = gapFillBackoff(plan.Attempts)
 	}
 	next := now.Add(wait)
-	if !deadline.IsZero() && next.After(deadline) {
+	if !deadline.IsZero() && next.After(deadline) && !lastLook {
 		next = deadline.Add(time.Second)
 	}
 	f.logger.Debug("gap-fill: the archive VOD is not ready; looking again later",
@@ -587,9 +792,10 @@ const gapFillDiskFullReason = "the output volume is critically full"
 // monitor reads the device offline.
 const gapFillOfflineReason = "the device is offline"
 
-// holdLastLook records why the look past the deadline is waiting, once, with
-// the plan's next look where it was: the plan stays due and nothing is
-// counted.
+// holdLastLook records why a look is waiting (the last look held by an
+// outage or a full volume, or a look at staged footage that could not run),
+// once, with the plan's next look where it was: the plan stays due and
+// nothing is counted.
 func (f *twitchGapFiller) holdLastLook(plan *twitchGapFillPlan, row database.GapFill, reason string) {
 	if plan.LastReason == reason {
 		return
@@ -600,6 +806,15 @@ func (f *twitchGapFiller) holdLastLook(plan *twitchGapFillPlan, row database.Gap
 	}
 }
 
+// jobStagingDir is jobID's staging directory by the filler's seam, "" without
+// one.
+func (f *twitchGapFiller) jobStagingDir(jobID string) string {
+	if f.stagingDir == nil {
+		return ""
+	}
+	return f.stagingDir(jobID)
+}
+
 // offline reports the device offline by the filler's connectivity seam.
 func (f *twitchGapFiller) offline() bool { return f.online != nil && !f.online() }
 
@@ -608,7 +823,7 @@ func (f *twitchGapFiller) offline() bool { return f.online != nil && !f.online()
 // again only every gapFillOutcomeRecheck.
 func (f *twitchGapFiller) settle(plan *twitchGapFillPlan, out *gapFillOutcome, now time.Time) error {
 	out.At = now.UTC().Format(time.RFC3339)
-	plan.Outcome = out
+	plan.Outcome, plan.Commit = out, nil
 	return saveTwitchGapFillPlan(f.db, plan, now.Add(gapFillOutcomeRecheck))
 }
 
@@ -673,6 +888,11 @@ type recoveredPart struct {
 	muted      int
 	refused    int
 	refusedSec float64
+	// variant is the rendition the part was cut from, which its row records.
+	variant twitch.TwitchHLSVariant
+	// dir is the staged span's directory name under gapfill/ the part was
+	// muxed from, "" for a part cut from the VOD.
+	dir string
 }
 
 // gapFillTimelineSlack is how much shorter than the capture's own covered
@@ -682,14 +902,16 @@ type recoveredPart struct {
 // within a second or so.
 const gapFillTimelineSlack = time.Minute
 
-// coveredUntilMs is the latest end any part's coverage records (epoch ms), 0
-// for none.
-func coveredUntilMs(parts []stagedPartCoverage) int64 {
-	var end int64
-	for _, p := range parts {
-		end = max(end, p.Cov.EndMs)
+// lastCoveredPart is the part whose coverage ends last, nil when none records
+// an end.
+func lastCoveredPart(parts []stagedPartCoverage) *stagedPartCoverage {
+	var last *stagedPartCoverage
+	for i := range parts {
+		if p := &parts[i]; p.Cov.EndMs > 0 && (last == nil || p.Cov.EndMs > last.Cov.EndMs) {
+			last = p
+		}
 	}
-	return end
+	return last
 }
 
 // errSpanRefused is cutSpan's answer when the VOD refused every segment of
@@ -728,123 +950,25 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 	kept := func(reason string) (*gapFillOutcome, string) {
 		return &gapFillOutcome{State: GapFillKept, Reason: reason}, ""
 	}
-	start, err := time.Parse(time.RFC3339, plan.StreamStart)
-	if err != nil {
-		f.logger.Warn("gap-fill: the plan has no stream start; the archive is kept as recorded", "jobID", plan.JobID)
-		return kept("the plan has no stream start")
+	rv, out, reason := f.readyVod(ctx, plan, job)
+	if rv == nil {
+		return out, reason
 	}
-	if f.findVod == nil || f.vodInfo == nil || f.vodVariants == nil || f.fetch == nil || f.mux == nil {
-		return nil, "no Twitch service to read the archive VOD with"
-	}
-	// A fill writes each span twice over (its TS, then its MP4) onto the
-	// archive's volume — a late start of hours is tens of GB — so it waits,
-	// as the backlog does, while that volume is at disk_critical.
-	if f.diskCritical != nil && f.diskCritical() {
-		return nil, gapFillDiskFullReason
-	}
-	if plan.VodID == "" {
-		end, _ := time.Parse(time.RFC3339, plan.EndedAt)
-		id, err := f.findVod(ctx, plan.Login, start, end)
-		if err != nil {
-			plan.unreached = true
-			return nil, fmt.Sprintf("the archive VOD lookup failed (%v)", err)
-		}
-		if id == "" {
-			// Nothing published within ArchiveVodStartTolerance of the
-			// broadcast's start is an archive: not listed yet, or gone. The
-			// plan is looked at again until its deadline and once past it, and
-			// the archive then kept as recorded with this reason (step); a
-			// later broadcast's archive is never taken in its place (PR-M3).
-			return nil, "no archive VOD published within 10 minutes of the broadcast's start is listed"
-		}
-		plan.VodID = id
-	}
-	info, err := f.vodInfo(ctx, plan.VodID)
-	if err != nil {
-		if errors.Is(err, twitch.ErrSubscriberOnlyNotEntitled) {
-			return nil, "the archive VOD is subscriber-only and this login has no access"
-		}
-		plan.unreached = true
-		return nil, fmt.Sprintf("the archive VOD %s could not be read (%v)", plan.VodID, err)
-	}
-	if info.IsRecording {
-		return nil, "the archive VOD is still recording"
-	}
-	variants, err := f.vodVariants(ctx, plan.VodID)
-	if err != nil {
-		if errors.Is(err, twitch.ErrSubscriberOnlyNotEntitled) {
-			return nil, "the archive VOD is subscriber-only and this login has no access"
-		}
-		plan.unreached = true
-		return nil, fmt.Sprintf("the archive VOD's playlist could not be read (%v)", err)
-	}
-	var pick *twitch.TwitchHLSVariant
-	for i := range variants {
-		if variants[i].Name == plan.VariantName {
-			pick = &variants[i]
-			break
-		}
-	}
-	if pick == nil {
-		pick = twitch.SelectBestVariant(variants, plan.QualityPref, plan.MaxResolution, plan.Prefer60fps)
-	}
-	if pick == nil {
-		return nil, "the archive VOD offers no rendition"
-	}
-	body, err := f.fetchRetry(ctx, pick.URL)
-	if err != nil {
-		return nil, fmt.Sprintf("the archive VOD's media playlist could not be read (%v)", err)
-	}
-	parsed := engine.ParseHls(string(body), pick.URL)
-	if parsed == nil || parsed.Playlist == nil || len(parsed.Playlist.Segments) == 0 {
-		return nil, "the archive VOD's media playlist is empty"
-	}
-	if !parsed.Playlist.EndList {
-		return nil, "the archive VOD's playlist is not final yet"
-	}
-	segs := parsed.Playlist.Segments
-	offsets := vodSegmentOffsets(segs)
+	f = rv.look
+	start, pick, segs, offsets, outDir, base := rv.start, rv.pick, rv.vod.Segs, rv.vod.Offsets, rv.outDir, rv.base
+	var err error
 
-	// The mapping's premise is that the VOD's offset 0 is the broadcast's
-	// createdAt and that the VOD runs on with the wall clock. A VOD shorter
-	// than the stretch the capture itself covered breaks it — the VOD left
-	// something out, or does not start where the broadcast did — and every
-	// cut from it would hold the wrong footage, silently. Such a VOD is not
-	// used.
-	vodMs := int64(offsets[len(offsets)-1] * 1000)
-	covered := coveredUntilMs(plan.Parts) - start.UnixMilli()
-	if covered > 0 && vodMs+gapFillTimelineSlack.Milliseconds() < covered {
-		f.logger.Info("gap-fill: the archive VOD is shorter than the capture's own recording, so its timeline cannot be placed; the archive is kept as recorded",
-			"jobID", plan.JobID, "vodID", plan.VodID, "vodSec", math.Round(float64(vodMs)/1000), "capturedSec", math.Round(float64(covered)/1000))
-		return kept("the archive VOD is shorter than the capture's own recording")
-	}
-	// The finer check (owner decision PR-R6): with the broadcast's end
-	// known, the VOD should run from createdAt to that end. The drift is
-	// logged with every fill, and past gapFillDriftLimit the VOD's timeline
-	// is not the wall clock's and nothing is cut from it.
-	driftArgs := []any{"jobID", plan.JobID, "vodID", plan.VodID, "vodSec", roundTenth(float64(vodMs) / 1000)}
-	if plan.EndKnown && covered > 0 {
-		drift := time.Duration(vodMs-covered) * time.Millisecond
-		driftArgs = append(driftArgs, "broadcastSec", roundTenth(float64(covered)/1000), "driftSec", roundTenth(drift.Seconds()))
-		if drift > gapFillDriftLimit || drift < -gapFillDriftLimit {
-			f.logger.Info("gap-fill: the archive VOD's length differs from the broadcast's by more than 5 seconds, so its timeline cannot be trusted; the archive is kept as recorded", driftArgs...)
-			return kept(fmt.Sprintf("the archive VOD's length differs from the broadcast's by %.1f s", drift.Seconds()))
-		}
-	} else {
-		// The end the capture saw is not the broadcast's (an open tail, a
-		// Cancel, an outage): the VOD is longer by what the capture missed,
-		// and only the coarse check above applies.
-		driftArgs = append(driftArgs, "capturedSec", roundTenth(float64(covered)/1000), "broadcastEndKnown", false)
-	}
-	f.logger.Info("gap-fill: the archive VOD's length against the broadcast's", driftArgs...)
-
-	outDir, base := gapFillOutputLocation(job)
-	if outDir == "" {
-		f.logger.Warn("gap-fill: the archive's location is unknown; it is kept as recorded", "jobID", plan.JobID)
-		return kept("the archive's location is unknown")
-	}
 	release := claimOutputStem(job.ID, filepath.Join(outDir, base+" - recovered"))
 	defer release()
+
+	// Every span is placed before the first is cut, so a VOD that turns out
+	// misaligned for a later one leaves nothing to take back.
+	ranges := make([]vodRange, len(plan.Spans))
+	for i, sp := range plan.Spans {
+		if ranges[i], _, err = f.spanRange(ctx, sp, plan.Parts, start, segs, offsets, outDir); err != nil {
+			return f.unplaced(plan, err)
+		}
+	}
 
 	var made []recoveredPart
 	undo := func() {
@@ -852,13 +976,8 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 			_ = os.Remove(p.path)
 		}
 	}
-	startMs := start.UnixMilli()
-	for _, sp := range plan.Spans {
-		fromSec := float64(sp.FromMs-startMs)/1000 - gapFillPad.Seconds()
-		toSec := offsets[len(offsets)-1]
-		if sp.ToMs > 0 {
-			toSec = float64(sp.ToMs-startMs)/1000 + gapFillPad.Seconds()
-		}
+	for i, sp := range plan.Spans {
+		fromSec, toSec := ranges[i].From, ranges[i].To
 		first, last, ok := vodSegmentRange(offsets, max(fromSec, 0), toSec)
 		if !ok {
 			f.logger.Info("gap-fill: the archive VOD does not reach a lost span; it stays a gap",
@@ -877,6 +996,7 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 			return nil, fmt.Sprintf("a span could not be cut from the archive VOD (%v)", err)
 		}
 		part.span = sp
+		part.variant = *pick
 		part.duration = offsets[last+1] - offsets[first] - part.refusedSec
 		made = append(made, part)
 		if part.refused > 0 {
@@ -894,7 +1014,7 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 		f.logger.Info("gap-fill: the archive VOD holds none of the lost spans; the archive is kept as recorded", "jobID", plan.JobID)
 		return kept("the archive VOD holds none of the lost spans")
 	}
-	if err := f.commit(plan, job, pick, made); err != nil {
+	if err := f.commit(plan, job, made); err != nil {
 		undo()
 		// Not the VOD's failure either: it was complete and every span cut.
 		plan.cutFailed = true
@@ -905,11 +1025,176 @@ func (f *twitchGapFiller) fill(ctx context.Context, plan *twitchGapFillPlan, job
 			"jobID", plan.JobID, "vodID", plan.VodID, "kind", p.span.Kind, "file", filepath.Base(p.path),
 			"seconds", math.Round(p.duration))
 	}
-	out := &gapFillOutcome{State: GapFillFilled, Spans: len(made)}
+	out = &gapFillOutcome{State: GapFillFilled, Spans: len(made)}
 	if gaps := len(plan.Spans) - len(made); gaps > 0 {
 		out.Reason = fmt.Sprintf("%d of %d spans stay gaps: the archive VOD does not hold them", gaps, len(plan.Spans))
 	}
 	return out, ""
+}
+
+// readyVodLook is a VOD readyVod found complete and trustworthy, with what a
+// look needs to cut from it.
+type readyVodLook struct {
+	start        time.Time
+	variants     []twitch.TwitchHLSVariant
+	pick         *twitch.TwitchHLSVariant
+	vod          *vodPlaylist
+	outDir, base string
+	look         *twitchGapFiller // f.forOneLook()
+}
+
+// unplaced ends a look whose VOD could not be aligned with the recording:
+// for good when their timelines disagree, until a later look when a segment
+// could not be fetched or read (a cut's kind of failure: the VOD was
+// complete).
+func (f *twitchGapFiller) unplaced(plan *twitchGapFillPlan, err error) (*gapFillOutcome, string) {
+	if errors.Is(err, errVodMisaligned) {
+		f.logger.Info("gap-fill: the archive VOD's timestamps do not line up with the recording's, so its footage cannot be placed; the archive is kept as recorded",
+			"jobID", plan.JobID, "vodID", plan.VodID)
+		return &gapFillOutcome{State: GapFillKept, Reason: errVodMisaligned.Error()}, ""
+	}
+	plan.cutFailed = true
+	return nil, fmt.Sprintf("the archive VOD could not be aligned with the recording (%v)", err)
+}
+
+// readyVod is the checks a VOD passes before anything is cut from it, the
+// same for fill and finishStaged: it is listed, no longer recording, its
+// playlist final, the archive's location known, and its timeline the
+// broadcast's (not shorter than the recording, and within gapFillDriftLimit
+// of the broadcast's length when that is known). It returns the VOD, or the
+// outcome when the VOD can never be used, or the reason it is not ready yet.
+func (f *twitchGapFiller) readyVod(ctx context.Context, plan *twitchGapFillPlan, job *database.Job) (*readyVodLook, *gapFillOutcome, string) {
+	kept := func(reason string) (*readyVodLook, *gapFillOutcome, string) {
+		return nil, &gapFillOutcome{State: GapFillKept, Reason: reason}, ""
+	}
+	wait := func(reason string) (*readyVodLook, *gapFillOutcome, string) { return nil, nil, reason }
+	start, err := time.Parse(time.RFC3339, plan.StreamStart)
+	if err != nil {
+		f.logger.Warn("gap-fill: the plan has no stream start; the archive is kept as recorded", "jobID", plan.JobID)
+		return kept("the plan has no stream start")
+	}
+	if f.findVod == nil || f.vodInfo == nil || f.vodVariants == nil || f.fetch == nil || f.mux == nil || f.startPTS == nil {
+		return wait("no Twitch service to read the archive VOD with")
+	}
+	// A fill writes each span twice over (its TS, then its MP4) onto the
+	// archive's volume — a late start of hours is tens of GB — so it waits,
+	// as the backlog does, while that volume is at disk_critical.
+	if f.diskCritical != nil && f.diskCritical() {
+		return wait(gapFillDiskFullReason)
+	}
+	if plan.VodID == "" {
+		end, _ := time.Parse(time.RFC3339, plan.EndedAt)
+		id, err := f.findVod(ctx, plan.Login, start, end)
+		if err != nil {
+			plan.unreached = true
+			return wait(fmt.Sprintf("the archive VOD lookup failed (%v)", withoutURLs(err)))
+		}
+		if id == "" {
+			// Nothing published within ArchiveVodStartTolerance of the
+			// broadcast's start is an archive: not listed yet, or gone. The
+			// plan is looked at again until its deadline and once past it, and
+			// the archive then kept as recorded with this reason (step); a
+			// later broadcast's archive is never taken in its place (PR-M3).
+			return wait("no archive VOD published within 10 minutes of the broadcast's start is listed")
+		}
+		plan.VodID = id
+	}
+	info, err := f.vodInfo(ctx, plan.VodID)
+	if err != nil {
+		if errors.Is(err, twitch.ErrSubscriberOnlyNotEntitled) {
+			return wait("the archive VOD is subscriber-only and this login has no access")
+		}
+		plan.unreached = true
+		return wait(fmt.Sprintf("the archive VOD %s could not be read (%v)", plan.VodID, withoutURLs(err)))
+	}
+	if info.IsRecording {
+		return wait("the archive VOD is still recording")
+	}
+	variants, err := f.vodVariants(ctx, plan.VodID)
+	if err != nil {
+		if errors.Is(err, twitch.ErrSubscriberOnlyNotEntitled) {
+			return wait("the archive VOD is subscriber-only and this login has no access")
+		}
+		plan.unreached = true
+		return wait(fmt.Sprintf("the archive VOD's playlist could not be read (%v)", withoutURLs(err)))
+	}
+	var pick *twitch.TwitchHLSVariant
+	for i := range variants {
+		if variants[i].Name == plan.VariantName {
+			pick = &variants[i]
+			break
+		}
+	}
+	if pick == nil {
+		pick = twitch.SelectBestVariant(variants, plan.QualityPref, plan.MaxResolution, plan.Prefer60fps)
+	}
+	if pick == nil {
+		return wait("the archive VOD offers no rendition")
+	}
+	vod, err := f.loadVodPlaylist(ctx, pick.URL)
+	if err != nil {
+		return wait(err.Error())
+	}
+	if !vod.EndList {
+		return wait("the archive VOD's playlist is not final yet")
+	}
+	segs, offsets := vod.Segs, vod.Offsets
+
+	outDir, base := gapFillOutputLocation(job)
+	if outDir == "" {
+		f.logger.Warn("gap-fill: the archive's location is unknown; it is kept as recorded", "jobID", plan.JobID)
+		return kept("the archive's location is unknown")
+	}
+	f = f.forOneLook()
+	// covered is how far into the VOD the capture's own recording should
+	// reach: the last part's exact offset and its length, or, without a
+	// timestamp or a served segment to place it by, its end against the
+	// broadcast's createdAt.
+	var covered int64
+	if last := lastCoveredPart(plan.Parts); last != nil {
+		covered = last.Cov.EndMs - start.UnixMilli()
+		if last.StartPTS != nil && last.Cov.StartMs > 0 {
+			at, err := f.stagedPartOffset(ctx, last, start, segs, offsets, outDir)
+			if err == nil {
+				covered = int64((at + last.recordedSeconds()) * 1000)
+			} else if !errors.Is(err, errAlignRefused) {
+				o, r := f.unplaced(plan, err)
+				return nil, o, r
+			}
+		}
+	}
+
+	// The mapping's premise is that the VOD runs on with the broadcast. A VOD
+	// shorter than the stretch the capture itself covered breaks it — the VOD
+	// left something out, or does not start where the broadcast did — and
+	// every cut from it would hold the wrong footage, silently. Such a VOD is
+	// not used.
+	vodMs := int64(offsets[len(offsets)-1] * 1000)
+	if covered > 0 && vodMs+gapFillTimelineSlack.Milliseconds() < covered {
+		f.logger.Info("gap-fill: the archive VOD is shorter than the capture's own recording, so its timeline cannot be placed; the archive is kept as recorded",
+			"jobID", plan.JobID, "vodID", plan.VodID, "vodSec", math.Round(float64(vodMs)/1000), "capturedSec", math.Round(float64(covered)/1000))
+		return kept("the archive VOD is shorter than the capture's own recording")
+	}
+	// The finer check (owner decision PR-R6): with the broadcast's end
+	// known, the VOD should run to that end. The drift is logged with every
+	// fill, and past gapFillDriftLimit the VOD's timeline is not the
+	// broadcast's and nothing is cut from it.
+	driftArgs := []any{"jobID", plan.JobID, "vodID", plan.VodID, "vodSec", roundTenth(float64(vodMs) / 1000)}
+	if plan.EndKnown && covered > 0 {
+		drift := time.Duration(vodMs-covered) * time.Millisecond
+		driftArgs = append(driftArgs, "broadcastSec", roundTenth(float64(covered)/1000), "driftSec", roundTenth(drift.Seconds()))
+		if drift > gapFillDriftLimit || drift < -gapFillDriftLimit {
+			f.logger.Info("gap-fill: the archive VOD's length differs from the broadcast's by more than 5 seconds, so its timeline cannot be trusted; the archive is kept as recorded", driftArgs...)
+			return kept(fmt.Sprintf("the archive VOD's length differs from the broadcast's by %.1f s", drift.Seconds()))
+		}
+	} else {
+		// The end the capture saw is not the broadcast's (an open tail, a
+		// Cancel, an outage): the VOD is longer by what the capture missed,
+		// and only the coarse check above applies.
+		driftArgs = append(driftArgs, "capturedSec", roundTenth(float64(covered)/1000), "broadcastEndKnown", false)
+	}
+	f.logger.Info("gap-fill: the archive VOD's length against the broadcast's", driftArgs...)
+	return &readyVodLook{start: start, variants: variants, pick: pick, vod: vod, outDir: outDir, base: base, look: f}, nil, ""
 }
 
 // roundTenth rounds x to a tenth, for the drift's log fields.
@@ -1021,8 +1306,14 @@ func isMutedVodSegment(u string) bool {
 // what the span has fetched so far kept meanwhile; a refusal
 // (refusedVodSegment) is tried again at once, and is the segment's lasting
 // answer once it has come gapFillSegmentAttempts times. The wait ends with
-// ctx.
+// ctx. The error names no URL (withoutURLs).
 func (f *twitchGapFiller) fetchRetry(ctx context.Context, url string) ([]byte, error) {
+	data, err := f.fetchTries(ctx, url)
+	return data, withoutURLs(err)
+}
+
+// fetchTries is fetchRetry with each error as the fetch gave it.
+func (f *twitchGapFiller) fetchTries(ctx context.Context, url string) ([]byte, error) {
 	refusals, failures := 0, 0
 	for {
 		data, err := f.fetch(ctx, url)
@@ -1055,6 +1346,29 @@ func (f *twitchGapFiller) fetchRetry(ctx context.Context, url string) ([]byte, e
 	}
 }
 
+// urlInText matches a URL inside an error's text.
+var urlInText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"]*`)
+
+// urlFreeError is an error whose text has its URLs cut out.
+type urlFreeError struct {
+	msg string
+	err error
+}
+
+func (e *urlFreeError) Error() string { return e.msg }
+func (e *urlFreeError) Unwrap() error { return e.err }
+
+// withoutURLs is err with every URL cut from its text, for a plan's reason and
+// the log: a VOD's URLs carry tokens, and a failed request quotes its own. The
+// cause is still err's, for errors.Is and errors.As. An error naming none, nil
+// included, is returned as it is.
+func withoutURLs(err error) error {
+	if err == nil || !urlInText.MatchString(err.Error()) {
+		return err
+	}
+	return &urlFreeError{msg: urlInText.ReplaceAllString(err.Error(), "<url>"), err: err}
+}
+
 // gapFillPause waits d, and reports false when ctx ended first.
 func gapFillPause(ctx context.Context, d time.Duration) bool {
 	t := time.NewTimer(d)
@@ -1084,9 +1398,9 @@ func gapFillOutputLocation(job *database.Job) (dir, base string) {
 // recorded ones as they are, a single-file archive made its one recorded part
 // — and the recovered ones in time order, renumbered, and the job's length,
 // size and first file updated to match. Only while the job is still Finished.
-func (f *twitchGapFiller) commit(plan *twitchGapFillPlan, job *database.Job, v *twitch.TwitchHLSVariant, made []recoveredPart) error {
+func (f *twitchGapFiller) commit(plan *twitchGapFillPlan, job *database.Job, made []recoveredPart) error {
 	// The recorded parts are read fresh, and the job's status is checked by
-	// ReplaceJobSegmentsIf below, in the transaction that writes them: an
+	// ReplaceJobSegmentsWithGapFillIf below, in the transaction that writes them: an
 	// operator's re-run, reset or delete that lands while the fill ran is
 	// never written over.
 	fresh, err := f.db.GetJob(job.ID)
@@ -1132,8 +1446,9 @@ func (f *twitchGapFiller) commit(plan *twitchGapFillPlan, job *database.Job, v *
 		}
 		all = append(all, keyed{key: key, seg: s})
 	}
-	fps := int(math.Round(v.FPS))
 	for _, p := range made {
+		v := p.variant
+		fps := int(math.Round(v.FPS))
 		size := p.size
 		w, h := v.Width, v.Height
 		seg := database.Segment{
@@ -1170,13 +1485,32 @@ func (f *twitchGapFiller) commit(plan *twitchGapFillPlan, job *database.Job, v *
 			bytes += *k.seg.FileSize
 		}
 	}
-	applied, err := f.db.ReplaceJobSegmentsIf(job.ID, database.StatusFinished, segs)
+	// The plan's row records the commit in the transaction that records the
+	// parts: a crash at any point after leaves both, which recoverCommit
+	// reads, and before leaves neither.
+	if plan.Commit == nil {
+		plan.Commit = &gapFillCommit{}
+	}
+	plan.Commit.Parts, plan.Commit.Dirs = len(made), nil
+	for _, p := range made {
+		if p.dir != "" {
+			plan.Commit.Dirs = append(plan.Commit.Dirs, p.dir)
+		}
+	}
+	record, err := json.Marshal(plan)
 	if err != nil {
+		plan.Commit = nil
 		return err
 	}
-	if !applied {
+	applied, err := f.db.ReplaceJobSegmentsWithGapFillIf(job.ID, database.StatusFinished, segs, string(record))
+	if err != nil || !applied {
+		plan.Commit = nil
+		if err != nil {
+			return err
+		}
 		return fmt.Errorf("the job changed while its gap-fill ran")
 	}
+	f.dropStagedPlan(job.ID)
 	// A split archive's chapter list (owner decision FE-15) was laid on the
 	// parts as they stood; the recovered parts move every point after them.
 	madePaths := make(map[string]bool, len(made))

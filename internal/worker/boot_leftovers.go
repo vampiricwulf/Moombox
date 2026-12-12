@@ -40,7 +40,10 @@ var (
 //     records a download of its own (an imported row never ran one, so its
 //     archive says nothing about this dir). Its own cleanup did not run or
 //     did not finish — the process died between the Finished write and the
-//     RemoveAll, or Windows held a handle on a file in it.
+//     RemoveAll, or Windows held a handle on a file in it;
+//   - everything but the Twitch gap footage (and an incomplete chat capture) in
+//     such a dir, when that footage is all the cleanup would have kept
+//     (pruneBesideGapFootage).
 //
 // Every deletion is logged with its path and the reason. Anything that is not
 // provable — a job row that cannot be read or is gone, an archive that is not
@@ -107,6 +110,10 @@ func (w *DownloadWorker) reclaimJobLeftovers(jobID, stagingDir string) {
 	if job == nil || job.Status != database.StatusFinished {
 		return
 	}
+	// A plan row a crash cut off from its finalize comes back from the file
+	// beside the staged footage, before anything here decides on the dir. It
+	// is due at once; the sweep's next tick looks at it.
+	w.restoreStagedPlan(job, stagingDir)
 	// decideStagingCleanup does not see a marked aside (stagedRestartAsides
 	// skips it as already muxed), which is right straight after a finalize
 	// that has just written its sibling and wrong here: one this sweep could
@@ -135,7 +142,16 @@ func (w *DownloadWorker) reclaimJobLeftovers(jobID, stagingDir string) {
 			"path", stagingDir, "archive", missing, "jobID", jobID)
 		return
 	}
-	if decideStagingCleanup(w.db, job, jobID, stagingDir).keep != removeStaging {
+	switch decideStagingCleanup(w.db, job, jobID, stagingDir).keep {
+	case removeStaging:
+	case keepStagingForGapFill:
+		if w.pruneBesideGapFootage(job, stagingDir) {
+			w.logger.Info("boot cleanup: pruned a finished job's staging directory to its Twitch gap footage",
+				"path", stagingDir, "jobID", jobID,
+				"reason", "the job is Finished with its archive on disk, and only the gap footage (and an incomplete chat capture) is still needed")
+		}
+		return
+	default:
 		return
 	}
 	if err := os.RemoveAll(stagingDir); err != nil {
@@ -145,7 +161,7 @@ func (w *DownloadWorker) reclaimJobLeftovers(jobID, stagingDir string) {
 	}
 	w.logger.Info("boot cleanup: removed a finished job's staging directory",
 		"path", stagingDir, "jobID", jobID,
-		"reason", "the job is Finished with its archive on disk, and its post-mux cleanup would have removed this directory (chat and tail complete, nothing set aside, no unmuxed part, no unused root recording, nothing a mux left out)")
+		"reason", "the job is Finished with its archive on disk, and its post-mux cleanup would have removed this directory (chat and tail complete, nothing set aside, no unmuxed part, no unused root recording, nothing a mux left out, no Twitch gap footage waiting to be added)")
 }
 
 // missingArchiveFile returns the first archive file a Finished row names that

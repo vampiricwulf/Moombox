@@ -408,9 +408,10 @@ channel is refused, and in a hand-edited file it is turned off at load.
 |---|---|---|---|
 | `false` | `true` or `false` | Next live capture | Dashboard: Add/Edit Channel → **Fill ad breaks from the archive VOD (Twitch only)** (badge **Fill ad breaks**). TUI: channel editor → **Fill ad breaks from the VOD (Twitch only)**. |
 
-After a live capture finishes, Moombox always fills footage the capture lost
-(a late start, a restart, a network outage) from the broadcast's archive VOD,
-saved as extra `- recoveredN.mp4` parts beside the archive. With this on, it
+Moombox always fills footage the capture lost (a late start, a restart, a
+network outage) from the broadcast's archive VOD, fetching it while the
+stream is live and adding it when the capture finishes, saved as extra
+`- recoveredN.mp4` parts beside the archive. With this on, it
 also fills the **ad breaks** Twitch stitched into the live stream.
 
 To do that, the capture splits into a new part at every ad break, so the

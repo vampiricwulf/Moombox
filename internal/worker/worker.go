@@ -383,6 +383,11 @@ type DownloadWorker struct {
 	// claim is released — what awaitStagingClaim waits on. Created by the
 	// first waiter, under stagingClaimMu; lazily allocated like the claims.
 	stagingClaimFreed map[string]chan struct{}
+	// gapDownloads holds, per job, the gap-fill sweep's download into its
+	// gapfill/, which every claim but the gap-fill's own stops before it is
+	// handed over (beginGapDownload, stopGapDownload). Under stagingClaimMu,
+	// so a claim and a download are judged in one step; lazily allocated.
+	gapDownloads map[string]*gapDownload
 
 	// afterExitPending holds, per job, the name of the verb an afterJobExit
 	// is running or waiting to run, so the same verb again is a no-op and a
@@ -620,6 +625,7 @@ func NewDownloadWorker(
 	// archive the import's re-mux is about to rename its copy over.
 	if orchestrator != nil {
 		orchestrator.waitArchiveRewrite = w.waitChapterImport
+		orchestrator.newGapFiller = w.newTwitchGapFiller
 		orchestrator.shuttingDown = w.shuttingDown
 		orchestrator.beginFinishing = w.beginFinishing
 		orchestrator.globalOutputDir = func() (dir string) {
@@ -647,6 +653,9 @@ func NewDownloadWorker(
 		db.OnJobDeleted(func(ev *database.JobDeleted) { w.forgetCookieRetries(ev.JobID) })
 		db.OnJobsChange(w.forgetCookieRetriesGoneFrom)
 		db.OnJobAdded(func(ev *database.JobAdded) { w.forgetCookieRetries(ev.Job.ID) })
+		// The operator's Delete takes no staging claim: it stops a gap-fill
+		// download of the job as a claim would.
+		db.OnJobDeleted(func(ev *database.JobDeleted) { w.endGapDownloadOnDelete(ev.JobID) })
 	}
 	return w
 }
@@ -1326,6 +1335,10 @@ func (w *DownloadWorker) confirmTwitchStreamInfo(ctx context.Context, login stri
 }
 
 func (w *DownloadWorker) processJob(ctx context.Context, jobID string) {
+	// kickGapFill: the run finished a live Twitch archive and its staging
+	// cleanup has run; the gap-fill sweep is woken once the run has also
+	// left the queue (Complete), so its look is not refused as running.
+	kickGapFill := false
 	defer func() {
 		// The run's chat entry ends with the run (runChatRegistry.release).
 		w.runChats.release(jobID)
@@ -1336,6 +1349,9 @@ func (w *DownloadWorker) processJob(ctx context.Context, jobID string) {
 		// to admit the channel's next backlog VOD now rather than on its
 		// heartbeat. Coalesced + non-blocking; harmless when nothing freed.
 		w.scheduler.Wake()
+		if kickGapFill {
+			w.kickGapFills(jobID)
+		}
 	}()
 	// Deferred after the Complete above, so it runs before it: Complete
 	// drops the run's user-cancel flag, and Start's recover — which used to
@@ -1682,6 +1698,7 @@ func (w *DownloadWorker) processJob(ctx context.Context, jobID string) {
 
 		w.forgetBacklogRetries(job.ID)
 		w.cleanupStagingAfterMux(job.ID, jobCtx.StagingDir)
+		kickGapFill = job.Platform == "twitch" && !job.IsVod
 		return
 	}
 }
@@ -1765,9 +1782,10 @@ func (w *DownloadWorker) cleanupStagingAfterMux(jobID, stagingDir string) {
 		// complete VOD download used to vanish (vod_supersede.go).
 		w.logger.Warn("preserving staging dir: the staging root holds a recording the finalize did not use",
 			"recording", v.unusedRoot, "path", stagingDir, "jobID", jobID)
+	case keepStagingForGapFill:
+		w.keepGapFootage(fresh, stagingDir)
 	case keepStagingForTail:
-		w.logger.Warn("preserving staging dir: recording tail incomplete; Resume will append the missing segments from the sidecar",
-			"path", stagingDir, "jobID", jobID)
+		w.warnTailKept(jobID, stagingDir)
 	case keepStagingChatOnly:
 		// Keep the chat capture, drop everything else: the media in here
 		// is already muxed into the output file, so shielding the whole
@@ -1789,9 +1807,46 @@ func (w *DownloadWorker) cleanupStagingAfterMux(jobID, stagingDir string) {
 	}
 }
 
+// keepGapFootage acts on keepStagingForGapFill after a mux: it prunes beside
+// the footage (pruneBesideGapFootage) and says what is kept. That keep answers
+// ahead of the tail keep, so an incomplete tail is reported here too.
+func (w *DownloadWorker) keepGapFootage(job *database.Job, stagingDir string) {
+	w.pruneBesideGapFootage(job, stagingDir)
+	if job.IncompleteTail {
+		w.warnTailKept(job.ID, stagingDir)
+	}
+	w.logger.Info("keeping staged Twitch gap footage: it is waiting to be added to the finished job",
+		"path", filepath.Join(stagingDir, gapFillDir),
+		"chatIncomplete", job.ChatStatus == database.ChatIncomplete, "jobID", job.ID)
+}
+
+// pruneBesideGapFootage cuts a finished job's staging down to the Twitch gap
+// footage still to be added, with the chat capture when that is incomplete, and
+// reports whether anything went. With an incomplete tail the recording is still
+// needed and nothing is pruned. The post-mux cleanup and the boot sweep share
+// it.
+func (w *DownloadWorker) pruneBesideGapFootage(job *database.Job, stagingDir string) bool {
+	if job.IncompleteTail {
+		return false
+	}
+	pruned, err := pruneToGapFill(stagingDir, job.ChatStatus == database.ChatIncomplete)
+	if err != nil {
+		w.logger.Warn("failed to prune staging dir down to the Twitch gap footage",
+			"path", stagingDir, "jobID", job.ID, "err", err)
+	}
+	return pruned
+}
+
+// warnTailKept is the line for staging kept for an incomplete tail.
+func (w *DownloadWorker) warnTailKept(jobID, stagingDir string) {
+	w.logger.Warn("preserving staging dir: recording tail incomplete; Resume will append the missing segments from the sidecar",
+		"path", stagingDir, "jobID", jobID)
+}
+
 // stagingKeep is what decideStagingCleanup concluded about a finalized job's
 // staging directory: delete it (removeStaging), keep all of it for one of five
-// reasons, or prune it down to the chat capture.
+// reasons, or prune it down to the Twitch gap footage still to be added or to
+// the chat capture.
 type stagingKeep int
 
 const (
@@ -1800,20 +1855,21 @@ const (
 	keepStagingForUnmuxedPart
 	keepStagingForUnusedRoot
 	keepStagingForMuxGaps
+	keepStagingForGapFill
 	keepStagingForTail
 	keepStagingChatOnly
 )
 
 // expires reports whether the orphan sweep's age rule
 // (incompleteStagingExpired) lifts this keep: only the tail and chat keeps
-// expire; the four media keeps hold captured media that exists nowhere else
+// expire; the five media keeps hold media that can exist nowhere else
 // and never do (jobNeedsStaging).
 func (k stagingKeep) expires() bool {
 	switch k {
 	case keepStagingForTail, keepStagingChatOnly:
 		return true
 	case removeStaging, keepStagingForAsides, keepStagingForUnmuxedPart,
-		keepStagingForUnusedRoot, keepStagingForMuxGaps:
+		keepStagingForUnusedRoot, keepStagingForMuxGaps, keepStagingForGapFill:
 		return false
 	}
 	return false
@@ -1835,7 +1891,7 @@ type stagingVerdict struct {
 // never on a looser copy of them. The shields are checked in the order the
 // cleanup has always checked them, so the Warn an operator reads names the
 // first that holds. fresh may be nil (the row read failed or the row is
-// gone): the tail and chat shields then do not apply, as they never did.
+// gone): the gap-footage, tail and chat shields then do not apply.
 // The orphan sweep derives its shield from this verdict (jobNeedsStaging),
 // lifting the expiring keeps on its age rule — so those two must stay LAST
 // here: a keep added after them could be hidden behind an expired one.
@@ -1857,6 +1913,13 @@ func decideStagingCleanup(db *database.Database, fresh *database.Job, jobID, sta
 	// read the same answer (W30-A11).
 	if gaps := stagedMuxGaps(stagingDir); len(gaps) > 0 {
 		return stagingVerdict{keep: keepStagingForMuxGaps, gaps: gaps}
+	}
+	// Twitch footage fetched early from the archive VOD, which may be gone by
+	// now, and not yet added to the job (stagedGapFootage). After the media
+	// keeps, because the cleanup prunes to it. Only a Finished job can still
+	// take it; any other row's staging goes by the rules above and below.
+	if fresh != nil && fresh.Status == database.StatusFinished && stagedGapFootage(stagingDir) {
+		return stagingVerdict{keep: keepStagingForGapFill}
 	}
 	if fresh != nil && fresh.IncompleteTail {
 		return stagingVerdict{keep: keepStagingForTail}
@@ -1892,10 +1955,17 @@ func decideStagingCleanup(db *database.Database, fresh *database.Job, jobID, sta
 // failures are collected, not fatal — the first is returned for the caller to
 // log, and anything that could not be removed simply stays.
 func keepOnlyChatCapture(dir string) error {
+	_, err := pruneStaging(dir, false, true)
+	return err
+}
+
+// pruneStaging deletes everything under a staging dir except gapfill/ at its
+// root (keepGap) and the chat capture at any depth (keepChat). pruned reports
+// whether anything went.
+func pruneStaging(dir string, keepGap, keepChat bool) (pruned bool, firstErr error) {
 	if dir == "" {
-		return nil
+		return false, nil
 	}
-	var firstErr error
 	note := func(err error) {
 		if firstErr == nil {
 			firstErr = err
@@ -1914,6 +1984,10 @@ func keepOnlyChatCapture(dir string) error {
 		survived := false
 		for _, e := range entries {
 			child := filepath.Join(path, e.Name())
+			if keepGap && path == dir && e.Name() == gapFillDir {
+				survived = true
+				continue
+			}
 			if e.IsDir() {
 				if prune(child) {
 					survived = true
@@ -1925,19 +1999,21 @@ func keepOnlyChatCapture(dir string) error {
 				}
 				continue
 			}
-			if isChatCaptureFile(e.Name()) {
+			if keepChat && isChatCaptureFile(e.Name()) {
 				survived = true
 				continue
 			}
 			if err := os.Remove(child); err != nil {
 				note(err)
 				survived = true
+			} else {
+				pruned = true
 			}
 		}
 		return survived
 	}
 	prune(dir)
-	return firstErr
+	return pruned, firstErr
 }
 
 // isChatCaptureFile reports whether a staging file belongs to the chat

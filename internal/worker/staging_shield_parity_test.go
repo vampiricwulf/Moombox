@@ -15,8 +15,8 @@ import (
 // orphan sweep's jobNeedsStaging must shield a Finished job's staging
 // exactly when cleanupStagingAfterMux's decideStagingCleanup keeps it,
 // except that the tail and chat keeps expire on the one age rule
-// (incompleteStagingExpired) while the four media keeps never do. Every
-// subset of the six shields, fresh and aged, on disk as the cleanup would
+// (incompleteStagingExpired) while the five media keeps never do. Every
+// subset of the seven shields, fresh and aged, on disk as the cleanup would
 // meet it.
 //
 // Mutants: putting a media keep under the age rule (stagingKeep.expires), or
@@ -29,6 +29,7 @@ func TestJobNeedsStagingMatchesTheCleanupVerdict(t *testing.T) {
 		shUnmuxedPart
 		shUnusedRoot
 		shMuxGap
+		shGapFill
 		shTail
 		shChat
 		shAll = 1<<iota - 1
@@ -52,9 +53,9 @@ func TestJobNeedsStagingMatchesTheCleanupVerdict(t *testing.T) {
 	_, db := testWorkerSetup(t)
 	for set := 0; set <= shAll; set++ {
 		for ageName, updated := range ages {
-			name := fmt.Sprintf("shields=%06b/%s", set, ageName)
+			name := fmt.Sprintf("shields=%07b/%s", set, ageName)
 			t.Run(name, func(t *testing.T) {
-				jobID := fmt.Sprintf("j%02d%s", set, ageName)
+				jobID := fmt.Sprintf("j%03d%s", set, ageName)
 				dir := filepath.Join(t.TempDir(), jobID)
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					t.Fatal(err)
@@ -84,6 +85,9 @@ func TestJobNeedsStagingMatchesTheCleanupVerdict(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				if set&shGapFill != 0 {
+					stageSpan(t, dir, stagedSpan{Span: lostSpan(1_000, 9_000)}, "gap footage")
+				}
 				job := &database.Job{ID: jobID, Status: database.StatusFinished, UpdatedAt: updated,
 					IncompleteTail: set&shTail != 0}
 				if set&shChat != 0 {
@@ -109,16 +113,16 @@ func TestJobNeedsStagingMatchesTheCleanupVerdict(t *testing.T) {
 				// Mutant: decideStagingCleanup checking the tail (or chat)
 				// keep ahead of a media keep — the aged rows with both read
 				// false here.
-				const mediaShields = shAside | shUnmuxedPart | shUnusedRoot | shMuxGap
+				const mediaShields = shAside | shUnmuxedPart | shUnusedRoot | shMuxGap | shGapFill
 				oracle := set&mediaShields != 0 || (set&(shTail|shChat) != 0 && ageName == "fresh")
 				if got != oracle {
-					t.Errorf("jobNeedsStaging = %v, the shield set %06b (aged %v) wants %v — a never-expiring keep is checked after an expiring one", got, set, ageName == "aged", oracle)
+					t.Errorf("jobNeedsStaging = %v, the shield set %07b (aged %v) wants %v — a never-expiring keep is checked after an expiring one", got, set, ageName == "aged", oracle)
 				}
 				// Each shield on its own must actually shield (fresh), so the
 				// parity above cannot pass on two functions that both see
 				// nothing.
 				if ageName == "fresh" && set != 0 && v.keep == removeStaging {
-					t.Errorf("decideStagingCleanup kept nothing for shields %06b — the fixture built no shield", set)
+					t.Errorf("decideStagingCleanup kept nothing for shields %07b — the fixture built no shield", set)
 				}
 				// Never for a job that is not Finished.
 				job.Status = database.StatusError

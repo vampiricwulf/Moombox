@@ -532,7 +532,7 @@ func TestMuxedTwitchCaptureThatLacksNothingDropsAStaleGapFillRow(t *testing.T) {
 	if j == nil || j.Status != database.StatusFinished {
 		t.Fatalf("muxed row = %v (error %q), want Finished", statusOf(j), errorOf(j))
 	}
-	if st := TwitchGapFillStateOf(db, j); st != nil {
+	if st := TwitchGapFillStateOf(db, j, ""); st != nil {
 		t.Errorf("gapFill = %+v after a Mux that lacks nothing, want none: the earlier archive's outcome", *st)
 	}
 	if g, _ := db.GetGapFill(id); g != nil {

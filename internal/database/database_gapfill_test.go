@@ -73,3 +73,46 @@ func TestReplaceJobSegmentsIf(t *testing.T) {
 		t.Errorf("missing row: applied %v, err %v; want not applied", ok, err)
 	}
 }
+
+// TestReplaceJobSegmentsWithGapFillIf: the plan is written with the parts, in
+// the one transaction: an applied replace writes it over the row's plan (its
+// next look untouched), a refused one writes neither, and a job with no row
+// gets none.
+//
+// Mutants: the plan written outside the status check (the refused replace
+// changes it); an upsert in place of the update (a row is made for k).
+func TestReplaceJobSegmentsWithGapFillIf(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	for _, id := range []string{"j", "k"} {
+		if _, err := db.AddJob(&Job{ID: id, VideoID: id, Platform: "twitch", Status: StatusFinished}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SaveGapFill(GapFill{JobID: "j", Plan: "{}", NextCheckAt: "2026-10-01T12:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	segs := []Segment{{SegmentIndex: 0, Filename: "a.mp4", FilePath: "/x/a.mp4"}}
+	if ok, err := db.ReplaceJobSegmentsWithGapFillIf("j", StatusFinished, segs, `{"commit":1}`); err != nil || !ok {
+		t.Fatalf("applied %v, err %v", ok, err)
+	}
+	if g, _ := db.GetGapFill("j"); g == nil || g.Plan != `{"commit":1}` || g.NextCheckAt != "2026-10-01T12:00:00Z" {
+		t.Errorf("row %+v, want the plan written and the next look kept", g)
+	}
+	db.UpdateJobFields("j", map[string]any{"status": StatusDownloading})
+	if ok, _ := db.ReplaceJobSegmentsWithGapFillIf("j", StatusFinished, segs, `{"commit":2}`); ok {
+		t.Error("a moved row's replace applied")
+	}
+	if g, _ := db.GetGapFill("j"); g == nil || g.Plan != `{"commit":1}` {
+		t.Errorf("row %+v after a refused replace, want it unchanged", g)
+	}
+	if ok, err := db.ReplaceJobSegmentsWithGapFillIf("k", StatusFinished, segs, `{"commit":1}`); err != nil || !ok {
+		t.Fatalf("k: applied %v, err %v", ok, err)
+	}
+	if g, _ := db.GetGapFill("k"); g != nil {
+		t.Errorf("a row was made for k: %+v", g)
+	}
+}

@@ -118,7 +118,7 @@ func muxOfAFinishedTwitchJobKeepsItsPendingGapFill(t *testing.T, interrupted boo
 	if j == nil || j.Status != database.StatusFinished || len(j.Segments) != 2 {
 		t.Fatalf("muxed row = %v (error %q) with %d parts, want Finished with the leftover part recorded", statusOf(j), errorOf(j), len(j.Segments))
 	}
-	if st := TwitchGapFillStateOf(db, j); st == nil || st.State != GapFillPending || st.Spans != 1 {
+	if st := TwitchGapFillStateOf(db, j, ""); st == nil || st.State != GapFillPending || st.Spans != 1 {
 		t.Fatalf("gapFill = %+v after the Mux of a Finished job, want its plan still pending", st)
 	}
 

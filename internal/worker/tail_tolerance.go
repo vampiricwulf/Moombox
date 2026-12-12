@@ -428,6 +428,8 @@ func (w *DownloadWorker) cleanClearedTailStaging(jobID, stagingDir string) strin
 		return "kept: the staging root holds a recording the finalize did not use"
 	case keepStagingForMuxGaps:
 		return "kept: a mux could not carry a staged recording whole"
+	case keepStagingForGapFill:
+		return "pruned to the Twitch gap footage waiting to be added to the job"
 	case keepStagingForTail:
 		return "kept: the row is flagged incomplete again"
 	case keepStagingChatOnly:

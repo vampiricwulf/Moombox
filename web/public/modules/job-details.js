@@ -4,6 +4,14 @@
  */
 import { cookieRetry, cookieRetryText, canResumeJob, streamUrl, isImportPlaceholderId, serverErrorMessage, liveEdgeText, gapFillText, latencyText, setAsideArchiveText, unusedRecordingText, pendingAutoAction, pendingAutoActionText, isAwaitingProcessing, CANCEL_STATUSES, REINIT_STATUSES, MUX_STATUSES, MUX_PARTS_STATUSES, DELETE_STATUSES, TRIM_STATUSES, chatStatusVariant } from "./utils.js";
 
+/**
+ * The most often a running capture's gap-fill progress is read for one job
+ * and status: GET /api/jobs/{id} reads staging off the disk, and the dialog
+ * is updated many times a second. The TUI's twin is gapFillAskInterval
+ * (internal/tui/app_update.go).
+ */
+const GAP_FILL_REASK_MS = 10_000;
+
 /** A running trim's progress as the whole percentage its bar shows. */
 function trimPercent(progress) {
   const n = Number(progress);
@@ -214,6 +222,7 @@ export class JobDetailsController {
    * @returns {Promise<boolean>}
    */
   async _fetchStagingFields(jobId) {
+    this._stampStagingAsk(jobId);
     try {
       const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { cache: "no-store" });
       if (!response.ok) return false;
@@ -471,8 +480,16 @@ export class JobDetailsController {
     // The latency mode and the chat offset it suggests (owner ruling RV-19),
     // learnt at a capture's first extraction, so a row can gain it live.
     this.syncTextRow(content, "latency", "Latency:", latencyText(job));
-    if (job.gapFill?.state === "pending" && this.app.selectedJobId === job.id) {
-      this._fetchStagingFields(job.id);
+    // The state moves on the server: a pending plan ends, and a running
+    // capture's list of wanted stretches appears (often minutes in) and then
+    // fills. Only the enriched job reads it off the disk, and this runs on
+    // every progress frame, so each ask waits GAP_FILL_REASK_MS for a status.
+    if (this.app.selectedJobId === job.id) {
+      const recording = job.status === "Downloading" && job.platform === "twitch" && !job.isVod;
+      const state = job.gapFill?.state;
+      if (state === "pending" || state === "fetching" || (recording && !job.gapFill)) {
+        this._refreshGapFill(job);
+      }
     }
 
     // Update speed if present
@@ -1344,6 +1361,27 @@ export class JobDetailsController {
     } catch {
       // Non-critical — job will sync via WebSocket
     }
+  }
+
+  /**
+   * Note that the enriched job was asked for jobId under its current status,
+   * for _refreshGapFill's limit. Every ask counts, the open's included.
+   */
+  _stampStagingAsk(jobId) {
+    const job = this.app.jobs.find((j) => j.id === jobId) ||
+      this.app.archivedJobs.find((j) => j.id === jobId);
+    if (job) this._stagingAsk = { key: `${jobId}\u0000${job.status}`, at: Date.now() };
+  }
+
+  /**
+   * Ask the enriched job again for a gap-fill that can still change, unless it was asked
+   * for under this status less than GAP_FILL_REASK_MS ago. A status change
+   * is asked by _refreshFactsOnStatusChange, outside this limit.
+   */
+  _refreshGapFill(job) {
+    const last = this._stagingAsk;
+    if (last && last.key === `${job.id}\u0000${job.status}` && Date.now() - last.at < GAP_FILL_REASK_MS) return;
+    this._fetchStagingFields(job.id);
   }
 
   /**

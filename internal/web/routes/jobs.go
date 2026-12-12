@@ -58,10 +58,10 @@ type jobWithStaging struct {
 	// no age rule, and the only place that says so once the job's in-memory
 	// log is gone. Never null.
 	MuxGaps []worker.MuxGap `json:"muxGaps"`
-	// GapFill is a Finished live Twitch job's archive-VOD gap-fill (owner
-	// decisions D17, PR-R5): pending with its spans and deadline, then
-	// filled or kept and why (worker.TwitchGapFillStateOf). Absent for a job
-	// that has none.
+	// GapFill is a live Twitch job's archive-VOD gap-fill (owner decisions
+	// D17, PR-R5): while it records, how many missed stretches are fetched;
+	// once Finished, pending with its spans and deadline, then filled or kept
+	// and why (worker.TwitchGapFillStateOf). Absent for a job that has none.
 	GapFill *worker.GapFillState `json:"gapFill,omitempty"`
 	// UnusedRootRecording names the recording a Finished job's staging root
 	// still holds that the archive was not made from (worker.ScanUnusedRoot,
@@ -96,7 +96,7 @@ func enrichJob(db *database.Database, job *database.Job, stagingBase, outputDir,
 		KeptChatSidecar: report.KeptChatSidecar,
 		UnmuxedParts:    jobverbs.MuxNeedsUnmuxedParts(job.Status) && worker.HasUnmuxedParts(db, stagingBase, job.ID),
 		MuxGaps:         worker.ScanMuxGaps(stagingBase, job.ID),
-		GapFill:         worker.TwitchGapFillStateOf(db, job),
+		GapFill:         worker.TwitchGapFillStateOf(db, job, stagingBase),
 
 		UnusedRootRecording: worker.ScanUnusedRoot(db, stagingBase, job),
 		SetAsideArchives:    worker.ScanSetAsideArchives(job, outputDir, outputTemplate),
