@@ -52,9 +52,21 @@ type stagedSpan struct {
 	Bytes       int64   `json:"bytes"`            // media length this record vouches for
 	Duration    float64 `json:"duration"`
 	RefusedSec  float64 `json:"refusedSec,omitempty"`
-	Muted       int     `json:"muted,omitempty"`
-	MuxFails    int     `json:"muxFails,omitempty"`
-	Complete    bool    `json:"complete,omitempty"`
+	// Refused are the VOD ranges [from, to) of the segments left out of the
+	// media because the VOD refuses them, adjacent ones merged (fetchSpan).
+	// The stretch's chat drops the comments inside them and closes those the
+	// mux closes (placeStretchChat).
+	Refused [][2]float64 `json:"refused,omitempty"`
+	// MediaFromSec is the VOD offset of the first segment written to the
+	// media, time 0 of the part it becomes (mediaBase). 0 in a record staged
+	// before it was kept, or with no media yet.
+	MediaFromSec float64 `json:"mediaFromSec,omitempty"`
+	// ChatToSec is the VOD offset the stretch's chat file (stagedChatName)
+	// covers to; 0 when it has none.
+	ChatToSec float64 `json:"chatToSec,omitempty"`
+	Muted     int     `json:"muted,omitempty"`
+	MuxFails  int     `json:"muxFails,omitempty"`
+	Complete  bool    `json:"complete,omitempty"`
 	// Added: the job has this footage; what is left here only waits to be
 	// removed (removeAddedSpans).
 	Added bool `json:"added,omitempty"`

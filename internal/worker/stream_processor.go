@@ -68,6 +68,9 @@ type StreamProcessResult struct {
 	TwitchVariant        *twitch.TwitchHLSVariant
 	TwitchChatDownloader *twitch.ChatDownloader
 	TwitchVodChatDl      *twitch.VodChatDownloader
+	// TwitchDownloadChat is download_chat as a live capture's start read it,
+	// the reading that started its chat capture (TwitchVariantInfo.DownloadChat).
+	TwitchDownloadChat bool
 	// TwitchVodRecording marks a Twitch VOD that VideoMetadata reported still
 	// recording (twitch.TwitchVodInfo.IsRecording) when the job was set up:
 	// its thumbnail and length are re-read once the download ends.

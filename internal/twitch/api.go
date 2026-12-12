@@ -82,6 +82,20 @@ var ErrPersistedQueryNotFound = errors.New(persistedQueryNotFoundMsg)
 
 const persistedQueryNotFoundMsg = "PersistedQueryNotFound"
 
+// ErrIntegrityRefused is what a GQL call returns (wrapped) when Twitch refuses
+// it for failing its client-integrity check. Measured 2026-12-11: every
+// anonymous VideoCommentsByOffsetOrCursor request by CURSOR answers
+// `{"errors":[{"message":"failed integrity check",…,"extensions":{"code":
+// "IntegrityCheckFailed"}}],"data":{"video":{…,"comments":null}}}`, while the
+// same request by offset is served. vodCommentPager reads it as "page by
+// offset from here on".
+var ErrIntegrityRefused = errors.New("twitch refused the request: failed integrity check")
+
+const (
+	integrityCheckFailedCode = "IntegrityCheckFailed"
+	integrityCheckFailedMsg  = "failed integrity check"
+)
+
 // errStreamSlotUnavailable is a per-channel TRANSIENT failure inside an
 // otherwise-successful batch (that channel's StreamMetadata element carried
 // a GQL error or null data). Distinct from ErrChannelNotFound so the
@@ -497,10 +511,18 @@ func (a *API) parseGQLBody(opName string, respData []byte) (json.RawMessage, err
 	if len(respData) > 0 && respData[0] == '{' {
 		var errCheck struct {
 			Errors []struct {
-				Message string `json:"message"`
+				Message    string `json:"message"`
+				Extensions struct {
+					Code string `json:"code"`
+				} `json:"extensions"`
 			} `json:"errors"`
 		}
 		if json.Unmarshal(respData, &errCheck) == nil && len(errCheck.Errors) > 0 {
+			for _, e := range errCheck.Errors {
+				if e.Extensions.Code == integrityCheckFailedCode || e.Message == integrityCheckFailedMsg {
+					return nil, fmt.Errorf("gql error (%s): %w", opLabel(opName), ErrIntegrityRefused)
+				}
+			}
 			msg := errCheck.Errors[0].Message
 			if msg == "" {
 				msg = "unknown error"

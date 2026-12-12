@@ -122,7 +122,7 @@ group_entries() {
 	youtube-auth) printf 'internal/youtube\tTestLiveAuthenticatedAccountProbe,TestLivePremiumVerdict,TestLiveMembershipTabParses\n' ;;
 	youtube) printf 'internal/youtube\tTestLivePublicExtraction,TestLiveLoginMarkersPresent,TestLiveAuthenticatedAccountProbe,TestLivePremiumVerdict,TestLiveMembershipTabParses,TestLiveFormatURLServes\n' ;;
 	twitch)
-		printf 'internal/twitch\tTestLiveAuthenticatedTokenValidate,TestLiveTwitchMasterPlaylistParses,TestLivePlaybackTokenShape,TestLiveOfflineChannelPlaybackToken\n'
+		printf 'internal/twitch\tTestLiveAuthenticatedTokenValidate,TestLiveTwitchMasterPlaylistParses,TestLivePlaybackTokenShape,TestLiveOfflineChannelPlaybackToken,TestLiveTwitchVodChatPagesPastTheFirstPage\n'
 		printf 'internal/worker\tTestLiveTwitchVodAlignsWithLive\n'
 		;;
 	cookies)

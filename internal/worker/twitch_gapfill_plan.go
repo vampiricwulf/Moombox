@@ -367,6 +367,9 @@ func (w *DownloadWorker) twitchMuxVariant(job *database.Job, jobCtx *JobContext)
 	if jobCtx.Config != nil {
 		variant.MaxResolution, variant.Prefer60fps = jobCtx.Config.MaxVideoResolution, jobCtx.Config.Prefer60fps
 	}
+	// The capture's own chat setting, as its early fetch recorded it; today's
+	// config is not what the capture ran on.
+	_, variant.DownloadChat = readWanted(jobCtx.StagingDir)
 	w.readConfig(func(c *config.MoomboxConfig) {
 		variant.GapFillAdBreaks = twitchChannelGapFillAdBreaks(c.Channels, login)
 	})

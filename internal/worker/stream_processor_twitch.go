@@ -906,6 +906,7 @@ func (sp *StreamProcessor) processTwitchLive(ctx context.Context, job *database.
 		TwitchStreamInfo:     streamInfo,
 		TwitchVariant:        variant,
 		TwitchChatDownloader: twitchChatDl,
+		TwitchDownloadChat:   liveDownloadChat,
 	}, nil
 }
 

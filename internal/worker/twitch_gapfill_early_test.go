@@ -57,6 +57,9 @@ type earlyRig struct {
 	probeFails int             // the first this many reads of a part's timestamp fail
 	online     bool
 	critical   bool
+	chat       *bool // the capture's download_chat; nil leaves it unknown
+	// edgeTimer replaces the fetcher's edge-chat timer when set.
+	edgeTimer func(d time.Duration) (<-chan time.Time, func() bool)
 }
 
 func newEarlyRig(t *testing.T) *earlyRig {
@@ -183,7 +186,7 @@ func (r *earlyRig) begin(t *testing.T) {
 	t.Helper()
 	job := &database.Job{ID: "tw_early", Platform: "twitch", StreamStartTime: r.start.Format(time.RFC3339)}
 	jobCtx := &JobContext{Job: job, StagingDir: r.dir, Logger: r.jlog}
-	v := &TwitchVariantInfo{Name: "chunked", ChannelLogin: "streamer", QualityPref: "720p60"}
+	v := &TwitchVariantInfo{Name: "chunked", ChannelLogin: "streamer", QualityPref: "720p60", DownloadChat: r.chat}
 	r.e = newEarlyGapFetcher(r.f, jobCtx, v, r.start)
 	r.e.now = func() time.Time {
 		r.mu.Lock()
@@ -202,6 +205,9 @@ func (r *earlyRig) begin(t *testing.T) {
 			return on(d)
 		}
 		return true
+	}
+	if r.edgeTimer != nil {
+		r.e.timer = r.edgeTimer
 	}
 	r.e.begin(context.Background())
 	t.Cleanup(r.e.stop)
@@ -336,9 +342,9 @@ func TestEarlyFetchTakesTheOpeningThenALaterHole(t *testing.T) {
 		t.Errorf("hole VOD range %v-%v, want 143-165", hole.VodFromSec, hole.VodToSec)
 	}
 
-	var wanted []gapSpan
+	var wanted wantedFile
 	data, err := os.ReadFile(filepath.Join(r.dir, gapFillDir, "wanted.json"))
-	if err != nil || json.Unmarshal(data, &wanted) != nil || len(wanted) != 2 {
+	if err != nil || json.Unmarshal(data, &wanted) != nil || len(wanted.Spans) != 2 {
 		t.Errorf("wanted.json = %s (%v), want two spans", data, err)
 	}
 	if !r.logged(earlyStartedMsg) || !r.logged(earlyDoneMsg) {

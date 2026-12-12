@@ -464,13 +464,13 @@ func (rec *gqlAuthRecorder) authHeaders() []string {
 	return append([]string(nil), rec.seen...)
 }
 
-// vodCommentPage renders one VideoCommentsByOffsetOrCursor response carrying a
+// vodCommentPageReply renders one VideoCommentsByOffsetOrCursor response carrying a
 // single comment at the given offset. The edge carries a cursor of "cur-<id>"
 // — since T1-3 (vod_chat_paging_test.go) the paging loop advances by the last
 // edge's cursor, not its offset, so a page without one now reads as the end
 // of the VOD and TestVodChatReadsTokenPerPage's second page would never be
 // requested.
-func vodCommentPage(id string, offsetSeconds int, hasNext bool) string {
+func vodCommentPageReply(id string, offsetSeconds int, hasNext bool) string {
 	next := "false"
 	if hasNext {
 		next = "true"
@@ -490,8 +490,8 @@ func vodCommentPage(id string, offsetSeconds int, hasNext bool) string {
 // page rather than the one captured at construction.
 func TestVodChatReadsTokenPerPage(t *testing.T) {
 	rec := startGQLRecorder(t,
-		vodCommentPage("comment-1", 10, true),
-		vodCommentPage("comment-2", 20, false),
+		vodCommentPageReply("comment-1", 10, true),
+		vodCommentPageReply("comment-2", 20, false),
 	)
 
 	vcd := NewVodChatDownloader(NewAPI(&testLogger{}), VodChatOptions{
@@ -519,7 +519,7 @@ func TestVodChatReadsTokenPerPage(t *testing.T) {
 // TestVodChatNilGetterSendsNoAuthorization: a nil getter is an anonymous
 // comment fetch, exactly as an empty token was.
 func TestVodChatNilGetterSendsNoAuthorization(t *testing.T) {
-	rec := startGQLRecorder(t, vodCommentPage("comment-1", 10, false))
+	rec := startGQLRecorder(t, vodCommentPageReply("comment-1", 10, false))
 
 	vcd := NewVodChatDownloader(NewAPI(&testLogger{}), VodChatOptions{
 		VodID:      "vod-1",

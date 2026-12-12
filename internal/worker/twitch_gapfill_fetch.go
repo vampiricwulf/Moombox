@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/vampiricwulf/Moombox/internal/engine"
 )
@@ -81,9 +82,9 @@ type spanFetchOpts struct {
 
 // fetchSpan downloads s's segments from pl into its staging directory, one at
 // a time from where the record says it stopped. Each segment's media and the
-// record's NextSec, Duration, Muted, MapURI and RefusedSec are written
-// together (media first, then the record), so a stop or crash at any point
-// leaves a record that agrees with its media.
+// record's NextSec, Duration, Muted, MapURI, MediaFromSec, RefusedSec and
+// Refused are written together (media first, then the record), so a stop or
+// crash at any point leaves a record that agrees with its media.
 //
 // A playlist that does not reach the span's end yet (no ENDLIST) is taken as
 // far as it goes and the span is left incomplete; so is a fetch that stopped.
@@ -143,17 +144,22 @@ func (f *twitchGapFiller) fetchSpan(ctx context.Context, s *stagedSpan, pl *vodP
 			if err := s.update(func() {
 				s.NextSec = pl.Offsets[idx+1]
 				s.RefusedSec += seg.Duration
+				s.Refused = addRefusedRange(s.Refused, pl.Offsets[idx], pl.Offsets[idx+1])
 			}); err != nil {
 				return err
 			}
 			continue
 		}
+		first := s.Bytes == 0
 		if err := s.appendMedia(data); err != nil {
 			return err
 		}
 		if err := s.update(func() {
 			s.NextSec = pl.Offsets[idx+1]
 			s.Duration += seg.Duration
+			if first {
+				s.MediaFromSec = pl.Offsets[idx]
+			}
 			if isMutedVodSegment(seg.URL) {
 				s.Muted++
 			}
@@ -195,4 +201,15 @@ func (s *stagedSpan) update(change func()) error {
 		return err
 	}
 	return nil
+}
+
+// addRefusedRange is ranges with [from, to) added, merged into the last range
+// when it ends where this one starts: refused segments are met in order.
+func addRefusedRange(ranges [][2]float64, from, to float64) [][2]float64 {
+	if n := len(ranges); n > 0 && from-ranges[n-1][1] <= vodSegmentSlack {
+		out := slices.Clone(ranges)
+		out[n-1][1] = to
+		return out
+	}
+	return append(slices.Clone(ranges), [2]float64{from, to})
 }

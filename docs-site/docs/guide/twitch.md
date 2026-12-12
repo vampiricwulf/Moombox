@@ -204,6 +204,22 @@ split. Moombox fills what is missing from the broadcast's archive VOD
 - **Where a stretch goes** is worked out from the video's own timestamps,
   not from the stream's start time, which can be seconds off. A VOD whose
   timestamps do not line up with your recording is not used.
+- **Chat comes with the footage.** If the channel's chat is being saved
+  ([`downloader.download_chat`](../configuration/downloader.md#downloaderdownload_chat)),
+  each recovered part also gets the chat replay of its stretch, saved beside
+  the part as `<name> - recoveredN.chat.json` and placed on the replay's
+  one-second grid. A stretch that is only partly recovered gets the chat of
+  the footage it holds. While the VOD is still recording, its newest 2 minutes of
+  chat are not trusted to be complete yet (comments were measured arriving
+  within about 2 minutes of the end; the margin is a precaution), so that
+  part of a stretch is fetched again later. After the stream, fetching the
+  stretches' chat gets up to 3 minutes each time Moombox tries to add them
+  (3 minutes for each part cut straight from the VOD); a stretch is then
+  added with the chat it has, and a part cut from the VOD with none. If a segment of the VOD is
+  refused, 10 seconds or more of footage is lost from the part, so the chat
+  of that time is left out and later chat moves back to match. A chat
+  problem never stops or delays the video. The recording's own chat file
+  stays with the recording.
 
 - **What is filled:** the opening, if recording started more than 1 minute
   after the broadcast did; each hole between parts wider than 3 seconds;
@@ -380,6 +396,12 @@ records:
 
 **VODs** — chat replay is downloaded from Twitch's comment history for the
 video, page by page, and resumes where it stopped if interrupted.
+
+VOD chat downloads in full without a signed-in Twitch session. Twitch refuses
+that session-less request for the next page of chat ("failed integrity
+check"), so Moombox asks for the next page by time instead, and resumes the
+same way. In a second with a very large number of messages, the messages
+past the first page of that second can be missed.
 
 **Emotes** — when the chat is done, Moombox adds the channel's
 **7TV**, **BetterTTV** and **FrankerFaceZ** emote sets to the chat file, so

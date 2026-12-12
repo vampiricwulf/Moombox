@@ -1706,9 +1706,13 @@ func (o *DownloadOrchestrator) finalizeMultiSegmentJob(ctx context.Context, jobC
 			break
 		}
 	}
-	if anyPartChat && segments[0].ChatFile != "" {
-		updates["chat_file"] = segments[0].ChatFile
-		updates["chat_filename"] = filepath.Join(filepath.Dir(relBase), filepath.Base(segments[0].ChatFile))
+	// A gap-fill's recovered part is never the job's chat (as it is never
+	// its output_file in the gap-fill commit): the job chat follows the
+	// first recorded part, which after a late-start fill is not segments[0].
+	chatPart := firstRecordedPart(segments)
+	if anyPartChat && chatPart.ChatFile != "" {
+		updates["chat_file"] = chatPart.ChatFile
+		updates["chat_filename"] = filepath.Join(filepath.Dir(relBase), filepath.Base(chatPart.ChatFile))
 		updates["chat_status"] = chatFileStatus(jobCtx)
 	}
 
