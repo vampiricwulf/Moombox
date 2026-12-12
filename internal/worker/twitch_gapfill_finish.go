@@ -41,18 +41,28 @@ const gapPlanFile = "plan.json"
 // before the others are added without it, once the 24-hour wait is over.
 const gapFillMuxAttempts = 3
 
-// writeStagedPlan saves p as gapfill/plan.json, only when gapfill/ exists:
-// without staged footage the row alone is the plan.
+// writeStagedPlan saves p as gapfill/plan.json, making gapfill/ when there is
+// none: a plan with nothing staged (only the open tail to fill) still needs
+// the file, or a crash during the mux leaves the boot re-mux nothing to plan
+// from. A lone plan.json is no footage (stagedGapFootage counts span
+// directories), so the cleanup removes it with the staging. A staging
+// directory that is gone is not made again. A removal cut short is finished
+// first, as writeWantedSpans does.
 func writeStagedPlan(stagingDir string, p *twitchGapFillPlan) error {
-	root := filepath.Join(stagingDir, gapFillDir)
-	if _, err := os.Stat(root); err != nil {
+	if _, err := os.Stat(stagingDir); err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
 	if gapFillDone(stagingDir) {
-		return nil // only waiting to be removed
+		if err := finishGapRemoval(stagingDir); err != nil {
+			return err
+		}
+	}
+	root := filepath.Join(stagingDir, gapFillDir)
+	if err := os.Mkdir(root, 0o755); err != nil && !os.IsExist(err) {
+		return err
 	}
 	data, err := json.Marshal(p)
 	if err != nil {

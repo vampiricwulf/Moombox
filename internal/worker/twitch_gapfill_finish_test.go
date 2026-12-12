@@ -1316,3 +1316,59 @@ func TestBootRefusesAPlanWhoseCommitTheJobHolds(t *testing.T) {
 		})
 	}
 }
+
+// TestAPlanWithoutFootageIsStagedBeforeTheMux: the only span is the open tail
+// (an outage outlasted the broadcast), so nothing was fetched early and there
+// is no gapfill/. The finalize still writes plan.json before its mux, making
+// the folder, so a crash during that mux leaves the plan for the boot re-mux,
+// which plans nothing itself. A lone plan.json is no footage: the cleanup
+// after the re-mux removes the staging as usual. A staging directory that is
+// gone is not made again.
+//
+// Mutant: writeStagedPlan doing nothing without gapfill/ (the boot re-mux
+// finds no plan, deletes the row, and the tail is never filled).
+func TestAPlanWithoutFootageIsStagedBeforeTheMux(t *testing.T) {
+	w, db := testWorkerSetup(t)
+	t.Cleanup(w.Stop)
+	latchedJob(t, w, db, "tw_t", 10, false)
+	db.UpdateJobFields("tw_t", map[string]any{"stream_start_time": gapStart.Format(time.RFC3339), "twitch_quality": "chunked",
+		"status": database.StatusMuxing, "error": ""})
+	var stagingBase string
+	w.readConfig(func(c *config.MoomboxConfig) { stagingBase = c.Paths.EffectiveStagingDir() })
+	staging := filepath.Join(stagingBase, "tw_t")
+	cov, _ := json.Marshal(partCoverage{StartMs: ms(0), EndMs: ms(10 * time.Second)})
+	if err := os.WriteFile(filepath.Join(staging, twitchCoverageFile), cov, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.twitchLiveness = func(context.Context, string) (*twitch.TwitchStreamInfo, error) { return nil, nil }
+	tail := gapSpan{FromMs: ms(10 * time.Second), Kind: gapKindTail, AfterPart: 0}
+	plan := &twitchGapFillPlan{JobID: "tw_t", Login: "streamer", StreamStart: gapStart.Format(time.RFC3339),
+		EndedAt: time.Now().UTC().Format(time.RFC3339), Deadline: time.Now().Add(gapFillWindow).UTC().Format(time.RFC3339),
+		VariantName: "chunked", Spans: []gapSpan{tail}}
+
+	stageGapFillPlan(w.logger, "tw_t", staging, plan)
+	if !planFileExists(staging) {
+		t.Fatal("no plan.json was written beside a staging without gapfill/")
+	}
+	gone := filepath.Join(stagingBase, "tw_gone")
+	stageGapFillPlan(w.logger, "tw_gone", gone, plan)
+	if _, err := os.Stat(gone); !os.IsNotExist(err) {
+		t.Errorf("a staging directory that was gone was made again: %v", err)
+	}
+
+	if err := w.muxJob("tw_t", muxActionFailure, true); err != nil {
+		t.Fatal(err)
+	}
+	w.wg.Wait()
+
+	if j, _ := db.GetJob("tw_t"); j == nil || j.Status != database.StatusFinished {
+		t.Fatalf("re-muxed row = %v (error %q), want Finished", statusOf(j), errorOf(j))
+	}
+	p := storedPlan(t, db, "tw_t")
+	if p == nil || p.Outcome != nil || len(p.Spans) != 1 || p.Spans[0].Kind != gapKindTail {
+		t.Fatalf("plan %+v after the boot re-mux, want the staged tail, pending", p)
+	}
+	if _, err := os.Stat(staging); !os.IsNotExist(err) {
+		t.Errorf("the staging with a lone plan.json was kept through the cleanup: %v", err)
+	}
+}
