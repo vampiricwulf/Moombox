@@ -1372,3 +1372,52 @@ func TestAPlanWithoutFootageIsStagedBeforeTheMux(t *testing.T) {
 		t.Errorf("the staging with a lone plan.json was kept through the cleanup: %v", err)
 	}
 }
+
+// TestAPanicAfterTheCommitKeepsItsRecord: a look panics after its parts were
+// committed (here in the cleanup that follows the removal). The handler reads
+// the row again: it holds the commit, so the plan is left due for the
+// recovery of that commit, which settles it as filled, rather than settled
+// as kept over parts that were added. A panic in that recovery itself
+// settles from the commit's record, so it does not panic again at every
+// sweep.
+//
+// Mutants: the handler settling from the row it was given (outcome kept,
+// "failed unexpectedly", after the first panic); a commit found on the row
+// always left due (the recovery's panic leaves the plan pending for good).
+func TestAPanicAfterTheCommitKeepsItsRecord(t *testing.T) {
+	f, staging := stagedRig(t)
+	noTwitch(t, f)
+	f.plan(t, finishParts, []gapSpan{finishOpening}, gapStart.Add(25*time.Hour))
+	stageGap(t, staging, finishOpening, 0, 26, 26, "[o]", true)
+	f.filler.cleanup = func(string, string) { panic("boom") }
+
+	row, _ := f.db.GetGapFill("tw_1")
+	f.filler.stepRecovered(context.Background(), *row, gapStart.Add(70*time.Minute))
+
+	p := f.row(t)
+	if p == nil || p.Commit == nil || p.Commit.Parts != 1 {
+		t.Fatalf("after a panic past the commit the row is %+v (outcome %+v), want it due with its commit", p, f.outcome(t))
+	}
+	job, _ := f.db.GetJob("tw_1")
+	if len(job.Segments) != 2 {
+		t.Fatalf("parts %s, want the committed opening and the recording", partNames(job))
+	}
+
+	// The recovery panics too: a staged span the commit named is still
+	// there, so it runs the cleanup.
+	s := stageGap(t, staging, finishOpening, 0, 26, 26, "[o]", true)
+	p.Commit.Dirs = []string{filepath.Base(s.dir)}
+	if err := saveTwitchGapFillPlan(f.db, p, gapStart); err != nil {
+		t.Fatal(err)
+	}
+	noRecut(t, f)
+	row, _ = f.db.GetGapFill("tw_1")
+	f.filler.stepRecovered(context.Background(), *row, gapStart.Add(71*time.Minute))
+
+	if o := f.outcome(t); o == nil || o.State != GapFillFilled || o.Spans != 1 {
+		t.Errorf("outcome %+v after the recovery panicked, want filled, 1 span", o)
+	}
+	if job, _ := f.db.GetJob("tw_1"); len(job.Segments) != 2 {
+		t.Errorf("parts %s, want the two already committed", partNames(job))
+	}
+}

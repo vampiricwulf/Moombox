@@ -538,7 +538,8 @@ func (f *twitchGapFiller) sweep(ctx context.Context, now time.Time) {
 // is settled — the archive kept as recorded — rather than left due, where it
 // would panic again at the next sweep and at every boot after; the sweep goes
 // on to the next plan. Footage the early fetch staged is not touched: it may
-// be the only copy, and the reason names the folder that keeps it.
+// be the only copy, and the reason names the folder that keeps it. A look
+// that panicked after its commit leaves the plan due for recoverCommit.
 func (f *twitchGapFiller) stepRecovered(ctx context.Context, row database.GapFill, now time.Time) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -548,9 +549,33 @@ func (f *twitchGapFiller) stepRecovered(ctx context.Context, row database.GapFil
 			if dir := f.jobStagingDir(row.JobID); dir != "" && stagedGapFootage(dir) {
 				reason += "; the footage fetched early stays in " + filepath.Join(dir, gapFillDir)
 			}
-			var plan twitchGapFillPlan
-			if json.Unmarshal([]byte(row.Plan), &plan) != nil || plan.Outcome != nil ||
-				f.settle(&plan, &gapFillOutcome{State: GapFillKept, Reason: reason}, now) != nil {
+			// The row as it stands now: a look that committed before it
+			// panicked wrote the commit there, and row is from before it.
+			cur := row
+			if fresh, err := f.db.GetGapFill(row.JobID); err == nil {
+				if fresh == nil {
+					return
+				}
+				cur = *fresh
+			}
+			var plan, was twitchGapFillPlan
+			if json.Unmarshal([]byte(cur.Plan), &plan) != nil || plan.Outcome != nil {
+				_ = f.db.DeleteGapFill(row.JobID)
+				return
+			}
+			out := &gapFillOutcome{State: GapFillKept, Reason: reason}
+			if plan.Commit != nil {
+				if json.Unmarshal([]byte(row.Plan), &was) == nil && was.Commit == nil {
+					// The commit is this look's: left due, the next sweep
+					// records it (recoverCommit) and removes what it added.
+					f.logger.Info("gap-fill: the panicking look had already added its parts; the next sweep records them", "jobID", row.JobID)
+					return
+				}
+				// recoverCommit itself panicked: the commit's record settles
+				// the plan, or it would panic again at every sweep.
+				out = &gapFillOutcome{State: GapFillFilled, Spans: plan.Commit.Parts, Reason: reason}
+			}
+			if f.settle(&plan, out, now) != nil {
 				_ = f.db.DeleteGapFill(row.JobID)
 			}
 		}
