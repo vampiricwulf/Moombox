@@ -917,3 +917,61 @@ func TestRecoverAsidesFindsTheFinalizedChatUnderItsOldName(t *testing.T) {
 		t.Errorf("chat archives in the output dir = %v, want only %q — one stream has one chat archive, and a title edit must not buy it a second", chats, filepath.Base(finalized))
 	}
 }
+
+// TestRecoverAsidesKeepsTwitchFootageFetchedEarly: a Cancelled or Error
+// Twitch job whose staging holds footage fetched early from the archive VOD
+// (owner ruling R10 guard). Once the last aside is recovered, the post-mux
+// cleanup keeps such footage for a Finished job only, and would remove the
+// staging (or keep the chat capture alone). The recovery prunes to gapfill/
+// instead, the incomplete chat capture with it, and says so.
+//
+// Mutant: RecoverAsides handing the staging to cleanupStagingAfterMux as
+// before (gapfill/ is deleted in both cases).
+func TestRecoverAsidesKeepsTwitchFootageFetchedEarly(t *testing.T) {
+	ffmpegPath, _ := requireFFmpegTools(t)
+	for _, tc := range []struct {
+		name   string
+		status database.JobStatus
+		chat   bool
+	}{
+		{"cancelled", database.StatusCancelled, false},
+		{"error, chat incomplete", database.StatusError, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, db := testWorkerSetup(t)
+			staging, outputDir := muxFixtureJobOn(t, w, db, "tw_gr", "twitch")
+			fields := map[string]any{"status": tc.status}
+			if tc.chat {
+				fields["chat_status"] = database.ChatIncomplete
+				if err := os.WriteFile(filepath.Join(staging, "chat.json"), []byte("[]"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db.UpdateJobFields("tw_gr", fields)
+			writeAsideFixture(t, ffmpegPath, filepath.Join(staging, "video.mp4"+engine.StagedRestartSuffix+"1700000000"), 5)
+			s := stageSpan(t, staging, stagedSpan{Span: finishOpening, VodID: "555", Variant: "chunked", VodFromSec: 0, VodToSec: 26}, "[o]")
+			if err := os.WriteFile(filepath.Join(staging, "stray.bin"), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := w.RecoverAsides("tw_gr"); err != nil {
+				t.Fatalf("RecoverAsides: %v", err)
+			}
+			w.Stop()
+
+			if mp4Named(t, outputDir, engine.StagedRestartSuffix+"1700000000.mp4") == "" {
+				t.Fatalf("recovery produced %v, want the sibling", mp4sIn(t, outputDir))
+			}
+			if _, err := os.Stat(filepath.Join(s.dir, gapMediaFile)); err != nil {
+				t.Fatalf("the footage fetched early is gone: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(staging, "stray.bin")); !os.IsNotExist(err) {
+				t.Errorf("the rest of the staging was not pruned (stat err = %v)", err)
+			}
+			_, err := os.Stat(filepath.Join(staging, "chat.json"))
+			if tc.chat && err != nil {
+				t.Errorf("the incomplete chat capture went: %v", err)
+			}
+		})
+	}
+}

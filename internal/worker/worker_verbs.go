@@ -955,6 +955,32 @@ func (w *DownloadWorker) acquireRecoverySlot(ctx context.Context, jobID string) 
 	return func() { w.queue.ReleaseDownloadSlot(key) }, true
 }
 
+// pruneRecoveredToGapFootage is RecoverAsides' cleanup for an Error or
+// Cancelled job whose staging still holds Twitch footage fetched early from
+// the archive VOD (stagedGapFootage). The post-mux cleanup keeps that footage
+// for a Finished job only, so for this row it would remove the staging, or
+// keep the chat capture alone, and the footage may be the only copy (owner
+// ruling R10 guard). It prunes to gapfill/ (and an incomplete chat capture)
+// instead and reports true; false leaves the job to cleanupStagingAfterMux,
+// whose other keeps hold the whole staging.
+func (w *DownloadWorker) pruneRecoveredToGapFootage(job *database.Job, stagingDir string) bool {
+	if job.Status == database.StatusFinished || !stagedGapFootage(stagingDir) {
+		return false
+	}
+	switch decideStagingCleanup(w.db, job, job.ID, stagingDir).keep {
+	case removeStaging, keepStagingChatOnly:
+	default:
+		return false
+	}
+	if _, err := pruneToGapFill(stagingDir, job.ChatStatus == database.ChatIncomplete); err != nil {
+		w.logger.Warn("failed to prune staging dir down to the Twitch gap footage",
+			"path", stagingDir, "jobID", job.ID, "err", err)
+	}
+	w.logger.Info("set-aside recordings recovered; the Twitch footage fetched early from the archive VOD is kept in staging",
+		"path", filepath.Join(stagingDir, gapFillDir), "status", job.Status, "jobID", job.ID)
+	return true
+}
+
 // RecoverAsides muxes every recording the engine set aside for this job into
 // its own file beside the job's archive, carries the kept chat capture beside
 // the first of them, and then reclaims the staging directory — but only when
@@ -1117,6 +1143,9 @@ func (w *DownloadWorker) RecoverAsides(jobID string) error {
 			return
 		}
 		if discoverStagingMedia(jobCtx.StagingDir) == nil && !w.hasUnmuxedParts(jobID, jobCtx.StagingDir) {
+			if w.pruneRecoveredToGapFootage(fresh, jobCtx.StagingDir) {
+				return
+			}
 			w.cleanupStagingAfterMux(jobID, jobCtx.StagingDir)
 			return
 		}
