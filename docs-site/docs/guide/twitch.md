@@ -213,8 +213,9 @@ split. Moombox fills what is missing from the broadcast's archive VOD
   chat are not trusted to be complete yet (comments were measured arriving
   within about 2 minutes of the end; the margin is a precaution), so that
   part of a stretch is fetched again later. After the stream, fetching the
-  stretches' chat gets up to 3 minutes in all (3 minutes for each part cut
-  straight from the VOD); a stretch is then added with the chat it has. If a segment of the VOD is
+  stretches' chat gets up to 3 minutes each time Moombox tries to add them
+  (3 minutes for each part cut straight from the VOD); a stretch is then
+  added with the chat it has, and a part cut from the VOD with none. If a segment of the VOD is
   refused, 10 seconds or more of footage is lost from the part, so the chat
   of that time is left out and later chat moves back to match. A chat
   problem never stops or delays the video. The recording's own chat file

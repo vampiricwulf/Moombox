@@ -56,7 +56,7 @@ var chatTryBudget = 3 * time.Minute
 
 // gapChatOutOfTimeLine is the line for a chat try that ran out of
 // chatTryBudget: the stretches or the part are added with what they have.
-const gapChatOutOfTimeLine = "gap-fill: fetching the chat ran out of time; the stretch is added with the chat it has"
+const gapChatOutOfTimeLine = "gap-fill: fetching the chat ran out of time; the part is added with the chat fetched so far"
 
 // gapChatOtherVodLine is the line for a stretch staged from another archive
 // VOD than the one the after-stream try fetches from: its offsets are that
