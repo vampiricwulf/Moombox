@@ -1780,6 +1780,25 @@ func (p *PlayerAPI) fetchWithEmbedded(ctx context.Context, videoID string, ytcfg
 	}
 	ytcfg, sts = p.playerForClient(ctx, constants.WebEmbeddedClient, ytcfg, sts, embedCfg)
 
+	// The call goes out as the visitor the embed page was served to, in
+	// X-Goog-Visitor-Id and in the context alike: the page's
+	// encryptedHostFlags are issued to that visitor, and beside another's
+	// YouTube refuses every video ("This video is unavailable. Error code:
+	// 152 - 18", measured 2026-12-17 with the watch page's id in either
+	// place). Upstream never meets the case: its cookie jar carries the
+	// watch page's visitor cookie to the embed page, so the two pages state
+	// one visitor. A signed-out extraction here reads each page with the
+	// consent pair alone, and each is served to a visitor of its own. The
+	// copy keeps the extraction's ytcfg as it was.
+	if v := embedPageVisitor(embedCfg); v != "" && (ytcfg == nil || ytcfg.VisitorData != v) {
+		own := YtcfgData{}
+		if ytcfg != nil {
+			own = *ytcfg
+		}
+		own.VisitorData = v
+		ytcfg = &own
+	}
+
 	// No Referer on the player call. It used to carry
 	// https://www.youtube.com/embed/<id> while its context claimed reddit as
 	// the embedding page — two hosts in one request. Upstream's player call
@@ -1848,6 +1867,21 @@ func (p *PlayerAPI) fetchWithEmbedded(ctx context.Context, videoID string, ytcfg
 	info, err := p.doRetryRequest(ctx, apiURL, body, headers, ytcfg, "WEB_EMBEDDED", videoID)
 	stampManifestSources(info, "web_embedded")
 	return info, err
+}
+
+// embedPageVisitor is the visitor id an embed page states: its Innertube
+// context's, else its ytcfg's VISITOR_DATA; "" for no page or a page that
+// states none.
+func embedPageVisitor(cfg *YtcfgData) string {
+	if cfg == nil {
+		return ""
+	}
+	if c, ok := cfg.InnertubeContext["client"].(map[string]any); ok {
+		if v, _ := c["visitorData"].(string); v != "" {
+			return v
+		}
+	}
+	return cfg.VisitorData
 }
 
 // embedPageCookieHeader is the Cookie header the embed page is fetched with

@@ -28,6 +28,14 @@
 #                 while BotGuard rejects goja
 #   pot-accept    opt-in, NOT in all: TestGojaPotAcceptance, which exists only in
 #                 the research worktree; use with --worktree and a video
+#   port-verify   opt-in, NOT in all; run it after a client port.
+#                 TestLivePortVerify runs the player cascade signed in and
+#                 signed out and prints every player call it sent (a few
+#                 dozen calls); TestLivePortEndToEnd (internal/worker, needs
+#                 ffmpeg and ffprobe) runs a signed-in VOD, a signed-out
+#                 age-restricted VOD (web_embedded's HLS master), a signed-out
+#                 made-for-kids VOD and a signed-in live capture through a
+#                 download worker in a temp directory, each to a muxed file
 # Excluded for good: TestLiveFirefoxRefreshWritesTheProfile (it launches a
 # browser and writes its profile) and TestLivePgroupSeesAndKillsARealGroup
 # (a Linux process-group smoke test with no service behind it).
@@ -139,6 +147,10 @@ group_entries() {
 		;;
 	goja) printf 'internal/bgutils\tTestBotGuardLiveFingerprint\n' ;;
 	pot-accept) printf 'internal/bgutils\tTestGojaPotAcceptance\n' ;;
+	port-verify)
+		printf 'internal/youtube\tTestLivePortVerify\n'
+		printf 'internal/worker\tTestLivePortEndToEnd\n'
+		;;
 	probe)
 		printf 'internal/youtube\tTestLivePremiumVerdict\n'
 		printf 'internal/twitch\tTestLiveAuthenticatedTokenValidate\n'
@@ -146,7 +158,7 @@ group_entries() {
 	*) return 1 ;;
 	esac
 }
-known_groups="youtube-auth youtube twitch cookies bgutils cipher all goja pot-accept"
+known_groups="youtube-auth youtube twitch cookies bgutils cipher all goja pot-accept port-verify"
 
 # ---- arguments ------------------------------------------------------------
 groups=()
@@ -583,7 +595,7 @@ run_pkg() {
 	tmp_bs=$(native_bs "$run_dir/tmp")
 	local -a envs=(
 		-u MOOMBOX_LIVE_BROWSER_REFRESH -u MOOMBOX_LIVE_BROWSER_PATH -u MOOMBOX_LIVE_PGROUP
-		-u MOOMBOX_LIVE_GOJA_TEST -u MOOMBOX_LIVE_YT_COOKIES -u MOOMBOX_LIVE_TWITCH_COOKIES
+		-u MOOMBOX_LIVE_GOJA_TEST -u MOOMBOX_LIVE_YT_PORT -u MOOMBOX_LIVE_YT_COOKIES -u MOOMBOX_LIVE_TWITCH_COOKIES
 		-u MOOMBOX_LIVE_TWITCH_PROBE -u MOOMBOX_POT_ACCEPT -u MOOMBOX_POT_ACCEPT_COOKIES
 		-u MOOMBOX_LIVE_TWITCH_CHANNEL -u MOOMBOX_LIVE_TWITCH_OFFLINE_CHANNEL
 		-u GODEBUG -u GOFLAGS -u NODE_OPTIONS GOTRACEBACK=single
@@ -606,6 +618,7 @@ run_pkg() {
 	case $pkg:$group in
 	*:pot-accept) [ "$rows_youtube" -gt 0 ] && want=pot ;;
 	internal/youtube:*) [ "$rows_youtube" -gt 0 ] && want=yt ;;
+	internal/worker:port-verify) [ "$rows_youtube" -gt 0 ] && want=yt ;;
 	internal/twitch:*) [ "$rows_twitch" -gt 0 ] && want=twitch ;;
 	esac
 	if [ -n "$pristine" ] && [ -n "$want" ]; then
@@ -622,6 +635,7 @@ run_pkg() {
 	[ -n "$twitch_channel" ] && envs+=(MOOMBOX_LIVE_TWITCH_CHANNEL="$twitch_channel")
 	[ -n "$twitch_offline" ] && envs+=(MOOMBOX_LIVE_TWITCH_PROBE=1 MOOMBOX_LIVE_TWITCH_OFFLINE_CHANNEL="$twitch_offline")
 	[ "$group" = goja ] && envs+=(MOOMBOX_LIVE_GOJA_TEST=1)
+	[ "$group" = port-verify ] && envs+=(MOOMBOX_LIVE_YT_PORT=1)
 	if [ "$group" = pot-accept ]; then
 		envs+=(MOOMBOX_POT_ACCEPT=1 MOOMBOX_POT_ACCEPT_VIDEO="$video")
 		[ -n "$pot_clients" ] && envs+=(MOOMBOX_POT_ACCEPT_CLIENTS="$pot_clients")

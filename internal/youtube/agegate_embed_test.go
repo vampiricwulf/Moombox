@@ -14,7 +14,7 @@ import (
 )
 
 // embedPageFlags is the encryptedHostFlags the stub embed page states, in the
-// shape encryptedHostFlagsRegex reads.
+// shape extractEncryptedHostFlags reads.
 const embedPageFlags = "ehf-reddit"
 
 // embedPageRequest is what one embed page fetch carried.
@@ -308,3 +308,69 @@ func TestAgeGateRetryWitness(t *testing.T) {
 		})
 	}
 }
+
+// TestEmbeddedCallCarriesTheEmbedPagesVisitor: the web_embedded call goes out
+// under the visitor id its embed page stated, in the context and in
+// X-Goog-Visitor-Id alike. The page's encryptedHostFlags are issued to that
+// visitor: sent beside another's — the watch page's, which a signed-out
+// extraction reads with no cookie in common with the embed page — YouTube
+// answers "This video is unavailable. Error code: 152 - 18" to every video
+// (measured 2026-12-17: refused with the watch page's id in either place,
+// served with the page's own). In yt-dlp the two are one visitor, because
+// its cookie jar carries the watch page's visitor cookie to the embed page.
+// A page that states no visitor leaves the call on the extraction's.
+//
+// Mutants: the header left on the extraction's visitor (the first row's
+// header); the context overwritten with the extraction's (its body); the
+// page's visitor used when it states none (the second row: an empty id).
+func TestEmbeddedCallCarriesTheEmbedPagesVisitor(t *testing.T) {
+	for _, tc := range []struct {
+		name, page, want string
+	}{
+		{"the page states a visitor",
+			`ytcfg.set({"VISITOR_DATA":"page-visitor","INNERTUBE_CONTEXT":{"client":{"clientName":"WEB_EMBEDDED_PLAYER","clientVersion":"2.1","visitorData":"page-visitor"}},"WEB_PLAYER_CONTEXT_CONFIGS":{"WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER":{"encryptedHostFlags":"` + embedPageFlags + `"}}});`,
+			"page-visitor"},
+		{"the page states none",
+			`ytcfg.set({"WEB_PLAYER_CONTEXT_CONFIGS":{"WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER":{"encryptedHostFlags":"` + embedPageFlags + `"}}});`,
+			"watch-visitor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, `<html><script>`+tc.page+`</script></html>`)
+			}))
+			t.Cleanup(srv.Close)
+			orig := constants.YouTubeURLs.Embed
+			constants.YouTubeURLs.Embed = srv.URL + "/embed"
+			t.Cleanup(func() { constants.YouTubeURLs.Embed = orig })
+
+			var header, body string
+			origClient := apiClient
+			apiClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				b, _ := io.ReadAll(req.Body)
+				header, body = req.Header.Get("X-Goog-Visitor-Id"), string(b)
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(adequateOKBody)), Header: make(http.Header), Request: req}, nil
+			})}
+			t.Cleanup(func() { apiClient = origClient })
+
+			p := NewPlayerAPI(NewAuth(cookies.NewCookieJar(), noopLogger{}), noopLogger{})
+			ytcfg := &YtcfgData{VisitorData: "watch-visitor"}
+			if _, err := p.fetchWithEmbedded(context.Background(), "test1234567", ytcfg, 0, true); err != nil {
+				t.Fatalf("fetchWithEmbedded: %v", err)
+			}
+			if header != tc.want {
+				t.Errorf("X-Goog-Visitor-Id = %q, want %q", header, tc.want)
+			}
+			if !strings.Contains(body, `"visitorData":"`+tc.want+`"`) {
+				t.Errorf("the context's visitorData is not %q: %s", tc.want, body)
+			}
+			if ytcfg.VisitorData != "watch-visitor" {
+				t.Errorf("the extraction's ytcfg was rewritten: visitor %q", ytcfg.VisitorData)
+			}
+		})
+	}
+}
+
+// roundTripFunc is an http.RoundTripper from a func.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

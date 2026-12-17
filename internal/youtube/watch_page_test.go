@@ -814,3 +814,24 @@ func TestWatchPageURLCarriesTheAgeGateBypass(t *testing.T) {
 		t.Errorf("watchPageURL query = %q, want exactly %q", u.RawQuery, want)
 	}
 }
+
+// The embed page as YouTube serves it (2026-12-17): the embedded player's
+// config holds nested objects — a device object, the experiment flags — ahead
+// of encryptedHostFlags, about 47 KB in. A pattern that stops at the first
+// closing brace read no flags, and every web_embedded call went out without
+// them and was refused ("This video is unavailable. Error code: 152 - 18").
+func TestExtractEncryptedHostFlags_BehindNestedObjects(t *testing.T) {
+	html := `ytcfg.set({"WEB_PLAYER_CONTEXT_CONFIGS":{"WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER":{"rootElementId":"movie_player","device":{"brand":"apple","browser":"Safari","note":"a } in a string"},"serializedExperimentFlags":"a=1\u0026b=2","nested":{"deeper":{"x":1}},"isMobileDevice":false,"encryptedHostFlags":"AF1TSabc_-123","canaryState":"none"}},"OTHER":{"encryptedHostFlags":"not-this-one"}});`
+	if got := extractEncryptedHostFlags(html); got != "AF1TSabc_-123" {
+		t.Errorf("extractEncryptedHostFlags = %q, want the embedded player config's flags", got)
+	}
+}
+
+// Only the embedded player's own config is read: flags stated by another
+// config, after it, are not this client's.
+func TestExtractEncryptedHostFlags_NotAnotherConfigs(t *testing.T) {
+	html := `{"WEB_PLAYER_CONTEXT_CONFIGS":{"WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER":{"device":{"brand":"x"},"hl":"en"},"WEB_PLAYER_CONTEXT_CONFIG_ID_OTHER":{"encryptedHostFlags":"other"}}}`
+	if got := extractEncryptedHostFlags(html); got != "" {
+		t.Errorf("extractEncryptedHostFlags = %q, want none", got)
+	}
+}

@@ -59,9 +59,9 @@ var (
 	// backslash-u-escaped on real pages (verified 2026-08-15); accept the
 	// escaped and literal forms.
 	gvsBindVideoIDRegex = regexp.MustCompile(`html5_generate_content_po_token(?:=|\\u003d)true`)
-	// Matches encryptedHostFlags in flat JSON objects. May fail if nested objects
-	// precede the field (YouTube's embed page config is typically flat here).
-	encryptedHostFlagsRegex = regexp.MustCompile(`"WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER":\{[^}]*"encryptedHostFlags":"([^"]+)"`)
+	// embeddedPlayerConfigRegex ends on the opening brace of the embedded
+	// player's config, which extractEncryptedHostFlags scans to its close.
+	embeddedPlayerConfigRegex = regexp.MustCompile(`"WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER"\s*:\s*\{`)
 	// Assignment-PREFIX anchors for ytInitialPlayerResponse. Each pattern
 	// ends ON the opening brace; the object's extent then comes from
 	// utils.ScanBalancedJSONObject, never from the regex.
@@ -1106,11 +1106,30 @@ func DefaultYtcfg() *YtcfgData {
 	return &YtcfgData{}
 }
 
+// extractEncryptedHostFlags reads the embed page's
+// WEB_PLAYER_CONTEXT_CONFIGS.WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER
+// .encryptedHostFlags, the path yt-dlp traverses (_video.py). The config is
+// cut out by brace balancing and parsed: YouTube puts nested objects (a
+// device object, the experiment flags) ahead of the flags, about 47 KB in,
+// so a pattern that runs to the first closing brace reads nothing — and a
+// web_embedded call without the flags is refused ("This video is
+// unavailable. Error code: 152 - 18", seen 2026-12-17 on every video).
 func extractEncryptedHostFlags(html string) string {
-	if m := encryptedHostFlagsRegex.FindStringSubmatch(html); m != nil {
-		return m[1]
+	loc := embeddedPlayerConfigRegex.FindStringIndex(html)
+	if loc == nil {
+		return ""
 	}
-	return ""
+	obj, ok := utils.ScanBalancedJSONObject([]byte(html[loc[1]-1:]))
+	if !ok {
+		return ""
+	}
+	var cfg struct {
+		EncryptedHostFlags string `json:"encryptedHostFlags"`
+	}
+	if err := json.Unmarshal(obj, &cfg); err != nil {
+		return ""
+	}
+	return cfg.EncryptedHostFlags
 }
 
 // EmbedPageResult contains data extracted from a YouTube embed page.
