@@ -47,6 +47,12 @@ var (
 	// The quote before the key is a JSON quote, not a backslash-escaped one,
 	// so a description or title carrying the text cannot match it.
 	ytcfgSTSRegex = regexp.MustCompile(`"STS":(\d+)`)
+	// ytcfg's INNERTUBE_CLIENT_VERSION and INNERTUBE_CONTEXT_CLIENT_NAME,
+	// which yt-dlp's generate_api_headers reads for the two X-YouTube-Client
+	// headers (_base.py), and the anchor of its INNERTUBE_CONTEXT object.
+	ytcfgClientVersionRegex = regexp.MustCompile(`"INNERTUBE_CLIENT_VERSION":"([^"]+)"`)
+	ytcfgClientNameIDRegex  = regexp.MustCompile(`"INNERTUBE_CONTEXT_CLIENT_NAME":(\d+)`)
+	innertubeContextAnchors = []*regexp.Regexp{regexp.MustCompile(`"INNERTUBE_CONTEXT"\s*:\s*\{`)}
 	// gvsBindVideoIDRegex detects the html5_generate_content_po_token
 	// experiment inside WEB_PLAYER_CONTEXT_CONFIGS' serializedExperimentFlags.
 	// Those flags are a query string embedded in a JSON string, so '=' arrives
@@ -196,7 +202,12 @@ type WatchPageResult struct {
 	// only off a page YouTube answered as signed in (SessionAuthLoggedIn), as
 	// upstream reads it only when authenticated: a signed-out page never
 	// claims Premium, whatever its topbar shows. See extractPremiumSubscriber.
-	IsPremium        bool
+	IsPremium bool
+	// MadeForKids is yt-dlp's `'made for kids' in webpage` (_video.py, the
+	// made-for-kids fallback of 7940e14e3): the page's text says so
+	// somewhere. It is what sends an extraction whose cookieless clients
+	// were refused to ios_producer (tryCookielessFallbacks).
+	MadeForKids      bool
 	PlayerResponse   map[string]any
 	ChatContinuation string
 	ChatIsReplay     bool
@@ -252,6 +263,9 @@ func watchPageURL(videoID string) string {
 // attempt here meant one connection reset or 5xx at go-live cost the whole
 // extraction its player URL, STS, visitor data, session verdict and chat
 // continuation (audit G13).
+// madeForKidsMark is the text upstream looks a watch page over for.
+var madeForKidsMark = []byte("made for kids")
+
 func FetchWatchPage(ctx context.Context, videoID string, cookieHeader string) (*WatchPageResult, error) {
 	url := watchPageURL(videoID)
 
@@ -264,7 +278,7 @@ func FetchWatchPage(ctx context.Context, videoID string, cookieHeader string) (*
 		headers["Cookie"] = cookieHeader
 	}
 
-	body, reply, err := fetchYouTubePageReply(ctx, "watch page", url, 30*time.Second, headers, utils.MaxFetchBodySize)
+	body, reply, err := fetchYouTubePage(ctx, "watch page", url, 30*time.Second, headers, utils.MaxFetchBodySize)
 	if err != nil {
 		return nil, err
 	}
@@ -293,6 +307,7 @@ func FetchWatchPage(ctx context.Context, videoID string, cookieHeader string) (*
 		FetchedAt:            fetchedAt,
 		SessionAuth:          sessionAuth,
 		IsPremium:            isPremium,
+		MadeForKids:          bytes.Contains(body, madeForKidsMark),
 		PlayerResponse:       playerResponse,
 		ChatContinuation:     chatContinuation,
 		ChatIsReplay:         chatIsReplay,
@@ -823,12 +838,43 @@ func extractPremiumSubscriber(page []byte) bool {
 // it comes back unchanged — an alias that would pin the whole page in memory
 // for as long as the PlayerURL lives (job state, solver caches). Same
 // discipline as the VisitorData Clone below.
+//
+// Whatever scheme and host the page stated, the URL comes back on
+// https://www.youtube.com (onYouTubeHost), as upstream's does since
+// 78bf75243 (#18223, "ensure scheme and host for user safety"): the body is
+// fetched and run, so a page must not be able to name where it is fetched
+// from. "" for a value that is no URL at all.
 func normalizePlayerJSURL(raw string) string {
-	u := strings.ReplaceAll(raw, `\/`, "/")
-	if strings.HasPrefix(u, "/") {
-		u = constants.YouTubeURLs.Base + u
+	u := onYouTubeHost(strings.ReplaceAll(raw, `\/`, "/"))
+	if u == "" {
+		return ""
+	}
+	// A variant no table names keeps its own path: its family is what its
+	// body states, which PlayerAPI.settlePlayerFamily reads before anything
+	// fetches it (yt-dlp 4a30f99a1). Anything else is rewritten here.
+	if _, known := cipher.KnownPlayerVariant(u); !known && cipher.PlayerIDOf(u) != "" {
+		return strings.Clone(u)
 	}
 	return strings.Clone(cipher.CanonicalPlayerURL(u))
+}
+
+// onYouTubeHost is yt-dlp's
+// update_url(urljoin('https://www.youtube.com', u), scheme='https',
+// netloc='www.youtube.com') (_construct_player_url, _video.py): u resolved
+// against YouTube's base, then put on its scheme and host whatever its own
+// were. Path and query are u's. "" when u does not parse.
+func onYouTubeHost(u string) string {
+	base, err := url.Parse(constants.YouTubeURLs.Base)
+	if err != nil {
+		return ""
+	}
+	ref, err := url.Parse(u)
+	if err != nil {
+		return ""
+	}
+	abs := base.ResolveReference(ref)
+	abs.Scheme, abs.Host, abs.User = base.Scheme, base.Host, nil
+	return abs.String()
 }
 
 // extractPlayerResponse returns the decoded ytInitialPlayerResponse object.
@@ -890,6 +936,18 @@ func extractYtcfgAndPlayerResponse(page []byte) (*YtcfgData, map[string]any) {
 		if sts, err := strconv.Atoi(string(m[1])); err == nil && sts > 0 {
 			ytcfg.STS = sts
 		}
+	}
+
+	// The Innertube context, client version and client id the page's ytcfg
+	// states: what a call by this page's client sends (clientContext).
+	ytcfg.InnertubeContext = extractInnertubeContext(page)
+	if m := ytcfgClientVersionRegex.FindSubmatch(page); m != nil {
+		ytcfg.ClientVersion = string(m[1])
+	} else if c, ok := ytcfg.InnertubeContext["client"].(map[string]any); ok {
+		ytcfg.ClientVersion, _ = c["clientVersion"].(string)
+	}
+	if m := ytcfgClientNameIDRegex.FindSubmatch(page); m != nil {
+		ytcfg.ClientNameID = string(m[1])
 	}
 
 	// Extract visitor data. string(m[1]) is the copy that breaks the
@@ -963,6 +1021,28 @@ func extractYtcfgAndPlayerResponse(page []byte) (*YtcfgData, map[string]any) {
 	}
 
 	return ytcfg, playerResponse
+}
+
+// extractInnertubeContext reads the INNERTUBE_CONTEXT object off a page's
+// ytcfg, nil when the page states none that holds a `client` object. Numbers
+// are decoded as json.Number so every value is sent back as it was stated.
+// The decode copies, so nothing here aliases the page.
+func extractInnertubeContext(page []byte) map[string]any {
+	var context map[string]any
+	utils.FindJSONObjectCandidate(page, innertubeContextAnchors, func(obj []byte) bool {
+		var cand map[string]any
+		dec := json.NewDecoder(bytes.NewReader(obj))
+		dec.UseNumber()
+		if dec.Decode(&cand) != nil {
+			return false
+		}
+		if _, ok := cand["client"].(map[string]any); !ok {
+			return false
+		}
+		context = cand
+		return true
+	})
+	return context
 }
 
 // dataSyncID is the account's datasync id off a page, read through find
@@ -1044,6 +1124,10 @@ type EmbedPageResult struct {
 	// (pagePlayerURL), or "". yt-dlp reads the player URL off this same page's
 	// ytcfg for web_embedded (_download_ytcfg, _base.py:1013-1038).
 	PlayerURL string
+	// Ytcfg is the page's whole config: the web_embedded call's player, STS,
+	// Innertube context and client version, as upstream's player_ytcfg for
+	// that client (fetchWithEmbedded).
+	Ytcfg *YtcfgData
 }
 
 // embedThirdPartyURL is the page web_embedded claims to be embedded on: the
@@ -1064,9 +1148,9 @@ const embedThirdPartyURL = "https://www.reddit.com/"
 // and the player URL. It is fetched as yt-dlp's _download_ytcfg fetches it
 // (_base.py:1013-1037, f2bd3202c): Referer embedThirdPartyURL, the page the
 // player call then claims as its embedUrl, so the flags the page states are
-// the flags for that host. The User-Agent stays Chrome's, where upstream sends
-// the web_embedded client's Safari UA: that swap is the owner-deferred
-// c7fb478d2 (docs/spec/upstream-ports.md, open items; owner decision D24).
+// the flags for that host. The User-Agent is the web_embedded client's own,
+// Safari's since c7fb478d2 (#17684), as _download_ytcfg sends the client's
+// context userAgent on its config page.
 //
 // cookieHeader is the caller's (PlayerAPI.embedPageCookieHeader): the page
 // cookies (Auth.PageCookieHeader) when the jar is signed in, as yt-dlp's jar
@@ -1091,7 +1175,7 @@ func FetchEmbedPage(ctx context.Context, videoID, cookieHeader string) (*EmbedPa
 	url := fmt.Sprintf("%s/%s?html5=1", constants.YouTubeURLs.Embed, videoID)
 
 	headers := map[string]string{
-		"User-Agent":      constants.UserAgents.Web,
+		"User-Agent":      constants.WebEmbeddedClient.UserAgent,
 		"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 		"Accept-Language": "en-US,en;q=0.5",
 		"Referer":         embedThirdPartyURL,
@@ -1100,16 +1184,18 @@ func FetchEmbedPage(ctx context.Context, videoID, cookieHeader string) (*EmbedPa
 		headers["Cookie"] = cookieHeader
 	}
 
-	body, reply, err := fetchYouTubePageReply(ctx, "embed page", url, 30*time.Second, headers, utils.MaxFetchBodySize)
+	body, reply, err := fetchYouTubePage(ctx, "embed page", url, 30*time.Second, headers, utils.MaxFetchBodySize)
 	if err != nil {
 		return nil, err
 	}
 
 	html := string(body)
+	ytcfg, _ := extractYtcfgAndPlayerResponse(body)
 	return &EmbedPageResult{
 		reply:              reply.From("embed page", pageReplyClient, cookies.ReplyNoVerdict),
 		EncryptedHostFlags: extractEncryptedHostFlags(html),
 		PlayerURL:          pagePlayerURL(html),
+		Ytcfg:              ytcfg,
 	}, nil
 }
 

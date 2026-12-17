@@ -237,8 +237,10 @@ func TestStatusProbeEscalationAnswersInTheProbesPlace(t *testing.T) {
 		if pot.calls != 0 || strings.Contains(emb[0], "serviceIntegrityDimensions") {
 			t.Errorf("a PLAYER PO token was minted (%d) or sent (%s) on a probe", pot.calls, emb[0])
 		}
-		if strings.Contains(emb[0], "signatureTimestamp") || info.PlayerURL != "" {
-			t.Errorf("the probe adopted a player (PlayerURL %q, body %s); its answer is read for videoDetails alone", info.PlayerURL, emb[0])
+		// The embed page is web_embedded's config page, a probe's as any
+		// call's: the answer is parsed against the player it names.
+		if want := "https://www.youtube.com/s/player/e0e0e0e0/player_ias.vflset/en_US/base.js"; info.PlayerURL != want {
+			t.Errorf("PlayerURL = %q, want the embed page's %q", info.PlayerURL, want)
 		}
 		if n := len(tr.of(clientTV)); n != 0 {
 			t.Errorf("TV asked %d times on a signed-out jar, want none", n)

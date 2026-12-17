@@ -674,6 +674,22 @@ type YtcfgData struct {
 	ChannelID        string
 	Description      string
 	ThumbnailURL     string
+	// InnertubeContext is the page ytcfg's INNERTUBE_CONTEXT, whole — the
+	// `client` object and whatever stands beside it (user, request,
+	// clickTracking) — nil when the page stated none. A player call by the
+	// client this page is the config of sends it as its context, with the
+	// language and zone forced, in place of the pinned table's (yt-dlp's
+	// _extract_context: `get_first((ytcfg, default_ytcfg), 'INNERTUBE_CONTEXT')`).
+	// Numbers are json.Number, so a value goes back out as it came in. Never
+	// written after the page is parsed: calls copy what they change.
+	InnertubeContext map[string]any
+	// ClientVersion and ClientNameID are the page's INNERTUBE_CLIENT_VERSION
+	// (else its context's clientVersion) and INNERTUBE_CONTEXT_CLIENT_NAME,
+	// the X-YouTube-Client-Version and -Name a call under this page's
+	// context states (yt-dlp's _extract_client_version, generate_api_headers).
+	// "" where the page stated none.
+	ClientVersion string
+	ClientNameID  string
 }
 
 // AuthLevel constants for format deduplication. Lower = preferred when two
@@ -740,14 +756,16 @@ type YtcfgData struct {
 // Moombox POOLS every client's formats and dedups by itag, so the ranking
 // has to say which copy of a stream is best, and the answer is the copy
 // upstream's first-seen rule would have kept. The authed cascade follows
-// _DEFAULT_AUTHED_CLIENTS: tv leads, web_embedded second, then the rest of
-// the web family — the watch page IS the web client, and web_safari is the
-// variant Moombox asks first. The public cascade follows _DEFAULT_CLIENTS: tv leads.
+// _DEFAULT_AUTHED_CLIENTS (tv_downgraded, web): tv leads, then the web
+// family — the watch page IS the web client, and web_safari is the variant
+// Moombox asks first. web_embedded, asked only on an age gate or a sign-in
+// gate since yt-dlp 7912b5ffb took it out of the signed-in defaults, keeps
+// the level it had as their second client. The public cascade follows
+// _DEFAULT_CLIENTS: tv leads.
 // The two cascades never share a pool, so the two tv levels only need to sit
-// right within their own. web_creator is the premium tuple's lead; Moombox
-// fetches it for a Premium session (VideoInfo.IsPremium) as a contributor to
-// the pool — owner decision D11, 2026-10-31: not the lead — and otherwise
-// only as the members-only fallback, so it stays behind the web family.
+// right within their own. web_creator led upstream's premium tuple until
+// 7912b5ffb; it is asked only as the fallback behind a lead with no formats,
+// Premium or not, so it stays behind the web family.
 //
 // Until 2026-10-14 tv led the authed tier too, on the reading that upstream
 // "ranks tv first" — the priority-field misreading above — and because its
@@ -834,9 +852,8 @@ const (
 	// Public cascade: tv leads, as in _DEFAULT_CLIENTS. Its URLs need no GVS
 	// token (GvsTokenRequired is false).
 	AuthLevelTVPublic = 0
-	// Authed cascade: tv leads, web_embedded second, as in
-	// _DEFAULT_AUTHED_CLIENTS as it stood from yt-dlp ee2559128, #18051
-	// (tv_samsung, web_embedded, web); tv is tv_downgraded since 7912b5ffb.
+	// Authed cascade: tv leads, as in _DEFAULT_AUTHED_CLIENTS (tv_downgraded,
+	// web since yt-dlp 7912b5ffb; tv_samsung, web_embedded, web before it).
 	// tv needs no GVS token, so it carries no token-free
 	// shadow — it carries the token-carrying one instead, when a web-family
 	// client returned the stream too — and it outranks the web family.
@@ -858,6 +875,17 @@ const (
 	// ANDROID_VR — see the block comment above.
 	AuthLevelVisionOS  = 8
 	AuthLevelAndroidVR = 9
+	// ios_producer, the made-for-kids fallback (yt-dlp 7940e14e3): asked
+	// only where visionos and android_vr refused, so it never meets their
+	// copies; behind them all the same, upstream's `ios` being the lowest
+	// base priority.
+	AuthLevelIOSProducer = 10
+	// mweb, the signed-in live extraction's extra client (yt-dlp 1cc573c4f).
+	// Upstream ranks the mweb base under web and over android and ios; here
+	// it sits behind every client an extraction asked before it, so a stream
+	// another client returned keeps that copy, and mweb's own are a
+	// web-family copy like any other (GvsTokenRequired).
+	AuthLevelMWeb = 11
 )
 
 // GvsTokenRequired reports whether a URL from source — a Format.Source label
@@ -887,21 +915,33 @@ const (
 //     this same question.
 //     web_embedded joined the family's policies in yt-dlp ee2559128
 //     (#18051, closing #17989); it had had no entry before.
+//
 //   - tv_auth, tv_public: false. tv has no GVS_PO_TOKEN_POLICY entry
 //     upstream, so the default applies (required=False) and yt-dlp fetches
 //     no GVS token for it.
+//
 //   - visionos: false, for the same reason — no policy entry — and it is
 //     not a WEBPO client either, so upstream never sends it a WebPO.
+//
 //   - android_vr, android_vr_dash_fallback: false. android_vr's policy is
 //     required-unless-player-token and upstream attaches no WebPO to it (it
 //     is not a WEBPO client); a WebPO on an android_vr URL is the 2026-08-15
 //     403 cause the AuthLevel block names.
 //
+//   - mweb: true. Its entry is the web family's, premium waiver included.
+//
+//   - ios_producer: false. No policy entry, and not a WebPO client.
+//
+//   - android: false, and its https and DASH formats are never pooled: their
+//     policy is required-unless-player-token for a client no provider here
+//     mints for, so upstream skips them as missing a token. Its HLS master's
+//     policy is recommended only, and rides bare.
+//
 // An empty or unrecognised label answers false: a URL nobody can attribute
 // to a client that requires the token gets none.
 func GvsTokenRequired(source string) bool {
 	switch source {
-	case "watch_page", "web", "web_safari", "web_creator", "web_embedded":
+	case "watch_page", "web", "web_safari", "web_creator", "web_embedded", "mweb":
 		return true
 	}
 	return false

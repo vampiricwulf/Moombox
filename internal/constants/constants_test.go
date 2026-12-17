@@ -160,9 +160,13 @@ func TestClientRosterIsExactlyTheWiredClients(t *testing.T) {
 		"WebEmbeddedClient":  WebEmbeddedClient,
 		"VisionOSClient":     VisionOSClient,
 		"AndroidVRClient":    AndroidVRClient,
+		"TVSamsungClient":    TVSamsungClient,
+		"IOSProducerClient":  IOSProducerClient,
+		"AndroidClient":      AndroidClient,
+		"MWebClient":         MWebClient,
 	}
-	if len(wired) != 7 {
-		t.Fatalf("the roster lists %d clients, want 7 — every one must have a production call site", len(wired))
+	if len(wired) != 11 {
+		t.Fatalf("the roster lists %d clients, want 11 — every one must have a production call site", len(wired))
 	}
 	for name, c := range wired {
 		if c.ClientName == "" || c.ClientID == "" || c.ClientVersion == "" {
@@ -176,14 +180,12 @@ func TestClientRosterIsExactlyTheWiredClients(t *testing.T) {
 
 // TestInnertubeContextSnapshots pins each client's Innertube context as the
 // JSON body states it. client.userAgent is stated exactly where yt-dlp's
-// INNERTUBE_CONTEXT.client states it — web_safari, tv_samsung, visionos and
-// android_vr (_base.py:116, 238, 303, 374), with upstream's strings — and
-// nowhere else: yt-dlp's web and web_creator contexts carry none
-// (_base.py:102-109, 164-171). Upstream's web_embedded (_base.py:128) and
-// tv_downgraded (_base.py:361) do; web_embedded's stays off under the owner's
-// c7fb478d2 deferral, and tv_downgraded, the signed-in cascade's lead since
-// yt-dlp 7912b5ffb, states upstream's. Each stated one is the client's own User-Agent header, so body and
-// header agree.
+// INNERTUBE_CONTEXT.client states it — web_safari, web_embedded (since
+// c7fb478d2), tv_samsung, tv_downgraded, visionos, android_vr, android,
+// ios_producer and mweb, with upstream's strings — and nowhere else: yt-dlp's
+// web and web_creator contexts carry none. Each stated one is the client's
+// own User-Agent header, so body and header agree. The table is what a call
+// sends when its client's config page states no context (or has none).
 //
 // Mutants: the userAgent entry dropped from any of the five contexts; the
 // web_safari UA left at Version/17.6 without ",gzip(gfe)"; a userAgent added
@@ -200,7 +202,10 @@ func TestInnertubeContextSnapshots(t *testing.T) {
 		{"android_vr", AndroidVRClient, `{"androidSdkVersion":32,"clientName":"ANDROID_VR","clientVersion":"1.65.10","deviceMake":"Oculus","deviceModel":"Quest 3","hl":"en","osName":"Android","osVersion":"12L","timeZone":"UTC","userAgent":"com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip","utcOffsetMinutes":0}`},
 		{"web", WebClient, `{"clientName":"WEB","clientVersion":"2.20260708.00.00","hl":"en","timeZone":"UTC","utcOffsetMinutes":0}`},
 		{"web_creator", WebCreatorClient, `{"clientName":"WEB_CREATOR","clientVersion":"1.20260708.06.00","hl":"en","timeZone":"UTC","utcOffsetMinutes":0}`},
-		{"web_embedded", WebEmbeddedClient, `{"clientName":"WEB_EMBEDDED_PLAYER","clientVersion":"2.20260708.00.00","hl":"en","timeZone":"UTC","utcOffsetMinutes":0}`},
+		{"web_embedded", WebEmbeddedClient, `{"clientName":"WEB_EMBEDDED_PLAYER","clientVersion":"2.20260708.00.00","hl":"en","timeZone":"UTC","userAgent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15,gzip(gfe)","utcOffsetMinutes":0}`},
+		{"ios_producer", IOSProducerClient, `{"clientName":"IOS_PRODUCER","clientVersion":"0.147.945","deviceMake":"Apple","deviceModel":"iPhone16,2","hl":"en","osName":"iPhone","osVersion":"18.3.2.22D82","timeZone":"UTC","userAgent":"com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)","utcOffsetMinutes":0}`},
+		{"android", AndroidClient, `{"androidSdkVersion":30,"clientName":"ANDROID","clientVersion":"21.26.364","hl":"en","osName":"Android","osVersion":"11","timeZone":"UTC","userAgent":"com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip","utcOffsetMinutes":0}`},
+		{"mweb", MWebClient, `{"clientName":"MWEB","clientVersion":"2.20260708.05.00","hl":"en","timeZone":"UTC","userAgent":"Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1,gzip(gfe)","utcOffsetMinutes":0}`},
 		{"tv_downgraded", TVDowngradedClient, `{"clientName":"TVHTML5","clientVersion":"5.20260707","hl":"en","timeZone":"UTC","userAgent":"Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version","utcOffsetMinutes":0}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

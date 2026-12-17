@@ -280,15 +280,6 @@ func TestExtractionStampsEveryManifestWithItsClient(t *testing.T) {
 			dash: dW, dashSrc: "web", hls: hTV, hlsSrc: "tv_auth",
 		},
 		{
-			name: "web_embedded DASH adopted when TV and web have none",
-			responses: map[string]string{
-				"56": srcBody(true, "adequate", dEmb, ""),
-				"7":  srcBody(true, "adequate", "", hTV),
-				"1s": srcBody(true, "adequate", "", ""),
-			},
-			dash: dEmb, dashSrc: "web_embedded", hls: hTV, hlsSrc: "tv_auth",
-		},
-		{
 			name: "android_vr DASH fallback",
 			responses: map[string]string{
 				"7":  srcBody(true, "adequate", "", hTV),
@@ -339,6 +330,7 @@ func TestExtractionStampsEveryManifestWithItsClient(t *testing.T) {
 			} else {
 				stubWatchPage(t)
 			}
+			stubEmbedPage(t) // the age-gate row's web_embedded call fetches it
 			useManifestSourceTransport(t, tc.responses)
 			info, err := preRollTestAPI().GetVideoInfoAuthenticated(context.Background(), "test1234567")
 			if err != nil {

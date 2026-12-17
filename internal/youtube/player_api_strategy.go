@@ -186,6 +186,7 @@ func (p *PlayerAPI) finishExtraction(ctx context.Context, info *VideoInfo, wp *W
 		// but the verdict must not depend on that to stay a sentence.
 		return nil, errors.New("failed to extract any player response")
 	}
+	p.addLiveHLSClient(ctx, info, wp, videoID)
 	p.rankJSLess(ctx, info, wp, videoID)
 	return withAttestation(info, wp, videoID), nil
 }
@@ -307,10 +308,12 @@ func (p *PlayerAPI) ProbeVideoStatus(ctx context.Context, videoID string, visito
 // distinction (spec §9's two-phase probe).
 func (p *PlayerAPI) ProbeVideoDate(ctx context.Context, videoID, visitorData string) (publishedAt, precision string, err error) {
 	// No watch page fetched on this probe-only path, so no ytcfg beyond the
-	// visitor data the caller cached and the session the last watch page
-	// stated (probeYtcfg). And no PLAYER PO token: owner decision O-R, see
+	// visitor data the caller cached, the session the last watch page
+	// stated (probeYtcfg) and the remembered player with its STS
+	// (probePlayer). And no PLAYER PO token: owner decision O-R, see
 	// fetchWithClientProbe.
-	info, err := p.fetchWithClientProbe(ctx, videoID, constants.WebSafariClient, p.probeYtcfg(visitorData), 0)
+	ytcfg, sts := p.probePlayer(ctx, p.probeYtcfg(visitorData))
+	info, err := p.fetchWithClientProbe(ctx, videoID, constants.WebSafariClient, ytcfg, sts)
 	if err != nil {
 		return "", "", err
 	}
@@ -334,11 +337,13 @@ func (p *PlayerAPI) ProbeVideoDate(ctx context.Context, videoID, visitorData str
 // with no schedule, carries "" with a nil error: "YouTube has no schedule"
 // is a result, not a failure.
 func (p *PlayerAPI) ProbeVideoSchedule(ctx context.Context, videoID, visitorData string) (*VideoInfo, error) {
-	return p.fetchWithClientProbe(ctx, videoID, constants.WebSafariClient, p.probeYtcfg(visitorData), 0)
+	ytcfg, sts := p.probePlayer(ctx, p.probeYtcfg(visitorData))
+	return p.fetchWithClientProbe(ctx, videoID, constants.WebSafariClient, ytcfg, sts)
 }
 
 // ProbeVideoStatusAuthenticated performs a lightweight authenticated status probe
-// using the TV_SAMSUNG client with cookies (no watch page, no STS, no cipher).
+// using the TV_SAMSUNG client with cookies (no watch page; the remembered
+// player's STS, probePlayer).
 // Used for polling members-only upcoming streams, and by the worker's one-call
 // quality probe. Pass an empty string for visitorData when none has been
 // captured yet.
@@ -350,9 +355,35 @@ func (p *PlayerAPI) ProbeVideoSchedule(ctx context.Context, videoID, visitorData
 // waiting room, on precisely the accounts the experiment hits — reports at
 // Debug instead of Warn.
 func (p *PlayerAPI) ProbeVideoStatusAuthenticated(ctx context.Context, videoID, visitorData string) (*VideoInfo, error) {
-	info, err := p.fetchWithClientProbe(ctx, videoID, constants.TVSamsungClient, p.probeYtcfg(visitorData), 0)
+	ytcfg, sts := p.probePlayer(ctx, p.probeYtcfg(visitorData))
+	info, err := p.fetchWithClientProbe(ctx, videoID, constants.TVSamsungClient, ytcfg, sts)
 	stampManifestSources(info, "tv_auth")
 	return info, err
+}
+
+// probePlayer gives a probe-only call the player its answer is built for
+// and the signature timestamp that goes with it: the player the last page
+// named (rememberPlayerURL — the homepage read at startup, any extraction's
+// watch page since), on its family's variant, and the STS read out of it
+// (extractSTS, cached per player, so one player fetch per rotation and none
+// per probe). yt-dlp states the STS on every call of a client that takes a
+// JS player (_extract_player_response: `sts = ... if player_url else None`),
+// and a TV call that states none is answered "The page needs to be reloaded"
+// (tv_samsung and tv_downgraded, signed out, 2026-12-10), a refusal that
+// says nothing about the broadcast the probe asked after. With no player
+// remembered yet, or an STS that could not be read, the call goes out as it
+// used to: no player, no timestamp. ytcfg is the probe's own (probeYtcfg) and
+// is returned for the call.
+func (p *PlayerAPI) probePlayer(ctx context.Context, ytcfg *YtcfgData) (*YtcfgData, int) {
+	if ytcfg == nil {
+		return nil, 0
+	}
+	ytcfg.PlayerURL = p.rememberedPlayerURL()
+	sts := p.extractSTS(ctx, ytcfg)
+	if sts == 0 {
+		ytcfg.PlayerURL = ""
+	}
+	return ytcfg, sts
 }
 
 // probeYtcfg is the ytcfg a probe-only call carries: the visitor data the
@@ -667,6 +698,7 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 	// decided on the player the extraction runs on (owner ruling RV-16),
 	// before any client is asked.
 	extractionStateFrom(ctx).markJSLess(p.jsLess(ytcfg.PlayerURL))
+	extractionStateFrom(ctx).madeForKids.Store(wp.MadeForKids)
 	sts := p.extractSTS(ctx, ytcfg)
 
 	// Parse watch page player response
@@ -721,23 +753,11 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 			"playability", string(result.PlayabilityError))
 	}
 
-	// Then web_embedded — second of yt-dlp's authenticated clients from
-	// ee2559128 (#18051, which moved it behind tv; it led from 2026.08.19)
-	// until 7912b5ffb (#18187) took it out of upstream's defaults. It stays
-	// here as a contributor.
-	// Upstream gives it the web family's PO token policies in the same
-	// commit, so its URLs take the GVS token (GvsTokenRequired). Lightweight
-	// shape (no embed-page fetch — encryptedHostFlags is only needed on the
-	// age-restricted path below). Purely a format-pool / DASH contributor:
-	// TV above remains the playability/status authority, because
-	// web_embedded reports "unavailable" for any embedding-disabled channel
-	// and must never drive classification.
-	authEmb, authEmbErr := tally.note(p.fetchWithEmbedded(ctx, videoID, ytcfg, sts, false))
-	if authEmbErr != nil {
-		p.logger.Debug("[PlayerApi] web_embedded (authed cascade) failed", slog.String("error", authEmbErr.Error()))
-	} else {
-		collectFormats(&formatPool, authEmb.Formats, "web_embedded", AuthLevelWebEmbedded)
-	}
+	// No web_embedded here: it was a contributor on every signed-in
+	// extraction until upstream took it out of its signed-in defaults
+	// (7912b5ffb, #18187: _DEFAULT_AUTHED_CLIENTS = tv_downgraded, web). It
+	// is asked where upstream appends it — the age gate and the sign-in gate
+	// below.
 
 	// Owner decision O-I, read once here so every gate below agrees. It is
 	// derived from the TV result because TV is this path's playability/status
@@ -774,49 +794,21 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 			result.DashManifestURL, result.DashManifestSource, result.DashManifestAvailableAt = webResult.DashManifestURL, webLabel, webResult.DashManifestAvailableAt
 			result.DashManifestPlayerURL = webResult.DashManifestPlayerURL
 		}
-	}
-
-	// A Premium subscriber's web_creator answer joins the pool (owner
-	// decision D11, 2026-10-31). Upstream led a Premium session with
-	// web_creator until 7912b5ffb (#18187: _DEFAULT_PREMIUM_CLIENTS =
-	// tv_downgraded, web); here it is a contributor, never the lead: its
-	// formats are pooled at AuthLevelWebCreator, behind the web family, so a
-	// stream another client returned keeps that copy and web_creator fills
-	// only what the others did not — the Premium renditions among them. Its
-	// URLs take the GVS token like the rest of the web family, which Premium
-	// makes recommended rather than required (GvsTokenMandatory). A waiting
-	// room is skipped, as the fallback below skips it: an upcoming stream has
-	// no formats to contribute. The answer is kept for the members-only /
-	// no-formats fallback below, which asks the same client. Its manifests
-	// are adopted last, only where no other client returned one
-	// (adoptPremiumManifests).
-	var premiumWC *VideoInfo
-	var premiumWCErr error
-	if wp.IsPremium && !waitingRoom {
-		p.logger.Debug("[PlayerApi] Detected YouTube Premium subscription — fetching web_creator as a format contributor", "videoID", videoID)
-		premiumWC, premiumWCErr = tally.note(p.fetchWithClient(ctx, videoID, constants.WebCreatorClient, ytcfg, sts))
-		if premiumWCErr != nil {
-			p.logger.Debug("[PlayerApi] web_creator (Premium contributor) failed", slog.String("error", premiumWCErr.Error()))
-		} else {
-			collectFormats(&formatPool, premiumWC.Formats, "web_creator", AuthLevelWebCreator)
-			stampManifestSources(premiumWC, "web_creator")
+		// Its HLS master too, where TV returned none: the pre-merged HLS
+		// formats are what the Safari identity is asked for, and upstream
+		// pools them with every other client's.
+		if webResult.PlayabilityError == PlayabilityOK && webResult.HlsManifestURL != "" && result.HlsManifestURL == "" {
+			p.logger.Info("[PlayerApi] Got HLS manifest URL from web client", "videoID", videoID)
+			stampManifestSources(webResult, webLabel)
+			carryHLSManifest(result, webResult)
 		}
 	}
 
-	// web_embedded as one more DASH source before the ANDROID_VR round trip
-	// below. Under the account experiment this is likely stripped too (the
-	// embedded call is cookied), but when present it saves the extra call.
-	// PlayabilityOK is required here for the same reason every sibling
-	// enrichment requires it (the ANDROID_VR blocks below, and the cookieless
-	// chain): a manifest attached to an unplayable response is not a manifest
-	// worth adopting — and web_embedded specifically reports "unavailable"
-	// for embedding-disabled channels.
-	if result.DashManifestURL == "" && authEmbErr == nil &&
-		authEmb.PlayabilityError == PlayabilityOK && authEmb.DashManifestURL != "" {
-		p.logger.Info("[PlayerApi] Got DASH manifest URL from web_embedded", "videoID", videoID)
-		result.DashManifestURL, result.DashManifestSource, result.DashManifestAvailableAt = authEmb.DashManifestURL, "web_embedded", authEmb.DashManifestAvailableAt
-		result.DashManifestPlayerURL = authEmb.DashManifestPlayerURL
-	}
+	// No web_creator for a Premium session either: upstream led one with it
+	// until 7912b5ffb (#18187: _DEFAULT_PREMIUM_CLIENTS = tv_downgraded, web),
+	// and Moombox asked it as a contributor (owner decision D11) until it
+	// followed. web_creator is asked below where upstream still appends it:
+	// when the lead clients leave the extraction without formats.
 
 	// ANDROID_VR DASH workaround for the YouTube account experiment that
 	// strips dashManifestUrl from cookied clients (yt-dlp issue #15274).
@@ -881,48 +873,45 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 		}
 	}
 
-	// Try web_embedded for age-restricted content.
+	// Try web_embedded for age-restricted content, with the embed page's
+	// encryptedHostFlags as upstream sends them on every web_embedded call
+	// (f2bd3202c). What says "age-restricted" is TV's verdict, or, when TV
+	// failed at the HTTP level, the watch page's or the web client's
+	// (ageGateRetryWitness).
 	//
-	// The cascade call above already fetched this client, so reuse its result
-	// when it came back usable instead of re-fetching. That matters here more
-	// than anywhere: age-restricted is one of the playability states the
-	// quality monitor re-probes every 30s through the authenticated path, and
-	// re-fetching cost TWO extra requests per probe (the player call plus the
-	// embed page). encryptedHostFlags — the only thing the heavier variant
-	// adds — is needed exactly when the plain shape FAILS, so a result that
-	// already succeeded demonstrably did not need it.
-	//
-	// What says "age-restricted" is TV's verdict, or, when TV failed at the
-	// HTTP level, the watch page's or the web client's (ageGateRetryWitness).
+	// And for a video behind the bare sign-in request ("Please sign in",
+	// signInGateWitness): web_embedded works around that one on some videos
+	// that are not age-gated (yt-dlp 29fd6035d, #18188; _is_gated_community,
+	// which upstream evaluates for a signed-in session as for any other).
+	// The always-asked web_embedded this cascade had until it followed
+	// 7912b5ffb covered both without being named.
 	var webAnswer *VideoInfo
 	if webErr == nil {
 		webAnswer = webResult
 	}
-	if witness := ageGateRetryWitness(result, tvFailed,
-		ageGateWitness{"watch_page", wpParsed}, ageGateWitness{webLabel, webAnswer}); witness != "" {
-		embResult, embErr := authEmb, authEmbErr
-		if embErr == nil && embResult.PlayabilityError == PlayabilityOK && hasAdequateFormats(embResult) {
-			p.logger.Info("[PlayerApi] Age-restricted content detected, reusing cascade web_embedded result", "videoID", videoID, "by", witness)
+	embWitness, embWhy := ageGateRetryWitness(result, tvFailed,
+		ageGateWitness{"watch_page", wpParsed}, ageGateWitness{webLabel, webAnswer}), "age-restricted"
+	if embWitness == "" {
+		embWitness, embWhy = signInGateWitness(result, tvFailed,
+			ageGateWitness{"watch_page", wpParsed}, ageGateWitness{webLabel, webAnswer}), "sign-in required"
+	}
+	if embWitness != "" {
+		if embWhy == "age-restricted" {
+			p.logger.Info("[PlayerApi] Age-restricted content detected, trying web_embedded", "videoID", videoID, "by", embWitness)
 		} else {
-			p.logger.Info("[PlayerApi] Age-restricted content detected, retrying web_embedded with encryptedHostFlags", "videoID", videoID, "by", witness)
-			embResult, embErr = tally.note(p.fetchWithEmbedded(ctx, videoID, ytcfg, sts, true))
+			p.logger.Info("[PlayerApi] A player client is being asked to sign in on a signed-in session; some or all formats may be missing — trying web_embedded",
+				"videoID", videoID, "by", embWitness)
 		}
-
+		embResult, embErr := tally.note(p.fetchWithEmbedded(ctx, videoID, ytcfg, sts, true))
 		if embErr != nil {
 			p.logger.Warn("[PlayerApi] web_embedded failed", slog.String("error", embErr.Error()))
-		} else if embResult.PlayabilityError == PlayabilityOK && hasAdequateFormats(embResult) {
-			p.logger.Info("[PlayerApi] web_embedded succeeded for age-restricted content", "videoID", videoID)
-			// Formats from the cascade call are already pooled; re-collecting
-			// the same slice would double every entry (dedup keeps one, but
-			// the pool should not carry known duplicates either way).
-			if embResult != authEmb {
-				collectFormats(&formatPool, embResult.Formats, "web_embedded", AuthLevelWebEmbedded)
-			}
+		} else if embeddedUsable(embResult) {
+			p.logger.Info("[PlayerApi] web_embedded succeeded for "+embWhy+" content", "videoID", videoID)
+			collectFormats(&formatPool, embResult.Formats, "web_embedded", AuthLevelWebEmbedded)
 			mergeWatchPageMetadata(embResult, wpParsed)
-			p.adoptPremiumManifests(embResult, premiumWC, videoID)
 			embResult.Formats = deduplicateFormats(ctx, formatPool)
 			return p.finishExtraction(ctx, embResult, wp, videoID, tally, wpParsed)
-		} else if embResult != authEmb {
+		} else {
 			collectFormats(&formatPool, embResult.Formats, "web_embedded", AuthLevelWebEmbedded)
 		}
 	}
@@ -935,15 +924,10 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 		result.PlayabilityError == PlayabilityLoginRequired ||
 		len(result.Formats) == 0) {
 
-		// A Premium session asked web_creator above already; its answer is
-		// this one, and its formats are pooled.
-		wcResult, wcErr := premiumWC, premiumWCErr
-		if premiumWC == nil && premiumWCErr == nil {
-			wcResult, wcErr = tally.note(p.fetchWithClient(ctx, videoID, constants.WebCreatorClient, ytcfg, sts))
-			if wcErr == nil {
-				collectFormats(&formatPool, wcResult.Formats, "web_creator", AuthLevelWebCreator)
-				stampManifestSources(wcResult, "web_creator")
-			}
+		wcResult, wcErr := tally.note(p.fetchWithClient(ctx, videoID, constants.WebCreatorClient, ytcfg, sts))
+		if wcErr == nil {
+			collectFormats(&formatPool, wcResult.Formats, "web_creator", AuthLevelWebCreator)
+			stampManifestSources(wcResult, "web_creator")
 		}
 		if wcErr != nil {
 			p.logger.Warn("[PlayerApi] WEB_CREATOR failed, will try other clients", slog.String("error", wcErr.Error()))
@@ -969,8 +953,8 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 		// covers "Made for kids": upstream marks BOTH clients as unable to
 		// serve those (_base.py repeats the same note above each), so
 		// android_vr adds nothing there. Upstream's made-for-kids fallback is
-		// web_embedded alone (tv_downgraded was dropped from it in #17805),
-		// which this chain does not attempt.
+		// ios_producer, then web_embedded (7940e14e3); the chain asks the
+		// first itself (tryIOSProducer), and the public cascade the second.
 		if wcResult.PlayabilityError == PlayabilityLoginRequired ||
 			wcResult.StreamStatus == StreamNotAStream ||
 			len(wcResult.Formats) == 0 ||
@@ -979,7 +963,7 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 			if wcResult.PlayabilityError != PlayabilityMembersOnly {
 				if cfResult := p.tryCookielessFallbacks(ctx, videoID, ytcfg.VisitorData, &formatPool, tally, vrPrefetch); cfResult != nil {
 					mergeWatchPageMetadata(cfResult, wpParsed)
-					p.adoptPremiumManifests(cfResult, premiumWC, videoID)
+					carryHLSManifest(cfResult, result)
 					cfResult.Formats = deduplicateFormats(ctx, formatPool)
 					return p.finishExtraction(ctx, cfResult, wp, videoID, tally, wpParsed)
 				}
@@ -996,7 +980,6 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 			// traceable origin in the log.
 			if wpParsed != nil {
 				wpParsed.Formats = deduplicateFormats(ctx, formatPool)
-				p.adoptPremiumManifests(wpParsed, premiumWC, videoID)
 				p.logger.Debug("[PlayerApi] returning watch-page parse (all clients exhausted)",
 					"client", "watch_page",
 					"videoID", videoID,
@@ -1013,58 +996,15 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 			}
 		}
 
-		if wcResult == premiumWC {
-			// The Premium answer leads this return, but its manifests are
-			// the fallback (adoptPremiumManifests): a manifest another
-			// client handed result, or the watch page, is the one kept.
-			lead := *wcResult
-			lead.DashManifestURL, lead.DashManifestSource, lead.DashManifestAvailableAt = result.DashManifestURL, result.DashManifestSource, result.DashManifestAvailableAt
-			lead.DashManifestPlayerURL = result.DashManifestPlayerURL
-			lead.HlsManifestURL, lead.HlsManifestSource, lead.HlsManifestAvailableAt = result.HlsManifestURL, result.HlsManifestSource, result.HlsManifestAvailableAt
-			lead.HlsManifestPlayerURL = result.HlsManifestPlayerURL
-			wcResult = &lead
-		}
 		if wpParsed != nil {
 			mergeWatchPageMetadata(wcResult, wpParsed)
 		}
-		p.adoptPremiumManifests(wcResult, premiumWC, videoID)
+		carryHLSManifest(wcResult, result)
 		wcResult.Formats = deduplicateFormats(ctx, formatPool)
 		return p.finishExtraction(ctx, wcResult, wp, videoID, tally, wpParsed)
 	}
 
-	final := finalizeVideoInfo(ctx, result, wpParsed, formatPool)
-	p.adoptPremiumManifests(final, premiumWC, videoID)
-	return p.finishExtraction(ctx, final, wp, videoID, tally, wpParsed)
-}
-
-// adoptPremiumManifests gives target the Premium web_creator answer's DASH
-// and HLS manifests where no other client returned one (owner decision, wave
-// FC): web_creator joins a Premium session's cascade as a format contributor
-// (D11), and its manifests are the fallback — adopted last, after every other
-// client's and the watch page's, so a manifest any of those returned is the
-// one kept. Upstream led a Premium session with web_creator until 7912b5ffb
-// and took its manifests as any client's; here it stays behind the others,
-// as its formats do. Each
-// moves with its client's label and its own pre-roll instant, as at every
-// other adoption site, and Premium makes its token recommended, not required
-// (GvsTokenMandatory), so a failed mint fetches it bare. A web_creator answer
-// that failed, was refused or is not playable adopts nothing, as no sibling
-// enrichment adopts a manifest off an unplayable response; a session without
-// Premium has none (premium nil).
-func (p *PlayerAPI) adoptPremiumManifests(target, premium *VideoInfo, videoID string) {
-	if target == nil || premium == nil || premium.PlayabilityError != PlayabilityOK {
-		return
-	}
-	if target.DashManifestURL == "" && premium.DashManifestURL != "" {
-		p.logger.Info("[PlayerApi] Got DASH manifest URL from web_creator (Premium fallback)", "videoID", videoID)
-		target.DashManifestURL, target.DashManifestSource, target.DashManifestAvailableAt = premium.DashManifestURL, "web_creator", premium.DashManifestAvailableAt
-		target.DashManifestPlayerURL = premium.DashManifestPlayerURL
-	}
-	if target.HlsManifestURL == "" && premium.HlsManifestURL != "" {
-		p.logger.Info("[PlayerApi] Got HLS manifest URL from web_creator (Premium fallback)", "videoID", videoID)
-		target.HlsManifestURL, target.HlsManifestSource, target.HlsManifestAvailableAt = premium.HlsManifestURL, "web_creator", premium.HlsManifestAvailableAt
-		target.HlsManifestPlayerURL = premium.HlsManifestPlayerURL
-	}
+	return p.finishExtraction(ctx, finalizeVideoInfo(ctx, result, wpParsed, formatPool), wp, videoID, tally, wpParsed)
 }
 
 // fallbackYtcfg is the ytcfg an extraction runs on when its watch page could
@@ -1086,7 +1026,8 @@ func (p *PlayerAPI) adoptPremiumManifests(target, premium *VideoInfo, videoID st
 // from (_video.py:3913-3915, 2914-2927) — and reads visitor data only off
 // this extraction's own ytcfgs and responses (_extract_visitor_data,
 // _base.py:941-950), the per-client config pages it fetches standing in for
-// the page; Moombox fetches none, so the cache stands in for them.
+// the page; Moombox keeps those pages for an hour (clientConfig), and the
+// cache stands in where the page that failed is the watch page itself.
 //
 // The cascades do not capture it back (captureVisitorData): it holds what
 // the caches already do, and storing the visitor data again would only
@@ -1152,6 +1093,7 @@ func (p *PlayerAPI) GetVideoInfoPublic(ctx context.Context, videoID string) (*Vi
 	// authenticated path).
 	wp.Ytcfg.PlayerURL = p.resolvePlayerURL(ctx, videoID, wp.Ytcfg.PlayerURL)
 	extractionStateFrom(ctx).markJSLess(p.jsLess(wp.Ytcfg.PlayerURL))
+	extractionStateFrom(ctx).madeForKids.Store(wp.MadeForKids)
 	stsPublic := p.extractSTS(ctx, wp.Ytcfg)
 
 	var wpParsed *VideoInfo
@@ -1231,7 +1173,7 @@ func (p *PlayerAPI) GetVideoInfoPublic(ctx context.Context, videoID string) (*Vi
 		embResult, embErr := tally.note(p.fetchWithEmbedded(ctx, videoID, wp.Ytcfg, stsPublic, true))
 		if embErr != nil {
 			p.logger.Warn("[PlayerApi] web_embedded failed", slog.String("error", embErr.Error()))
-		} else if embResult.PlayabilityError == PlayabilityOK && hasAdequateFormats(embResult) {
+		} else if embeddedUsable(embResult) {
 			p.logger.Info("[PlayerApi] web_embedded succeeded for "+embWhy+" content", "videoID", videoID)
 			collectFormats(&formatPool, embResult.Formats, "web_embedded", AuthLevelWebEmbedded)
 			mergeWatchPageMetadata(embResult, wpParsed)
@@ -1259,6 +1201,25 @@ func (p *PlayerAPI) GetVideoInfoPublic(ctx context.Context, videoID string) (*Vi
 			mergeWatchPageMetadata(cfResult, wpParsed)
 			cfResult.Formats = deduplicateFormats(ctx, formatPool)
 			return p.finishExtraction(ctx, cfResult, wp, videoID, tally, wpParsed)
+		}
+
+		// A made-for-kids video ios_producer could not serve either:
+		// upstream's second client for it is web_embedded, where a JS runtime
+		// can solve its formats (7940e14e3). Not asked twice: the age and
+		// sign-in gates above ask the same client.
+		if st := extractionStateFrom(ctx); st.kidsFallback.Load() && embWitness == "" && !st.jsLess() {
+			p.logger.Info("[PlayerApi] made-for-kids video: trying web_embedded", "videoID", videoID)
+			embResult, embErr := tally.note(p.fetchWithEmbedded(ctx, videoID, wp.Ytcfg, stsPublic, true))
+			if embErr != nil {
+				p.logger.Warn("[PlayerApi] web_embedded failed", slog.String("error", embErr.Error()))
+			} else {
+				collectFormats(&formatPool, embResult.Formats, "web_embedded", AuthLevelWebEmbedded)
+				if embeddedUsable(embResult) {
+					mergeWatchPageMetadata(embResult, wpParsed)
+					embResult.Formats = deduplicateFormats(ctx, formatPool)
+					return p.finishExtraction(ctx, embResult, wp, videoID, tally, wpParsed)
+				}
+			}
 		}
 
 		if wpParsed != nil {
@@ -1370,6 +1331,13 @@ func (p *PlayerAPI) extractSTS(ctx context.Context, ytcfg *YtcfgData) int {
 		return 0
 	}
 	p.logger.Debug("[PlayerApi] Got signature timestamp", "sts", n, "page_sts", ytcfg.STS)
+	if suffix := cipher.STSSuffix(n); !cipher.KnownSTSSuffix(suffix) {
+		// yt-dlp's "Unknown STS suffix ... detected" (4a30f99a1, #18247): a
+		// third variant family, whose challenges nothing here is known to
+		// solve. Every extraction on that player says so.
+		p.logger.Warn("[PlayerApi] unknown STS suffix: this player belongs to a variant family Moombox does not know, and its formats may be refused",
+			"playerURL", playerURL, "sts", n, "suffix", suffix)
+	}
 	return n
 }
 
@@ -1384,30 +1352,6 @@ const regularSTSMax = 99999
 // False for 0.
 func stsOfFamily(sts int, playerURL string) bool {
 	return sts > 0 && (sts > regularSTSMax) == cipher.IsTCLPlayerURL(playerURL)
-}
-
-// playerForClient is the player a client's call goes out on, and the STS it
-// carries: the extraction's own (ytcfg, sts), unless the client is one
-// YouTube answers only on the `tcl` family (ForceSTSV8) and the extraction's
-// player is a regular one. That client gets the `tcl` variant of the same
-// player id and the timestamp read out of it — yt-dlp's
-// `_construct_player_url(player_id=..., variant='tcl')` for a FORCE_STS_V8
-// client (2dac3f3f7, #18199), whose STS upstream reads from the player too,
-// having discarded the client's config (DISCARD_FETCHED_CONFIG). The ytcfg
-// returned is a copy; everything in it but the player and its STS is the
-// extraction's.
-//
-// Upstream reads each client's player off that client's own config page
-// (/tv for the tv clients) and falls back on the webpage's; Moombox fetches
-// no per-client config pages, so the webpage's player is every client's.
-func (p *PlayerAPI) playerForClient(ctx context.Context, client constants.YouTubeClientConfig, ytcfg *YtcfgData, sts int) (*YtcfgData, int) {
-	if !client.ForceSTSV8 || ytcfg == nil || ytcfg.PlayerURL == "" || cipher.IsTCLPlayerURL(ytcfg.PlayerURL) {
-		return ytcfg, sts
-	}
-	forced := *ytcfg
-	forced.PlayerURL = cipher.TCLPlayerURL(ytcfg.PlayerURL)
-	forced.STS = 0
-	return &forced, p.extractSTS(ctx, &forced)
 }
 
 // fetchWithClientProbe is fetchWithClient for PROBE-ONLY calls — the monitor's
@@ -1436,23 +1380,25 @@ func (p *PlayerAPI) fetchWithClientOpts(ctx context.Context, videoID string, cli
 	if probeOnly {
 		ctx = withProbeOnlyCall(ctx)
 	}
-	// The client's own player and STS, where YouTube answers it on one
-	// variant family only; the response is then parsed against that player.
-	ytcfg, sts = p.playerForClient(ctx, client, ytcfg, sts)
+	// The client's own config page (clientConfig): its player and STS, and
+	// — unless the client discards it — its context and version. The
+	// response is then parsed against that player.
+	cfg := p.configFor(ctx, client, ytcfg)
+	ytcfg, sts = p.playerForClient(ctx, client, ytcfg, sts, cfg)
 	apiURL := innertubeURL(constants.YouTubeURLs.API+"/player", p.APIKey())
 	headers := p.auth.GenerateAPIHeaders(client, ytcfg)
 
-	// Build client context with optional visitorData
-	clientCtx := make(map[string]any, len(client.Context))
-	maps.Copy(clientCtx, client.Context)
-	if ytcfg != nil && ytcfg.VisitorData != "" {
-		clientCtx["visitorData"] = ytcfg.VisitorData
+	visitorData := ""
+	if ytcfg != nil {
+		visitorData = ytcfg.VisitorData
+	}
+	innertubeContext, fromPage := clientContext(client, cfg, visitorData)
+	if fromPage {
+		applyPageClientHeaders(headers, cfg, innertubeContext)
 	}
 
 	postData := map[string]any{
-		"context": map[string]any{
-			"client": clientCtx,
-		},
+		"context":        innertubeContext,
 		"videoId":        videoID,
 		"contentCheckOk": true,
 		"racyCheckOk":    true,
@@ -1619,6 +1565,10 @@ type cookielessPrefetch struct {
 // was already counted in the tally by the caller that made it.
 func (p *PlayerAPI) tryCookielessFallbacks(ctx context.Context, videoID, visitorData string, formatPool *[]Format, tally *mismatchTally, prefetched *cookielessPrefetch) *VideoInfo {
 	var chosen *VideoInfo
+	// kidsRefused: one of the two answered UNPLAYABLE or ERROR, upstream's
+	// _is_unplayable / _is_error_response, the refusal a made-for-kids video
+	// gets from both (see the ios_producer step below the loop).
+	kidsRefused := false
 	for _, fb := range []struct {
 		client constants.YouTubeClientConfig
 		label  string
@@ -1667,6 +1617,9 @@ func (p *PlayerAPI) tryCookielessFallbacks(ctx context.Context, videoID, visitor
 			// and an empty prefetch is now fetched rather than skipped.
 			continue
 		}
+		if fbResult.PlayabilityStatus == "UNPLAYABLE" || fbResult.PlayabilityStatus == "ERROR" {
+			kidsRefused = true
+		}
 		stampManifestSources(fbResult, fb.label)
 		if !alreadyPooled {
 			collectFormats(formatPool, fbResult.Formats, fb.label, level)
@@ -1713,7 +1666,53 @@ func (p *PlayerAPI) tryCookielessFallbacks(ctx context.Context, videoID, visitor
 			}
 		}
 	}
+	if chosen == nil && kidsRefused {
+		chosen = p.tryIOSProducer(ctx, videoID, visitorData, formatPool, tally)
+	}
 	return chosen
+}
+
+// tryIOSProducer is yt-dlp's made-for-kids fallback (7940e14e3, #17866; the
+// signed-out check dropped in 29fd6035d, #18188): visionos or android_vr
+// answered UNPLAYABLE or ERROR and the watch page says "made for kids" — a
+// video neither serves — so ios_producer is asked, the one cookieless client
+// that does. Only on an extraction that read a watch page saying so
+// (extractionState.madeForKids): the chain's page-less callers
+// (CookielessFormats, the challenge-free HLS master) have no page to read it
+// off, as upstream has none without a webpage. Its formats are pooled like
+// any chain client's, and its answer is the chain's result when it is
+// playable with adequate formats; nil otherwise. That it was asked is kept
+// (kidsFallback), for the public cascade's web_embedded step, upstream's
+// second client for the same case.
+func (p *PlayerAPI) tryIOSProducer(ctx context.Context, videoID, visitorData string, formatPool *[]Format, tally *mismatchTally) *VideoInfo {
+	st := extractionStateFrom(ctx)
+	if st == nil || !st.madeForKids.Load() {
+		return nil
+	}
+	st.kidsFallback.Store(true)
+	p.logger.Info("[PlayerApi] made-for-kids video refused by the cookieless clients, trying ios_producer", "videoID", videoID)
+	info, err := tally.note(p.fetchWithCookielessClient(ctx, videoID, visitorData, constants.IOSProducerClient))
+	if err != nil {
+		p.logger.Debug("[PlayerApi] cookieless fallback failed",
+			slog.String("client", "ios_producer"), slog.String("error", err.Error()))
+		return nil
+	}
+	if info == nil {
+		return nil
+	}
+	stampManifestSources(info, "ios_producer")
+	collectFormats(formatPool, info.Formats, "ios_producer", AuthLevelIOSProducer)
+	p.logger.Debug("[PlayerApi] cookieless fallback result",
+		"client", "ios_producer",
+		"formats", len(info.Formats),
+		"urllessFormats", info.FormatDiag.URLlessFormats,
+		"sabrForced", info.FormatDiag.SabrForced,
+		"streamStatus", info.StreamStatus,
+		"playability", string(info.PlayabilityError))
+	if info.PlayabilityError == PlayabilityOK && hasAdequateFormats(info) {
+		return info
+	}
+	return nil
 }
 
 // fetchWithEmbedded performs a WEB_EMBEDDED_PLAYER request. fetchEmbedPage
@@ -1740,10 +1739,9 @@ func (p *PlayerAPI) tryCookielessFallbacks(ctx context.Context, videoID, visitor
 //
 // A call whose context is marked probe-only (withProbeOnlyCall — the status
 // probe's signed-out escalation, probeVideoStatusEmbedded) mints no PLAYER PO
-// token, as no probe does (owner decision O-R), and adopts no player for an
-// STS: it is asked for the broadcast's state, which videoDetails carries, and
-// an STS would cost a player fetch on every escalation. The embed page's
-// player is still remembered for later extractions.
+// token, as no probe does (owner decision O-R), and carries the remembered
+// player's STS like every probe (probePlayer), unless the embed page it
+// fetches names another player, which is then the call's.
 func (p *PlayerAPI) fetchWithEmbedded(ctx context.Context, videoID string, ytcfg *YtcfgData, sts int, fetchEmbedPage bool) (*VideoInfo, error) {
 	ctx = withPlayerClient(ctx, constants.WebEmbeddedClient.ClientName)
 	probeOnly := playerCallScopeFrom(ctx).probeOnly
@@ -1764,27 +1762,19 @@ func (p *PlayerAPI) fetchWithEmbedded(ctx context.Context, videoID string, ytcfg
 			// Continue without encryptedHostFlags — it may still work
 		}
 	}
-	// The embed page names a player as well, as yt-dlp reads one off this
-	// page's ytcfg for web_embedded (_video.py:3066-3068). It is remembered
-	// for later extractions (resolvePlayerURL), and adopted for this call
-	// when the extraction got none from anywhere earlier — its STS with it,
-	// and the result carries it as its PlayerURL. Fetched on the
-	// age-restricted path, after STS was needed, so it cannot stand ahead of
-	// the other sources there, and on the status probe's signed-out
-	// escalation, which adopts nothing (probeOnly) and only remembers it.
-	if embedResult != nil && embedResult.PlayerURL != "" {
-		p.rememberPlayerURL(embedResult.PlayerURL, "embed page")
-		if !probeOnly && (ytcfg == nil || ytcfg.PlayerURL == "") {
-			adopted := YtcfgData{}
-			if ytcfg != nil {
-				adopted = *ytcfg
-			}
-			adopted.PlayerURL = embedResult.PlayerURL
-			ytcfg = &adopted
-			sts = p.extractSTS(ctx, ytcfg)
-			p.logger.Info("[PlayerApi] web_embedded: using the embed page's player", "videoID", videoID, "playerURL", ytcfg.PlayerURL)
+	// The embed page is this client's config page (yt-dlp's _download_ytcfg
+	// reads web_embedded's ytcfg off it): the call goes out on the player it
+	// names, ahead of the extraction's, with its STS, and sends its context
+	// and client version (playerForClient, clientContext). The player is
+	// remembered for later extractions too (resolvePlayerURL).
+	var embedCfg *YtcfgData
+	if embedResult != nil {
+		embedCfg = embedResult.Ytcfg
+		if embedResult.PlayerURL != "" {
+			p.rememberPlayerURL(embedResult.PlayerURL, "embed page")
 		}
 	}
+	ytcfg, sts = p.playerForClient(ctx, constants.WebEmbeddedClient, ytcfg, sts, embedCfg)
 
 	// No Referer on the player call. It used to carry
 	// https://www.youtube.com/embed/<id> while its context claimed reddit as
@@ -1794,20 +1784,26 @@ func (p *PlayerAPI) fetchWithEmbedded(ctx context.Context, videoID string, ytcfg
 	// (FetchEmbedPage, f2bd3202c).
 	headers := p.auth.GenerateAPIHeaders(constants.WebEmbeddedClient, ytcfg)
 
-	// Build client context with thirdParty embedUrl
-	clientCtx := make(map[string]any, len(constants.WebEmbeddedClient.Context))
-	maps.Copy(clientCtx, constants.WebEmbeddedClient.Context)
-	if ytcfg != nil && ytcfg.VisitorData != "" {
-		clientCtx["visitorData"] = ytcfg.VisitorData
+	// The context: the embed page's own where it stated one, the pinned
+	// table's otherwise, with the embedding page beside it either way —
+	// yt-dlp's _fix_embedded_ytcfg ("can be any valid non-YouTube URL").
+	visitorData := ""
+	if ytcfg != nil {
+		visitorData = ytcfg.VisitorData
 	}
+	innertubeContext, fromPage := clientContext(constants.WebEmbeddedClient, embedCfg, visitorData)
+	if fromPage {
+		applyPageClientHeaders(headers, embedCfg, innertubeContext)
+	}
+	thirdParty := map[string]any{}
+	if tp, ok := innertubeContext["thirdParty"].(map[string]any); ok {
+		thirdParty = maps.Clone(tp)
+	}
+	thirdParty["embedUrl"] = embedThirdPartyURL
+	innertubeContext["thirdParty"] = thirdParty
 
 	postData := map[string]any{
-		"context": map[string]any{
-			"client": clientCtx,
-			"thirdParty": map[string]any{
-				"embedUrl": embedThirdPartyURL,
-			},
-		},
+		"context":        innertubeContext,
 		"videoId":        videoID,
 		"contentCheckOk": true,
 		"racyCheckOk":    true,
@@ -2189,6 +2185,31 @@ func retryExitErr(ctxErr, lastErr error) error {
 		return lastErr
 	}
 	return ctxErr
+}
+
+// embeddedUsable reports whether a web_embedded answer is one a gate's retry
+// returns: playable, with adequate formats or an HLS master. The master
+// counts since yt-dlp c7fb478d2 (#17684): a session YouTube answers
+// web_embedded with SABR alone — no URL on any format but the muxed 360p
+// itag 18 — still gets the pre-merged HLS formats (91-96) under the Safari
+// identity the client now carries, and upstream downloads those. The worker
+// routes such a result to the HLS strategy (selectDownloadStrategy).
+func embeddedUsable(info *VideoInfo) bool {
+	return info != nil && info.PlayabilityError == PlayabilityOK && (hasAdequateFormats(info) || info.HlsManifestURL != "")
+}
+
+// carryHLSManifest gives target the HLS master an earlier client of the same
+// extraction returned, where target has none of its own. The master a
+// Safari-identity web client returns is what that identity is asked for
+// (yt-dlp's web_safari note: "Safari UA returns pre-merged video+audio ...
+// HLS formats"), and an extraction that ends on another client's answer —
+// the lead having no formats — must not lose it.
+func carryHLSManifest(target, from *VideoInfo) {
+	if target == nil || from == nil || target == from || target.HlsManifestURL != "" || from.HlsManifestURL == "" {
+		return
+	}
+	target.HlsManifestURL, target.HlsManifestSource, target.HlsManifestAvailableAt = from.HlsManifestURL, from.HlsManifestSource, from.HlsManifestAvailableAt
+	target.HlsManifestPlayerURL = from.HlsManifestPlayerURL
 }
 
 func hasAdequateFormats(info *VideoInfo) bool {

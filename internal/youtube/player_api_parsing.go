@@ -429,6 +429,16 @@ type extractionState struct {
 	// response that carried videoDetails (latencyAsked); under langsMu.
 	latencyClass string
 	latencyAsked bool
+	// madeForKids is the watch page's own word that the video is made for
+	// kids (WatchPageResult.MadeForKids), and kidsFallback that the
+	// cookieless chain asked ios_producer on it (tryCookielessFallbacks).
+	madeForKids  atomic.Bool
+	kidsFallback atomic.Bool
+	// sawLive is set once any parsed response states isLive or isLiveNow
+	// true: upstream's test for the live muxed-HLS client (1cc573c4f), an
+	// `any` over every response where the pre-roll verdict above is the
+	// first statement.
+	sawLive atomic.Bool
 }
 
 // noteStretch records a response's yt:stretch ratio when it is the first to

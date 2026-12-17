@@ -48,6 +48,10 @@ var UserAgents = struct {
 	TV        string
 	TVSamsung string
 	VisionOS  string
+	// IOSProducer and MWeb are yt-dlp's ios_producer and mweb strings
+	// verbatim (_base.py).
+	IOSProducer string
+	MWeb        string
 }{
 	// Randomized per process start (see randomizedWebUA). This is the single
 	// source of truth for the desktop Web UA — every other site references
@@ -64,6 +68,9 @@ var UserAgents = struct {
 	// see TVSamsungClient.
 	TVSamsung: "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1",
 	VisionOS:  "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+
+	IOSProducer: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+	MWeb:        "Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1,gzip(gfe)",
 }
 
 // =============================================================================
@@ -104,18 +111,21 @@ const SignedOutYouTubePageCookie = "PREF=hl=en&tz=UTC; SOCS=CAI"
 // =============================================================================
 //
 // Where a client below stands in yt-dlp's default requested-client tuples
-// (yt-dlp master, _video.py, since #17805 "Set tv_samsung as a default
-// client", 2026-10-10):
+// (yt-dlp master, _video.py, as of 484e9d210, 2026-12-14):
 //
-//	_DEFAULT_CLIENTS         = (tv_samsung, visionos, web)
+//	_DEFAULT_CLIENTS         = (tv_samsung, visionos)
 //	_DEFAULT_JSLESS_CLIENTS  = (visionos,)
-//	_DEFAULT_AUTHED_CLIENTS  = (web_embedded, tv_samsung, web)
-//	_DEFAULT_PREMIUM_CLIENTS = (web_creator, tv_samsung, web)
+//	_DEFAULT_AUTHED_CLIENTS  = (tv_downgraded, web)
+//	_DEFAULT_PREMIUM_CLIENTS = (tv_downgraded, web)
 //
 // yt-dlp asks the premium tuple for a Premium subscriber, else the authed one
 // for a signed-in session, else the jsless one when no JS runtime is
-// available, else the default. How Moombox's format ranking follows them is
-// the AuthLevel block in internal/youtube (types.go).
+// available, else the default; and appends a client where a response calls
+// for one: web_embedded on an age gate or a sign-in gate, web_creator behind
+// an age-verification wall, ios_producer then web_embedded for a made-for-kids
+// video the cookieless clients refuse, android (signed out) or mweb (signed
+// in) for a live stream's HLS formats. How Moombox's format ranking follows
+// them is the AuthLevel block in internal/youtube (types.go).
 //
 // Every Context states hl=en, timeZone=UTC and utcOffsetMinutes=0, the three
 // fields yt-dlp's _extract_context forces into every Innertube context
@@ -130,9 +140,14 @@ const SignedOutYouTubePageCookie = "PREF=hl=en&tz=UTC; SOCS=CAI"
 // 238, 303, 374) — and always as the client's own UserAgent, so the body and
 // the User-Agent header cannot disagree. web and web_creator state none
 // upstream (their header UA comes from yt-dlp's default), and none here.
-// Upstream's web_embedded states the Safari UA (_base.py:128); it stays off
-// here under the owner's c7fb478d2 deferral. tv_downgraded states the bare
-// Cobalt one (_base.py), as here.
+// Upstream's web_embedded states the Safari UA (_base.py, c7fb478d2), as
+// here, and so do mweb, android and ios_producer their own. tv_downgraded
+// states the bare Cobalt one (_base.py), as here.
+//
+// The table is the fallback: a client that has a config page
+// (YouTubeClientConfig.ConfigPage) sends the context that page stated, and
+// the version with it, whenever the page could be read (youtube's
+// clientContext; yt-dlp's _extract_context and _extract_client_version).
 
 // YouTubeClientConfig holds configuration for a YouTube API client.
 type YouTubeClientConfig struct {
@@ -141,7 +156,8 @@ type YouTubeClientConfig struct {
 	ClientID      string
 	UserAgent     string
 	Context       map[string]any
-	// ForceSTSV8 is yt-dlp's FORCE_STS_V8 (2dac3f3f7, #18199): YouTube
+	// ForceSTSV8 is yt-dlp's FORCE_STS_SUFFIX '001' (2dac3f3f7, #18199; named
+	// FORCE_STS_V8 until 4a30f99a1): YouTube
 	// answers this client only when its player call states the eight-digit
 	// signature timestamp of a `tcl` player variant, and refuses a five-digit
 	// one with "The page needs to be reloaded". Its call goes out on the
@@ -149,7 +165,35 @@ type YouTubeClientConfig struct {
 	// Upstream marks tv, tv_downgraded and tv_simply; re-evaluate it on any
 	// change to the client's Context, as upstream's own note says.
 	ForceSTSV8 bool
+	// ConfigPage is the page yt-dlp's _download_ytcfg reads this client's
+	// config off (_base.py), "" for a client that has none (the app clients,
+	// and web_embedded, whose page is the video's own embed page). The
+	// client's player call takes its player JS URL from that page's ytcfg,
+	// ahead of the watch page's, and — unless DiscardFetchedConfig — its
+	// Innertube context, client version and signature timestamp too
+	// (youtube's clientConfig).
+	ConfigPage string
+	// DiscardFetchedConfig is yt-dlp's DISCARD_FETCHED_CONFIG: the page is
+	// read for the player URL alone and the rest discarded, because taking
+	// its context would bump the clientVersion these downgraded identities
+	// exist to hold.
+	DiscardFetchedConfig bool
+	// RequireAuth is yt-dlp's REQUIRE_AUTH: the client asks every video to
+	// be signed in for, and its config page is not read without a session.
+	RequireAuth bool
+	// WebpageClient marks the client whose config page is the watch page
+	// itself (yt-dlp's webpage_client, web): its calls take the context and
+	// version the extraction's own watch page stated.
+	WebpageClient bool
 }
+
+// The config pages of yt-dlp's _download_ytcfg (_base.py).
+const (
+	ConfigPageWeb        = "https://www.youtube.com"
+	ConfigPageTV         = "https://www.youtube.com/tv"
+	ConfigPageWebCreator = "https://studio.youtube.com"
+	ConfigPageMWeb       = "https://m.youtube.com"
+)
 
 // TVSamsungClient is the lead client of a signed-out extraction and of the
 // authenticated status probe: TVHTML5 identifying itself as a 2016 Samsung
@@ -165,6 +209,9 @@ var TVSamsungClient = YouTubeClientConfig{
 	ClientVersion: "5.20260707",
 	ClientID:      "7",
 	UserAgent:     UserAgents.TVSamsung,
+	ConfigPage:    ConfigPageTV,
+	// Read for the player URL alone, as upstream's tv_samsung.
+	DiscardFetchedConfig: true,
 	Context: map[string]any{
 		"clientName":    "TVHTML5",
 		"clientVersion": "5.20260707",
@@ -194,6 +241,9 @@ var TVDowngradedClient = YouTubeClientConfig{
 	ClientID:      "7",
 	UserAgent:     UserAgents.TV,
 	ForceSTSV8:    true,
+	ConfigPage:    ConfigPageTV,
+	// Read for the player URL alone, as upstream's tv_downgraded.
+	DiscardFetchedConfig: true,
 	Context: map[string]any{
 		"clientName":    "TVHTML5",
 		"clientVersion": "5.20260707",
@@ -211,6 +261,8 @@ var WebCreatorClient = YouTubeClientConfig{
 	ClientVersion: "1.20260708.06.00",
 	ClientID:      "62",
 	UserAgent:     UserAgents.Web,
+	ConfigPage:    ConfigPageWebCreator,
+	RequireAuth:   true,
 	Context: map[string]any{
 		"clientName":    "WEB_CREATOR",
 		"clientVersion": "1.20260708.06.00",
@@ -227,6 +279,7 @@ var WebClient = YouTubeClientConfig{
 	ClientVersion: "2.20260708.00.00",
 	ClientID:      "1",
 	UserAgent:     UserAgents.Web,
+	WebpageClient: true,
 	Context: map[string]any{
 		"clientName":    "WEB",
 		"clientVersion": "2.20260708.00.00",
@@ -252,6 +305,7 @@ var WebSafariClient = YouTubeClientConfig{
 	ClientVersion: "2.20260708.00.00",
 	ClientID:      "1",
 	UserAgent:     UserAgents.WebSafari,
+	ConfigPage:    ConfigPageWeb,
 	Context: map[string]any{
 		"clientName":    "WEB",
 		"clientVersion": "2.20260708.00.00",
@@ -265,14 +319,22 @@ var WebSafariClient = YouTubeClientConfig{
 
 // WebEmbeddedClient is for age-restricted content via embedded player.
 // Uses a non-YouTube embedUrl per yt-dlp requirements.
+//
+// Under Safari's UA, header and context alike, since yt-dlp c7fb478d2
+// (#17684, for #17666): some sessions answer web_embedded with SABR alone —
+// no URL on any format but the muxed itag 18 — and the Safari identity gets
+// the pre-merged HLS formats (91-96) back, as it does for web_safari. Its
+// config page is the video's own embed page (fetchWithEmbedded), so it names
+// no ConfigPage.
 var WebEmbeddedClient = YouTubeClientConfig{
 	ClientName:    "WEB_EMBEDDED_PLAYER",
 	ClientVersion: "2.20260708.00.00",
 	ClientID:      "56",
-	UserAgent:     UserAgents.Web,
+	UserAgent:     UserAgents.WebSafari,
 	Context: map[string]any{
 		"clientName":    "WEB_EMBEDDED_PLAYER",
 		"clientVersion": "2.20260708.00.00",
+		"userAgent":     UserAgents.WebSafari,
 		"hl":            "en",
 
 		"timeZone":         "UTC",
@@ -347,6 +409,77 @@ var AndroidVRClient = YouTubeClientConfig{
 		// whose playability reason is what classifyStream reads, so without
 		// it a non-English locale misclassifies every probed stream.
 		"hl": "en",
+
+		"timeZone":         "UTC",
+		"utcOffsetMinutes": 0,
+	},
+}
+
+// IOSProducerClient is yt-dlp's ios_producer (7940e14e3, #17866): the
+// YouTube Studio app for iOS, asked for a "made for kids" video the
+// cookieless clients refuse, which neither visionos nor android_vr serves
+// (yt-dlp says so above each). Cookieless, no JS player, no PO-token policy;
+// upstream notes that only H.264 and mp4a formats are available with it.
+var IOSProducerClient = YouTubeClientConfig{
+	ClientName:    "IOS_PRODUCER",
+	ClientVersion: "0.147.945",
+	ClientID:      "92",
+	UserAgent:     UserAgents.IOSProducer,
+	Context: map[string]any{
+		"clientName":    "IOS_PRODUCER",
+		"clientVersion": "0.147.945",
+		"deviceMake":    "Apple",
+		"deviceModel":   "iPhone16,2",
+		"userAgent":     UserAgents.IOSProducer,
+		"osName":        "iPhone",
+		"osVersion":     "18.3.2.22D82",
+		"hl":            "en",
+
+		"timeZone":         "UTC",
+		"utcOffsetMinutes": 0,
+	},
+}
+
+// AndroidClient is yt-dlp's android, the YouTube app for Android: asked on a
+// signed-out extraction of a live stream for its muxed HLS formats
+// (1cc573c4f, #18251). Cookieless, no JS player. Its https and DASH formats
+// require a GVS PO token no provider here mints for it (it is not a WebPO
+// client), so only its HLS master is taken; that one's policy is recommended,
+// not required.
+var AndroidClient = YouTubeClientConfig{
+	ClientName:    "ANDROID",
+	ClientVersion: "21.26.364",
+	ClientID:      "3",
+	UserAgent:     UserAgents.Android,
+	Context: map[string]any{
+		"clientName":        "ANDROID",
+		"clientVersion":     "21.26.364",
+		"androidSdkVersion": 30,
+		"userAgent":         UserAgents.Android,
+		"osName":            "Android",
+		"osVersion":         "11",
+		"hl":                "en",
+
+		"timeZone":         "UTC",
+		"utcOffsetMinutes": 0,
+	},
+}
+
+// MWebClient is yt-dlp's mweb, the mobile web client under an iPad's Safari:
+// asked on a signed-in extraction of a live stream for its muxed HLS formats
+// (1cc573c4f, #18251), where android cannot be (it takes no cookies). It
+// takes a JS player and the web family's PO token policies.
+var MWebClient = YouTubeClientConfig{
+	ClientName:    "MWEB",
+	ClientVersion: "2.20260708.05.00",
+	ClientID:      "2",
+	UserAgent:     UserAgents.MWeb,
+	ConfigPage:    ConfigPageMWeb,
+	Context: map[string]any{
+		"clientName":    "MWEB",
+		"clientVersion": "2.20260708.05.00",
+		"userAgent":     UserAgents.MWeb,
+		"hl":            "en",
 
 		"timeZone":         "UTC",
 		"utcOffsetMinutes": 0,

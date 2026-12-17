@@ -66,10 +66,25 @@ func TestNormalizePlayerJSURL(t *testing.T) {
 			"/s/player/abc/base.js",
 			"https://www.youtube.com/s/player/abc/base.js",
 		},
+		// Whatever host and scheme a page states, the URL is YouTube's
+		// (yt-dlp 78bf75243): the body is fetched and run.
 		{
 			"https://fonts.googleapis.com/player.js",
-			"https://fonts.googleapis.com/player.js",
+			"https://www.youtube.com/player.js",
 		},
+		{
+			"http://evil.example/s/player/0123abcd/player_ias.vflset/en_US/base.js",
+			"https://www.youtube.com/s/player/0123abcd/player_ias.vflset/en_US/base.js",
+		},
+		{
+			"//evil.example/s/player/0123abcd/player_es6.vflset/en_US/base.js",
+			"https://www.youtube.com/s/player/0123abcd/player_ias.vflset/en_US/base.js",
+		},
+		{
+			"https://user:pw@evil.example:8443/s/player/0123abcd/player_ias_tcl.vflset/en_US/base.js",
+			"https://www.youtube.com/s/player/0123abcd/player_ias_tcl.vflset/en_US/base.js",
+		},
+		{"https://bad host/%zz", ""},
 	}
 	for _, tt := range tests {
 		if got := normalizePlayerJSURL(tt.in); got != tt.want {

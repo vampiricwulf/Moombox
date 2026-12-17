@@ -46,7 +46,7 @@ func liveSolvers(t *testing.T, ctx context.Context) (*sidecar.Sidecar, *cipher.G
 	return sc, goja, side, cipher.NewCompositeSolver(side, goja)
 }
 
-// TestLiveCurrentPlayerSolves takes today's player (the id /iframe_api names,
+// TestLiveCurrentPlayerSolves takes today's player (the id the homepage names,
 // yt-dlp's _download_player_url), fetches its main and tv bodies, and asks
 // the sidecar to solve an n and a signature on each body, then through the
 // production path (main body first, the tv body when ejs cannot solve with
@@ -70,14 +70,17 @@ func TestLiveCurrentPlayerSolves(t *testing.T) {
 	defer cancel()
 	sc, goja, side, _ := liveSolvers(t, ctx)
 
-	playerURL, err := fetchPlayerURLFromIframeAPI(ctx, "")
+	page, _, err := fetchClientConfigPageHTTP(ctx, constants.ConfigPageWeb, constants.UserAgents.Web, constants.SignedOutYouTubePageCookie)
 	if err != nil {
-		t.Fatalf("iframe API: %v", err)
+		t.Fatalf("homepage: %v", err)
 	}
-	id := cipher.PlayerIDOf(playerURL)
+	id := cipher.PlayerIDOf(pagePlayerURL(string(page)))
 	if id == "" {
-		t.Fatal("the iframe API named a URL with no player id")
+		t.Fatal("the homepage named no player")
 	}
+	// The regular family of that player, whatever variant the page is on:
+	// the id alone names its main and tv bodies below.
+	playerURL := cipher.PlayerURLForID(id)
 	t.Logf("player %s", id)
 
 	const sigIn = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_.0123456789ab"

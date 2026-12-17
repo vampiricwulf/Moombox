@@ -10,9 +10,9 @@ import (
 // The consent and language yt-dlp puts on its cookie jar before any YouTube
 // request (_real_initialize, yt_dlp/extractor/youtube/_base.py:700-704), sent
 // here on the Cookie header of YouTube's HTML pages only — the watch page,
-// the homepage, the embed page, the liveness and membership pages and chat's
-// continuation page — and of the iframe API script the player-URL fallback
-// reads (a page that cannot reach the jar, the channel page, carries
+// the homepage, the embed page, the clients' config pages, the liveness and
+// membership pages and chat's continuation page (a page that cannot reach
+// the jar, the channel page, carries
 // constants.SignedOutYouTubePageCookie). Two cookies:
 //
 //   - SOCS, the consent: CAI ("accept all") for a session that is not signed
@@ -97,7 +97,7 @@ func (j *CookieJar) YouTubePageCookieHeader() string {
 // and PREF, the jar's own where it holds them, applied as above for a request
 // that is not signed in — for a page fetched deliberately without the jar's
 // session (GetVideoInfoPublic's watch page, the embed page while the jar is
-// not signed in, the iframe API script). Neither cookie is a credential,
+// not signed in, a client's config page likewise). Neither cookie is a credential,
 // so the page stays as anonymous as it was; and since no auth cookie rides on
 // it, the request is signed out whatever the jar holds, so SOCS is always
 // sent: the jar's when it is consented, CAI otherwise.

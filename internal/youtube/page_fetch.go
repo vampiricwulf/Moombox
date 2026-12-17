@@ -51,7 +51,7 @@ const pageRetryShare = 3
 // pageStatusError is a page fetch answered with a status outside 2xx. Its
 // text is the one FetchWatchPage has always returned for it.
 type pageStatusError struct {
-	what   string // "watch page", "iframe API", "embed page"
+	what   string // "watch page", "embed page", "client config page"
 	status int
 	url    string
 }
@@ -70,7 +70,7 @@ type consentWallError struct {
 // The advice names SOCS, the consent cookie YouTube reads since CONSENT
 // stopped passing the wall (yt-dlp 378ae9f9f). A session that is not signed
 // in already sends SOCS=CAI (Auth.PageCookieHeader; Auth.ConsentCookieHeader
-// on the watch page, embed page and iframe API reads made without the
+// on the watch page, embed page and client config page reads made without the
 // session, which carry a cookie file's own SOCS too), so the wall standing
 // anyway is a signed-in session without a consent of its own, or a CAI
 // YouTube no longer honours: either way a browser's own consent is the
@@ -105,8 +105,8 @@ func pageRetryable(err error) bool {
 // fetchYouTubePage GETs a YouTube page and returns its body, retrying what
 // pageRetryable allows up to pageFetchAttempts times — yt-dlp's
 // _download_webpage_with_retries, which serves the watch page
-// (_video.py:3815-3819), the iframe API (_video.py:2162-2165) and the embed
-// page (_download_ytcfg, _base.py:1030-1035) alike.
+// (_video.py) and every client's config page, the embed page among them
+// (_download_ytcfg, _base.py), alike.
 // Each attempt has timeout to itself; body reads at most maxBytes, silently
 // truncated past that as the watch page's read always was. what names the
 // page in the errors.
@@ -131,17 +131,13 @@ func pageRetryable(err error) bool {
 // when the window or the ladder runs out. A cancelled context ends the loop
 // with its own error (retryExitErr); one that lapsed keeps the page's. The
 // final error says how many attempts it took when there was more than one.
-func fetchYouTubePage(ctx context.Context, what, pageURL string, timeout time.Duration, headers map[string]string, maxBytes int64) ([]byte, error) {
-	body, _, err := fetchYouTubePageReply(ctx, what, pageURL, timeout, headers, maxBytes)
-	return body, err
-}
-
-// fetchYouTubePageReply is fetchYouTubePage that also returns the reply the
-// body came from, for a caller that fetched the page with the jar's session
-// and offers what it renewed to the cookie store (Auth.OfferReply). It is the
-// reply of the attempt that succeeded, after its redirects (a Set-Cookie on a
-// redirect hop is not seen); the zero value on an error.
-func fetchYouTubePageReply(ctx context.Context, what, pageURL string, timeout time.Duration, headers map[string]string, maxBytes int64) ([]byte, cookies.YouTubeReply, error) {
+//
+// It also returns the reply the body came from, for a caller that fetched
+// the page with the jar's session and offers what it renewed to the cookie
+// store (Auth.OfferReply). It is the reply of the attempt that succeeded,
+// after its redirects (a Set-Cookie on a redirect hop is not seen); the zero
+// value on an error.
+func fetchYouTubePage(ctx context.Context, what, pageURL string, timeout time.Duration, headers map[string]string, maxBytes int64) ([]byte, cookies.YouTubeReply, error) {
 	retryBy := time.Now().Add(timeout)
 	if deadline, ok := ctx.Deadline(); ok {
 		if share := time.Now().Add(time.Until(deadline) / pageRetryShare); share.Before(retryBy) {

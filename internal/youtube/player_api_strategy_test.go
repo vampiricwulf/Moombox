@@ -652,7 +652,7 @@ func TestUpcomingPollSkipsTheFormatHuntingFallbacksAuthenticated(t *testing.T) {
 		status int
 		body   string
 	}{
-		"56":  {http.StatusOK, upcomingTVBody}, // WEB_EMBEDDED
+		"56":  {http.StatusOK, upcomingTVBody}, // WEB_EMBEDDED — not asked since 7912b5ffb
 		"7":   {http.StatusOK, upcomingTVBody}, // TV_DOWNGRADED — the authority
 		"1":   {http.StatusOK, upcomingTVBody}, // WEB_SAFARI
 		"62":  {http.StatusOK, upcomingTVBody}, // WEB_CREATOR
@@ -670,7 +670,7 @@ func TestUpcomingPollSkipsTheFormatHuntingFallbacksAuthenticated(t *testing.T) {
 	if info.StreamStatus != StreamUpcoming {
 		t.Fatalf("StreamStatus = %q, want upcoming", info.StreamStatus)
 	}
-	if got, want := strings.Join(tr.calls, ","), "7,56,1"; got != want {
+	if got, want := strings.Join(tr.calls, ","), "7,1"; got != want {
 		t.Errorf("calls = [%s], want [%s] — a waiting-room poll must not go format hunting", got, want)
 	}
 }

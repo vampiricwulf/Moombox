@@ -311,32 +311,30 @@ func TestHomepageIsFetchedWithThePageCookies(t *testing.T) {
 	}
 }
 
-// TestIframeAPIPassesTheConsentWall: the player-URL fallback's iframe API
-// read (yt-dlp's _download_player_url) goes out behind the consent pair, as
-// upstream's goes out through its consented jar — SOCS=CAI for an empty jar,
-// the jar's own consent where it holds one, and none of a signed-in jar's
-// session, the read being as anonymous as it was. The stub walls it as it
+// TestClientConfigPagePassesTheConsentWall: a client's config page (yt-dlp's
+// _download_ytcfg) goes out as every page of the session does, as upstream's
+// goes out through its jar — behind the consent pair for a jar with no
+// session (SOCS=CAI for an empty one), and with the page cookies for a
+// signed-in one — under the client's own User-Agent. The stub walls it as it
 // walls the watch page: a request without a consented SOCS is redirected to
-// consent.youtube.com, whose page names no player, and the extraction would
-// run with none.
+// consent.youtube.com, whose page names no player.
 //
-// Mutants: resolvePlayerURL handing the read "" (both rows meet the wall);
-// handing it PageCookieHeader (the signed-in row sends SAPISID);
-// fetchPlayerURLFromIframeAPI ignoring its cookie (both rows).
-func TestIframeAPIPassesTheConsentWall(t *testing.T) {
+// Mutants: clientConfig handing the read "" (the empty jar meets the wall);
+// the signed-in read sent the consent pair alone (its session is missing);
+// the page read under Chrome's UA rather than the client's.
+func TestClientConfigPagePassesTheConsentWall(t *testing.T) {
+	const tvPage = `<script>ytcfg.set({"PLAYER_JS_URL":"\/s\/player\/9f3c2b1a\/tv-player-ias.vflset\/tv-player-ias.js"});</script>`
 	for _, tc := range []struct {
-		name string
-		jar  []string
-		want string
+		name     string
+		signedIn bool
 	}{
-		{name: "an empty jar", want: "PREF=hl=en&tz=UTC; SOCS=CAI"},
-		{name: "a signed-in jar: its own consent, none of its session",
-			jar:  []string{"SAPISID", "sapisid-a", "LOGIN_INFO", "logininfo-a", "SOCS", "CAESxyz", "PREF", "hl=ja"},
-			want: "PREF=hl=en&tz=UTC; SOCS=CAESxyz"},
+		{name: "an empty jar"},
+		{name: "a signed-in jar: its session rides along", signedIn: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				rec := &pageRecorder{}
+				var userAgent string
 				servePagesInBubble(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.Host == "consent.youtube.com" {
 						rec.note("consent", r.Header.Get("Cookie"))
@@ -344,26 +342,41 @@ func TestIframeAPIPassesTheConsentWall(t *testing.T) {
 						return
 					}
 					rec.note(r.URL.Path, r.Header.Get("Cookie"))
-					if !consented(r.Header.Get("Cookie")) {
+					userAgent = r.Header.Get("User-Agent")
+					// A signed-in session is past the wall; the fixture
+					// account's jar carries no SOCS of its own.
+					if !consented(r.Header.Get("Cookie")) && !strings.Contains(r.Header.Get("Cookie"), "SAPISID=") {
 						http.Redirect(w, r, "https://consent.youtube.com/m?continue=x&gl=NL", http.StatusFound)
 						return
 					}
-					_, _ = w.Write([]byte(`var scriptUrl = 'https:\/\/www.youtube.com\/s\/player\/9f3c2b1a\/www-widgetapi.vflset\/www-widgetapi.js';`))
+					_, _ = w.Write([]byte(tvPage))
 				}), 0)
-				orig := fetchIframePlayerURL
-				fetchIframePlayerURL = fetchPlayerURLFromIframeAPI
-				t.Cleanup(func() { fetchIframePlayerURL = orig })
+				orig := fetchClientConfigPage
+				fetchClientConfigPage = fetchClientConfigPageHTTP
+				t.Cleanup(func() { fetchClientConfigPage = orig })
 
 				jar := cookies.NewCookieJar()
-				if len(tc.jar) > 0 {
-					jar = loadCookieRows(t, tc.jar...)
+				if tc.signedIn {
+					jar, _ = loadAccountJar(t, accountCookies("a"))
 				}
-				p := NewPlayerAPI(NewAuth(jar, noopLogger{}), noopLogger{})
-				if got := p.resolvePlayerURL(context.Background(), "test1234567", ""); got != iframePlayerURL {
-					t.Errorf("resolvePlayerURL = %q, want the iframe API's %q (consent wall reached: %v)", got, iframePlayerURL, len(rec.of("consent")) > 0)
+				auth := NewAuth(jar, noopLogger{})
+				want := auth.ConsentCookieHeader()
+				if tc.signedIn {
+					if !auth.HasAuthCookies() {
+						t.Fatal("the fixture jar must be signed in")
+					}
+					want = auth.PageCookieHeader()
 				}
-				if got := rec.of("/iframe_api"); len(got) != 1 || got[0] != tc.want {
-					t.Errorf("iframe API Cookie = %q, want one read with %q", got, tc.want)
+				p := NewPlayerAPI(auth, noopLogger{})
+				cfg := p.clientConfig(context.Background(), constants.TVSamsungClient)
+				if cfg == nil || cfg.PlayerURL != iframePlayerURL {
+					t.Errorf("clientConfig = %+v, want the /tv page's player %q (consent wall reached: %v)", cfg, iframePlayerURL, len(rec.of("consent")) > 0)
+				}
+				if got := rec.of("/tv"); len(got) != 1 || got[0] != want {
+					t.Errorf("/tv Cookie = %q, want one read with %q", got, want)
+				}
+				if userAgent != constants.TVSamsungClient.UserAgent {
+					t.Errorf("/tv read under %q, want the client's own %q", userAgent, constants.TVSamsungClient.UserAgent)
 				}
 			})
 		})

@@ -45,7 +45,8 @@ yt-dlp paths are under `yt_dlp/` in the upstream repo. The YouTube extractor is 
 | `extractor/youtube/_video.py` | `internal/youtube/player_api.go`, `internal/youtube/player_api_parsing.go` | Innertube API, format parsing |
 | `extractor/youtube/_video.py` | `internal/youtube/format_selector.go` | Format selection algorithm |
 | `extractor/youtube/_video.py` | `internal/youtube/watch_page.go` | Watch page scraping, visitor data |
-| `extractor/youtube/_base.py` (`INNERTUBE_CLIENTS`) | `internal/constants/constants.go` (the client configs), `internal/youtube/player_api_strategy.go` (which client is asked, in what order) | Client selection: WEB_EMBEDDED_PLAYER, TV, WEB_CREATOR, VISIONOS, ANDROID_VR |
+| `extractor/youtube/_base.py` (`INNERTUBE_CLIENTS`) | `internal/constants/constants.go` (the client configs), `internal/youtube/player_api_strategy.go` (which client is asked, in what order), `internal/youtube/live_hls_client.go` (the live stream's extra client) | Client selection: TV, WEB, WEB_EMBEDDED_PLAYER, WEB_CREATOR, VISIONOS, ANDROID_VR, IOS_PRODUCER, ANDROID, MWEB |
+| `extractor/youtube/_base.py` (`_download_ytcfg`, `_extract_context`, `_extract_client_version`), `_video.py` (`_extract_player_url`, `_construct_player_url`) | `internal/youtube/client_config.go`, `internal/youtube/player_url.go`, `internal/cipher/player_family.go` | Per-client config pages: each client's player, STS, context and version; the variant families |
 | `extractor/youtube/_base.py` (SAPISID hash), `cookies.py` | `internal/youtube/auth.go` | Cookie auth: the SAPISID authorization header |
 | `extractor/youtube/pot/` | `internal/youtube/pot_binding.go`, `internal/bgutils/pot_provider.go` | PO token policy and providers |
 | `extractor/youtube/jsc/` | `bgutil-sidecar/vendor/ejs/`, `internal/cipher/` | Signature and n-challenge solving (see the ejs table) |

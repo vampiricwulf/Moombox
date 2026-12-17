@@ -105,14 +105,14 @@ func PlayerIDOf(playerURL string) string {
 // PlayerURLForID is the player JS URL for a player id: the main variant, or
 // the `tcl` one for a `tcl`-family id (tclIDSuffix) — the URL yt-dlp's
 // _construct_player_url(player_id=..., variant=...) builds, and the one a
-// fallback source that names only the id (the iframe API) is turned into.
+// source that names only the id is turned into.
 func PlayerURLForID(playerID string) string {
 	return playerURLForID(playerID)
 }
 
 // TCLPlayerURL is the `tcl` variant of the player a URL names, whatever
 // variant the URL is on, keeping its scheme and host: what yt-dlp builds for
-// a client it forces onto the eight-digit signature timestamp (FORCE_STS_V8,
+// a client it forces onto the eight-digit signature timestamp (FORCE_STS_SUFFIX,
 // _construct_player_url(player_id=..., variant='tcl'); 2dac3f3f7, #18199). A
 // URL with no /s/player/<id>/ segment comes back unchanged.
 func TCLPlayerURL(playerURL string) string {
@@ -156,9 +156,10 @@ func TCLPlayerURL(playerURL string) string {
 // it. Here it becomes en_US too, because the id-keyed entry must hold the
 // body the sidecar fetches, and playerURLForID asks for en_US.
 //
-// The host is kept, not forced to www.youtube.com as upstream's urljoin
-// does, because every real player URL is already on it and the test servers
-// that stand in for it are not.
+// The host is kept here: the URL a page stated is put on www.youtube.com
+// where it is read off the page (youtube's normalizePlayerJSURL, yt-dlp
+// 78bf75243), so every URL an extraction hands this package is already on
+// it, and the test servers that stand in for YouTube are not.
 func CanonicalPlayerURL(playerURL string) string {
 	loc := playerPathIDRe.FindStringIndex(playerURL)
 	if loc == nil {

@@ -3,8 +3,6 @@ package cipher
 import (
 	"context"
 	"fmt"
-	"io"
-	"net/http"
 )
 
 // TVPlayerSource is the optional half of a PlayerSource that can also yield
@@ -32,8 +30,7 @@ func (s *GojaResolver) TVPlayerJS(ctx context.Context, playerID string) (string,
 // (tvKeySuffix), in memory and in its store, so this runs about once per
 // player that needs it.
 //
-// One GET with no validators, bounded by ctx and the client's 30s. A failure
-// wraps ErrPlayerJSFetch, with the HTTP status when there was an answer.
+// The GET is fetchPlayerBody's.
 func fetchTVPlayerJS(ctx context.Context, playerID string) (string, error) {
 	// The tv body of the player's own family: tv_tcl for a `tcl` player.
 	bare, tcl := splitPlayerID(playerID)
@@ -46,27 +43,7 @@ func fetchTVPlayerJS(ctx context.Context, playerID string) (string, error) {
 	if PlayerIDOf(tvURL) != bare {
 		return "", fmt.Errorf("%w: %q is not a player id, so it has no tv variant", ErrPlayerJSFetch, playerID)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tvURL, nil)
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrPlayerJSFetch, err)
-	}
-	req.Header.Set("User-Agent", playerFetchUserAgent)
-	resp, err := playerHTTPClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrPlayerJSFetch, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("%w: %w", ErrPlayerJSFetch, playerFetchStatus(resp.StatusCode))
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, playerJSMaxBytes))
-	if err != nil {
-		return "", fmt.Errorf("%w: read body: %v", ErrPlayerJSFetch, err)
-	}
-	if len(body) == 0 {
-		return "", fmt.Errorf("%w: empty body", ErrPlayerJSFetch)
-	}
-	return string(body), nil
+	return fetchPlayerBody(ctx, tvURL)
 }
 
 // Compile-time check: GojaResolver can yield the tv body.

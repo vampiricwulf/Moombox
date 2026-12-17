@@ -197,13 +197,13 @@ func TestPlayerForClient(t *testing.T) {
 	p := newRetryTestAPI()
 	ctx := context.Background()
 	regular := &YtcfgData{PlayerURL: variantMainURL, STS: 20779, VisitorData: "vd"}
-	if got, sts := p.playerForClient(ctx, constants.TVSamsungClient, regular, 20779); got != regular || sts != 20779 {
+	if got, sts := p.playerForClient(ctx, constants.TVSamsungClient, regular, 20779, nil); got != regular || sts != 20779 {
 		t.Errorf("tv_samsung on a regular page: moved to %q with STS %d, want the page's own", got.PlayerURL, sts)
 	}
-	if got, sts := p.playerForClient(ctx, constants.WebClient, regular, 20779); got != regular || sts != 20779 {
+	if got, sts := p.playerForClient(ctx, constants.WebClient, regular, 20779, nil); got != regular || sts != 20779 {
 		t.Errorf("web on a regular page: moved to %q with STS %d, want the page's own", got.PlayerURL, sts)
 	}
-	got, sts := p.playerForClient(ctx, constants.TVDowngradedClient, regular, 20779)
+	got, sts := p.playerForClient(ctx, constants.TVDowngradedClient, regular, 20779, nil)
 	if got.PlayerURL != variantTCLURL || sts == 20779 || got.VisitorData != "vd" {
 		t.Errorf("tv_downgraded on a regular page: player %q, STS %d, visitor data %q; want the tcl variant, not the page's STS, the page's visitor data",
 			got.PlayerURL, sts, got.VisitorData)
@@ -212,11 +212,41 @@ func TestPlayerForClient(t *testing.T) {
 		t.Errorf("the extraction's ytcfg was changed: %+v", regular)
 	}
 	tcl := &YtcfgData{PlayerURL: variantTCLURL, STS: 20779001}
-	if got, sts := p.playerForClient(ctx, constants.TVDowngradedClient, tcl, 20779001); got != tcl || sts != 20779001 {
+	if got, sts := p.playerForClient(ctx, constants.TVDowngradedClient, tcl, 20779001, nil); got != tcl || sts != 20779001 {
 		t.Errorf("tv_downgraded on a tcl page: player %q, STS %d, want the page's own", got.PlayerURL, sts)
 	}
 	if !constants.TVDowngradedClient.ForceSTSV8 || constants.TVSamsungClient.ForceSTSV8 {
 		t.Error("ForceSTSV8 must be set on tv_downgraded and not on tv_samsung, as upstream's FORCE_STS_V8")
+	}
+	// A client's own config page names its player (yt-dlp's
+	// `_extract_player_url(player_ytcfg, webpage_ytcfg)`): the call goes out
+	// on it, with the STS that page stated — unless the client discards its
+	// fetched config, when the player alone is taken — and a `tcl`-only
+	// client on the `tcl` variant of that id.
+	const tvPagePlayer = "https://www.youtube.com/s/player/7f7f7f7f/tv-player-ias.vflset/tv-player-ias.js"
+	const tvPageMain = "https://www.youtube.com/s/player/7f7f7f7f/player_ias.vflset/en_US/base.js"
+	const tvPageTCL = "https://www.youtube.com/s/player/7f7f7f7f/player_ias_tcl.vflset/en_US/base.js"
+	page := &YtcfgData{PlayerURL: tvPagePlayer, STS: 20795}
+	kept := constants.WebSafariClient
+	if got, sts := p.playerForClient(ctx, kept, regular, 20779, page); got.PlayerURL != tvPageMain || sts != 20795 || got.VisitorData != "vd" {
+		t.Errorf("a client with its own page: player %q, STS %d, visitor data %q; want the page's player, its STS 20795, the extraction's visitor data",
+			got.PlayerURL, sts, got.VisitorData)
+	}
+	if got, sts := p.playerForClient(ctx, constants.TVSamsungClient, regular, 20779, page); got.PlayerURL != tvPageMain || sts != 0 {
+		t.Errorf("tv_samsung with its own page: player %q, STS %d; want the page's player and no STS but the player's own (none readable here)", got.PlayerURL, sts)
+	}
+	if got, _ := p.playerForClient(ctx, constants.TVDowngradedClient, regular, 20779, page); got.PlayerURL != tvPageTCL {
+		t.Errorf("tv_downgraded with its own page: player %q, want the tcl variant of the page's id", got.PlayerURL)
+	}
+	if got, sts := p.playerForClient(ctx, kept, nil, 0, page); got == nil || got.PlayerURL != tvPageMain || sts != 20795 {
+		t.Errorf("an extraction with no ytcfg still takes the client page's player: %+v, STS %d", got, sts)
+	}
+	same := &YtcfgData{PlayerURL: variantMainURL, STS: 1}
+	if got, sts := p.playerForClient(ctx, kept, regular, 20779, same); got != regular || sts != 20779 {
+		t.Errorf("a client page naming the extraction's own player moved the call: %+v, STS %d", got, sts)
+	}
+	if got, sts := p.playerForClient(ctx, constants.WebClient, regular, 20779, regular); got != regular || sts != 20779 {
+		t.Errorf("the webpage client moved off the page's own player: %+v, STS %d", got, sts)
 	}
 }
 
@@ -273,8 +303,28 @@ func TestSignInGateAsksWebEmbedded(t *testing.T) {
 	}{
 		{"please sign in", signInGateBody, true},
 		{"bot check", `{"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you’re not a bot"}, "videoDetails": {"videoId": "test1234567", "title": "t", "author": "a"}}`, false},
+		{"an answer with formats", adequateOKBody, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		for _, path := range []string{"public", "authenticated"} {
+			tc, path := tc, path
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				signInGateCase(t, path == "authenticated", tc.tvBody, tc.wantEmbedded)
+			})
+		}
+	}
+}
+
+// signInGateCase runs one cascade whose TV client answers tvBody and checks
+// whether web_embedded was asked. Both TV identities share a client id, so
+// one entry answers either cascade's lead.
+func signInGateCase(t *testing.T, authenticated bool, tvBody string, wantEmbedded bool) {
+	t.Helper()
+	tc := struct {
+		tvBody       string
+		wantEmbedded bool
+	}{tvBody, wantEmbedded}
+	{
+		{
 			orig := fetchWatchPage
 			fetchWatchPage = func(context.Context, string, string) (*WatchPageResult, error) {
 				ytcfg := DefaultYtcfg()
@@ -285,7 +335,11 @@ func TestSignInGateAsksWebEmbedded(t *testing.T) {
 			stubEmbedPage(t)
 			tr := serveBodies(t, map[string]string{constants.TVSamsungClient.ClientID: tc.tvBody})
 			p := newRetryTestAPI()
-			info, err := p.GetVideoInfoPublic(context.Background(), "test1234567")
+			get := p.GetVideoInfoPublic
+			if authenticated {
+				get = p.GetVideoInfoAuthenticated
+			}
+			info, err := get(context.Background(), "test1234567")
 			if err != nil {
 				t.Fatalf("extraction: %v", err)
 			}
@@ -302,6 +356,6 @@ func TestSignInGateAsksWebEmbedded(t *testing.T) {
 					t.Errorf("result: playability %q, web_embedded formats %v; want web_embedded's playable answer", info.PlayabilityError, embedded)
 				}
 			}
-		})
+		}
 	}
 }

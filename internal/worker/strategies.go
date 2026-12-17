@@ -113,6 +113,18 @@ func selectDownloadStrategy(isVod bool, info *youtube.VideoInfo) (DownloadStrate
 	// (DownloadVod, wholeFileVodPool).
 	case useDirectVod && info.DashManifestURL != "" && hasSegmentedFormats(info.Formats):
 		return DashStrategy, nil
+	// A VOD with an HLS master and no video-only + audio-only pair a
+	// whole-file GET can fetch: the client was answered with SABR alone —
+	// formats without URLs, all but the muxed 360p itag 18 — and its Safari
+	// identity brought the pre-merged HLS formats instead (web_safari, and
+	// web_embedded since yt-dlp c7fb478d2, #17684). yt-dlp's format sort
+	// takes those over a lone 18 (quality ahead of source), so the HLS
+	// strategy downloads the master's best variant rather than the whole-file
+	// path its 360p file. A pool that does hold the pair keeps the whole-file
+	// path, as upstream ranks such a client's HLS below equal https formats
+	// ("its pre-merged m3u8 formats may have lower quality audio streams").
+	case useDirectVod && info.HlsManifestURL != "" && !hasWholeFileSplit(info.Formats):
+		return HlsStrategy, nil
 	case useDirectVod && len(info.Formats) > 0:
 		return VodStrategy, nil
 	case !isVod && HasManifestlessDashFormats(info.Formats):

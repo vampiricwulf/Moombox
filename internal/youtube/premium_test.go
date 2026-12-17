@@ -2,7 +2,6 @@ package youtube
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
@@ -276,27 +275,20 @@ const premiumBody = `{
 	]}
 }`
 
-// TestAuthenticatedCascadeFetchesWebCreatorForPremium pins owner decision D11
-// in the cascade: a Premium session's extraction asks web_creator — the lead
-// of upstream's _DEFAULT_PREMIUM_CLIENTS (_video.py:147, 2973-2974) — and
-// pools its formats as a contributor, not the lead: the stream tv returned
-// keeps tv's copy, and web_creator adds what tv lacks (the Premium 616). A
-// session without Premium keeps asking web_creator only as the fallback, so
-// a pool tv filled never sees it; and the fallback reuses the Premium answer
-// rather than asking twice — a refusal included. A waiting room asks no
-// web_creator at all, Premium or not: an upcoming stream has no formats to
-// contribute, and every waiting-room poll would pay one more player call
-// (owner decision O-I's short-circuit; see
+// TestPremiumSessionAsksWebCreatorOnlyAsTheFallback pins the Premium half
+// of yt-dlp 7912b5ffb (#18187): _DEFAULT_PREMIUM_CLIENTS is tv_downgraded,
+// web, so a Premium session's extraction asks web_creator no more than any
+// signed-in one does — only as the fallback, when the lead clients leave it
+// without formats. Moombox asked it on every Premium extraction as a format
+// contributor (owner decision D11) until it followed upstream. A waiting
+// room asks no web_creator at all (owner decision O-I's short-circuit; see
 // TestUpcomingPollSkipsTheFormatHuntingFallbacksAuthenticated).
 //
-// Mutants (each run): skipping the Premium fetch fails the Premium row's call
-// count and its 616; pooling web_creator ahead of tv (a lower AuthLevel)
-// fails the 299 row's source; fetching web_creator again in the fallback
-// fails the no-formats row's single call; asking it again after the Premium
-// fetch failed fails the refused row's single call; asking it in a waiting
-// room fails the upcoming row; asking it without Premium fails the ordinary
-// row.
-func TestAuthenticatedCascadeFetchesWebCreatorForPremium(t *testing.T) {
+// Mutants (each run): the Premium contributor fetch restored fails the first
+// row's call count and its 616; the fallback dropped fails the no-formats
+// row; the fallback asking twice fails its single call; asking it in a
+// waiting room fails the upcoming row.
+func TestPremiumSessionAsksWebCreatorOnlyAsTheFallback(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		premium    bool
@@ -306,11 +298,12 @@ func TestAuthenticatedCascadeFetchesWebCreatorForPremium(t *testing.T) {
 		want616    bool
 		wantSource string // the 299 winner's client
 	}{
-		{name: "Premium: web_creator contributes", premium: true, tv: srcBody(false, "whole", "", ""), wantCalls: 1, want616: true, wantSource: "tv_auth"},
+		{name: "Premium, tv's pool is enough: not asked", premium: true, tv: srcBody(false, "whole", "", ""), wantCalls: 0, wantSource: "tv_auth"},
 		{name: "Premium, tv has no formats: asked once", premium: true, tv: srcBody(false, "none", "", ""), wantCalls: 1, want616: true, wantSource: "web_creator"},
 		{name: "Premium, web_creator refused: not asked again", premium: true, tv: srcBody(false, "none", "", ""), refuseWC: true, wantCalls: 1},
 		{name: "Premium, waiting room: not asked", premium: true, tv: upcomingTVBody, wantCalls: 0},
 		{name: "no Premium: tv's pool is enough", tv: srcBody(false, "whole", "", ""), wantCalls: 0, wantSource: "tv_auth"},
+		{name: "no Premium, tv has no formats: asked once", tv: srcBody(false, "none", "", ""), wantCalls: 1, want616: true, wantSource: "web_creator"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			orig := fetchWatchPage
@@ -350,95 +343,8 @@ func TestAuthenticatedCascadeFetchesWebCreatorForPremium(t *testing.T) {
 				t.Errorf("web_creator's Premium 616 pooled = %v, want %v (formats %v)", got616, tc.want616, info.Formats)
 			}
 			if source299 != tc.wantSource {
-				t.Errorf("itag 299 served from %q, want %q — web_creator contributes, it does not lead", source299, tc.wantSource)
+				t.Errorf("itag 299 served from %q, want %q", source299, tc.wantSource)
 			}
-		})
-	}
-}
-
-// TestPremiumWebCreatorManifestsAreTheFallback pins owner decision 5 of wave
-// FC: a Premium session's web_creator answer contributes its DASH and HLS
-// manifests only where no other client — nor the watch page — returned one,
-// each stamped with web_creator's label and its own pre-roll instant, as at
-// every other adoption site. A session without Premium never asks it, and
-// the return web_creator leads (tv with no formats) keeps another client's
-// manifest over its own too.
-//
-// Mutants (each run): not adopting at the main return fails the first row;
-// adopting ahead of the others (overwriting) fails the web_safari row's DASH
-// source; not stamping the source or the instant fails every adopting row's
-// assertAvailabilityMovesWithItsSource; letting web_creator's own manifests
-// lead its return fails the tv-without-formats row; not adopting on the
-// cookieless chain's return fails the inadequate-web_creator row; not
-// adopting on the age-restricted web_embedded return fails the
-// age-restricted row, and on the watch-page return the exhausted row.
-func TestPremiumWebCreatorManifestsAreTheFallback(t *testing.T) {
-	const wcDash, wcHls, safariDash, tvHls = "https://m.example/wc.mpd", "https://m.example/wc.m3u8", "https://m.example/safari.mpd", "https://m.example/tv.m3u8"
-	for _, tc := range []struct {
-		name                    string
-		premium                 bool
-		tv, safari              string
-		wantDash, wantHls       string
-		wantDashSrc, wantHlsSrc string
-		wc, visionos            string // "" for the default web_creator answer, and no visionos
-		embedded                string // web_embedded's answer, "" for none
-		page                    string // the watch page's player response, "" for none
-	}{
-		{name: "nothing else: both are web_creator's", premium: true, tv: srcBody(false, "whole", "", ""), safari: srcBody(false, "none", "", ""),
-			wantDash: wcDash, wantDashSrc: "web_creator", wantHls: wcHls, wantHlsSrc: "web_creator"},
-		{name: "web_safari's DASH is kept", premium: true, tv: srcBody(false, "whole", "", ""), safari: srcBody(false, "none", safariDash, ""),
-			wantDash: safariDash, wantDashSrc: "web_safari", wantHls: wcHls, wantHlsSrc: "web_creator"},
-		{name: "tv's HLS is kept", premium: true, tv: srcBody(false, "whole", "", tvHls), safari: srcBody(false, "none", "", ""),
-			wantDash: wcDash, wantDashSrc: "web_creator", wantHls: tvHls, wantHlsSrc: "tv_auth"},
-		{name: "tv without formats: web_creator leads, its manifests still the fallback", premium: true, tv: srcBody(false, "none", "", ""), safari: srcBody(false, "none", safariDash, ""),
-			wantDash: safariDash, wantDashSrc: "web_safari", wantHls: wcHls, wantHlsSrc: "web_creator"},
-		{name: "web_creator inadequate: the cookieless chain's answer takes its manifests", premium: true, tv: srcBody(false, "none", "", ""), safari: srcBody(false, "none", "", ""),
-			wc: srcBody(false, "audio", wcDash, wcHls), visionos: srcBody(false, "whole", "", ""),
-			wantDash: wcDash, wantDashSrc: "web_creator", wantHls: wcHls, wantHlsSrc: "web_creator"},
-		// The age-restricted web_embedded return takes the fallback too
-		// (wave FC review): web_embedded answered with no manifest.
-		{name: "age-restricted: web_embedded's answer takes its manifests", premium: true, tv: ageRestrictedBody, safari: srcBody(false, "none", "", ""),
-			embedded: srcBody(false, "whole", "", ""),
-			wantDash: wcDash, wantDashSrc: "web_creator", wantHls: wcHls, wantHlsSrc: "web_creator"},
-		// So does the all-clients-exhausted watch-page return: web_creator
-		// answered inadequate (audio alone), the cookieless chain nothing.
-		{name: "every client exhausted: the watch page's parse takes its manifests", premium: true, tv: srcBody(false, "none", "", ""), safari: srcBody(false, "none", "", ""),
-			wc: srcBody(false, "audio", wcDash, wcHls), page: srcBody(false, "none", "", ""),
-			wantDash: wcDash, wantDashSrc: "web_creator", wantHls: wcHls, wantHlsSrc: "web_creator"},
-		{name: "no Premium: never asked", tv: srcBody(false, "whole", "", ""), safari: srcBody(false, "none", "", "")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			orig := fetchWatchPage
-			fetchWatchPage = func(context.Context, string, string) (*WatchPageResult, error) {
-				wp := &WatchPageResult{Ytcfg: DefaultYtcfg(), SessionAuth: SessionAuthLoggedIn, IsPremium: tc.premium}
-				if tc.page != "" {
-					if err := json.Unmarshal([]byte(tc.page), &wp.PlayerResponse); err != nil {
-						t.Fatalf("page: %v", err)
-					}
-				}
-				return wp, nil
-			}
-			t.Cleanup(func() { fetchWatchPage = orig })
-			origClient := apiClient
-			wc := tc.wc
-			if wc == "" {
-				wc = srcBody(false, "whole", wcDash, wcHls)
-			}
-			apiClient = &http.Client{Transport: &manifestSourceTransport{responses: map[string]string{
-				"7": tc.tv, "1s": tc.safari, "62": wc, "101": tc.visionos, "56": tc.embedded}}}
-			t.Cleanup(func() { apiClient = origClient })
-
-			info, err := preRollTestAPI().GetVideoInfoAuthenticated(context.Background(), "test1234567")
-			if err != nil {
-				t.Fatalf("GetVideoInfoAuthenticated: %v", err)
-			}
-			if info.DashManifestURL != tc.wantDash || info.DashManifestSource != tc.wantDashSrc {
-				t.Errorf("DASH = (%q, %q), want (%q, %q)", info.DashManifestURL, info.DashManifestSource, tc.wantDash, tc.wantDashSrc)
-			}
-			if info.HlsManifestURL != tc.wantHls || info.HlsManifestSource != tc.wantHlsSrc {
-				t.Errorf("HLS = (%q, %q), want (%q, %q)", info.HlsManifestURL, info.HlsManifestSource, tc.wantHls, tc.wantHlsSrc)
-			}
-			assertAvailabilityMovesWithItsSource(t, info)
 		})
 	}
 }

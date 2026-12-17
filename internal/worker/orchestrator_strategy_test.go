@@ -53,6 +53,52 @@ func TestSelectDownloadStrategy(t *testing.T) {
 		want  string // DownloadStrategy.Kind()
 	}{
 		{
+			// yt-dlp c7fb478d2 (#17684): a web client answered with SABR
+			// alone — every format URL-less but the muxed 360p itag 18 —
+			// brings the pre-merged HLS formats under its Safari identity.
+			// Upstream's sort takes those over a lone 18; the whole-file
+			// path would download the 360p file.
+			name:  "VOD with an HLS master and only the muxed 18 routes to HLS",
+			isVod: true,
+			info: &youtube.VideoInfo{
+				StreamStatus:   youtube.StreamVOD,
+				HlsManifestURL: "https://m.example/emb.m3u8",
+				Formats:        []youtube.Format{muxedFile},
+			},
+			want: "hls",
+		},
+		{
+			name:  "not_a_stream with an HLS master and only the muxed 18 routes to HLS",
+			isVod: true,
+			info: &youtube.VideoInfo{
+				StreamStatus:   youtube.StreamNotAStream,
+				HlsManifestURL: "https://m.example/emb.m3u8",
+				Formats:        []youtube.Format{muxedFile},
+			},
+			want: "hls",
+		},
+		{
+			// A pool that holds the split pair keeps the whole-file path:
+			// upstream ranks such a client's HLS below equal https formats.
+			name:  "VOD with an HLS master and a whole-file split keeps the whole-file path",
+			isVod: true,
+			info: &youtube.VideoInfo{
+				StreamStatus:   youtube.StreamVOD,
+				HlsManifestURL: "https://m.example/emb.m3u8",
+				Formats:        wholeFileFormats,
+			},
+			want: "vod",
+		},
+		{
+			name:  "VOD with only the muxed 18 and no master keeps the whole-file path",
+			isVod: true,
+			info: &youtube.VideoInfo{
+				StreamStatus: youtube.StreamVOD,
+				Formats:      []youtube.Format{muxedFile},
+			},
+			want: "vod",
+		},
+		{
 			// The bug: a was-live stream that just ended is StreamPostLive
 			// with segment-only adaptive URLs and no dashManifestUrl. It must
 			// use the manifestless (&sq) path, not the whole-file VodStrategy.

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vampiricwulf/Moombox/internal/cookies"
 	"github.com/vampiricwulf/Moombox/internal/treeguard"
 )
 
@@ -24,9 +25,9 @@ var (
 	networkGuardClearVars = []string{"NO_PROXY", "no_proxy", "REQUEST_METHOD"}
 )
 
-// productionIframePlayerURL is fetchIframePlayerURL as the package
+// productionClientConfigPage is fetchClientConfigPage as the package
 // initialised it, before TestMain stubbed it.
-var productionIframePlayerURL func(context.Context, string) (string, error)
+var productionClientConfigPage func(context.Context, string, string, string) ([]byte, cookies.YouTubeReply, error)
 
 // TestMain keeps the unit suite off the network. Every fetch in this package
 // goes out through the shared httpx transport (apiClient, utils.FetchBody) or
@@ -42,12 +43,13 @@ var productionIframePlayerURL func(context.Context, string) (string, error)
 // the tests run through treeguard.Run, which fails a run that left a file in
 // the package directory.
 //
-// The player-URL fallback (fetchIframePlayerURL) answers nothing in the unit
-// suite, as a blackholed iframe API would: every cascade test whose stubbed
-// watch page names no player would otherwise reach for /iframe_api. The
-// tests that are about that fallback set it themselves, and
-// productionIframePlayerURL keeps what production runs for the test that
-// pins it.
+// The per-client config pages (fetchClientConfigPage) answer nothing in the
+// unit suite, as blackholed pages would: every cascade test would otherwise
+// reach for /tv, the homepage and studio.youtube.com, and the clients are
+// asked on the pinned table, as they are when a page cannot be had. The
+// tests that are about those pages set it themselves (stubClientConfigPages),
+// and productionClientConfigPage keeps what production runs for the test
+// that pins it.
 //
 // The player calls' retry ladder (playerRetryBackoffBase, 1 s, 2 s, 4 s) runs
 // at a millisecond base. A 404 is retried since G46, as upstream retries it,
@@ -64,9 +66,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv("MOOMBOX_LIVE_YT_TEST") == "1" || os.Getenv("MOOMBOX_LIVE_YT_COOKIES") != "" {
 		os.Exit(treeguard.Run(m))
 	}
-	productionIframePlayerURL = fetchIframePlayerURL
-	fetchIframePlayerURL = func(context.Context, string) (string, error) {
-		return "", errors.New("the unit suite's iframe API answers nothing")
+	productionClientConfigPage = fetchClientConfigPage
+	fetchClientConfigPage = func(context.Context, string, string, string) ([]byte, cookies.YouTubeReply, error) {
+		return nil, cookies.YouTubeReply{}, errors.New("the unit suite's client config pages answer nothing")
 	}
 
 	var mu sync.Mutex

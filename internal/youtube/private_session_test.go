@@ -49,6 +49,7 @@ func TestEveryCascadeReturnSaysWhetherTheSessionWasCredentialed(t *testing.T) {
 		{name: "web_embedded's age-gate answer", responses: map[string]string{"7": ageRestrictedBody, "56": adequate}, verdict: PlayabilityOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			stubEmbedPage(t) // the age-gate row's web_embedded call fetches it
 			stubWatchPageSaying(t, SessionAuthLoggedOut, tc.page)
 			useManifestSourceTransport(t, tc.responses)
 			info, err := preRollTestAPI().GetVideoInfoAuthenticated(context.Background(), "test1234567")

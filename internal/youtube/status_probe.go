@@ -274,8 +274,8 @@ var errNilEscalationAnswer = errors.New("no answer and no error")
 // player call through fetchWithEmbedded, with the embed page fetched for its
 // encryptedHostFlags as upstream sends them on every web_embedded call
 // (f2bd3202c), marked probe-only — so, as on every probe, no PLAYER PO token
-// is minted (owner decision O-R), and no player is adopted for a signature
-// timestamp, which would cost a player fetch on every escalation. The answer
+// is minted (owner decision O-R), and the call states the remembered
+// player's signature timestamp (probePlayer). The answer
 // is asked for the broadcast's state, read off videoDetails; its formats are
 // still parsed — ciphered ones kept for a later solve, as on every call — and
 // they are another client's, under that client's rules (no PO token, and
@@ -285,5 +285,6 @@ var errNilEscalationAnswer = errors.New("no answer and no error")
 // may still select from it. The visitor data and session are the probes' own
 // (probeYtcfg).
 func (p *PlayerAPI) probeVideoStatusEmbedded(ctx context.Context, videoID, visitorData string) (*VideoInfo, error) {
-	return p.fetchWithEmbedded(withProbeOnlyCall(ctx), videoID, p.probeYtcfg(visitorData), 0, true)
+	ytcfg, sts := p.probePlayer(ctx, p.probeYtcfg(visitorData))
+	return p.fetchWithEmbedded(withProbeOnlyCall(ctx), videoID, ytcfg, sts, true)
 }

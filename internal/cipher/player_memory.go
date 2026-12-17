@@ -98,8 +98,22 @@ func (m *playerMemory) record(playerID string, create bool) *playerRecord {
 	return r
 }
 
+// defaultTVPlayers are the players solved with their tv body from the first
+// solve on, without the failed main-body solve that teaches it: yt-dlp's
+// _DEFAULT_PLAYER_JS_VARIANT_OVERRIDES ('75013312.001>tv_tcl', 4a30f99a1 /
+// #18247). ejs ends "no solutions" on player 75013312's player_ias_tcl body,
+// for an n and a signature alike, and solves both with its tv-player-ias-tcl
+// one (run here 2026-12-17 on the vendored c47fb1b). Keyed as every player
+// is, the `tcl` family by tclIDSuffix.
+var defaultTVPlayers = map[string]bool{
+	"75013312" + tclIDSuffix: true,
+}
+
 // usesTV reports whether the player's solves go to the tv body.
 func (m *playerMemory) usesTV(playerID string) bool {
+	if defaultTVPlayers[playerID] {
+		return true
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := m.record(playerID, false)

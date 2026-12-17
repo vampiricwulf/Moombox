@@ -97,13 +97,20 @@ type PlayerAPI struct {
 	sessionRetryAt     time.Time
 	sessionClock       func() time.Time
 	// playerURL is the player JS URL the latest source named — a watch page,
-	// the homepage, an embed page, the iframe API — when (playerURLAt) and
+	// the homepage, an embed page, a client config page — when (playerURLAt) and
 	// which (playerURLSource): the memory resolvePlayerURL falls back on for
 	// an extraction whose watch page names no player (player_url.go).
 	playerURLMu     sync.Mutex
 	playerURL       string
 	playerURLAt     time.Time
 	playerURLSource string
+	// playerFamilies remembers, per player URL on a variant no table names,
+	// the URL settlePlayerFamily settled it on. Under playerURLMu.
+	playerFamilies map[string]string
+	// configs holds each client's config page as last read (clientConfig),
+	// by page, client User-Agent and account. Under configMu.
+	configMu sync.Mutex
+	configs  map[string]clientConfigEntry
 	// cachedVisitorData reads the Service's cached visitor data
 	// (Service.GetVisitorData, wired by NewService) for an extraction whose
 	// watch page could not be had (fallbackYtcfg). nil: there is none.

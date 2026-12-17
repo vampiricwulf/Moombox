@@ -111,7 +111,12 @@ func (p *PlayerAPI) jsLess(playerURL string) bool {
 func (p *PlayerAPI) rememberedPlayerURL() string {
 	p.playerURLMu.Lock()
 	defer p.playerURLMu.Unlock()
-	return p.playerURL
+	// On its family's variant by name: this asks no network, and a variant
+	// the name cannot place was settled when the extraction ran on it.
+	if settled, ok := p.playerFamilies[p.playerURL]; ok {
+		return settled
+	}
+	return cipher.CanonicalPlayerURL(p.playerURL)
 }
 
 // jslessState is one extraction's JS-less ranking, owner decision 4 of the

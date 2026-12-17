@@ -110,8 +110,8 @@ func FetchWithTimeout(parent context.Context, url string, timeout time.Duration,
 		// The real callers that hand this helper a deadline parent are the
 		// 403 refreshes' refreshCtx (worker/strategies.go,
 		// worker/strategy_youtube_vod_wiring.go), via GetVideoInfo into
-		// internal/youtube/page_fetch.go — the watch page and the iframe
-		// API, whose retries also run under a window deadline of their own
+		// internal/youtube/page_fetch.go — the watch page and the clients'
+		// config pages, whose retries also run under a window deadline of their own
 		// — and monitor/feed.go's walkCtx/archiveCtx.
 		if parent.Err() == nil {
 			reportConnResult(true)

@@ -496,14 +496,13 @@ func (tr *timedPlayerCalls) calls() []time.Duration {
 // retries may not eat the budget those calls run on. Under the 403
 // refresh's 10 s floor a page answering 503 throughout gets one retry and
 // the first player call goes out at 1 s — it went out at 7 s with the
-// retries bounded by the deadline alone, and with the iframe API down as
-// well at 8 s, 2 s of 10 left. A hung page costs one attempt's 30 s, deadline
+// retries bounded by the deadline alone. A hung page costs one attempt's 30 s, deadline
 // or none, as the single attempt before the retries did: bounded by the
 // deadline alone it spent the whole 45 s ceiling and no player call was
 // made, and with no deadline it held the first one back 127 s.
 //
-// Mutants: the window widened to the whole deadline (the 10 s rows' first
-// call at 7 s or 8 s; the 45 s row's never made); the no-deadline window
+// Mutants: the window widened to the whole deadline (the 10 s row's first
+// call at 7 s; the 45 s row's never made); the no-deadline window
 // dropped (the last row's first call at 127 s).
 func TestAFailingWatchPageLeavesThePlayerCallsTheirBudget(t *testing.T) {
 	for _, tc := range []struct {
@@ -512,13 +511,10 @@ func TestAFailingWatchPageLeavesThePlayerCallsTheirBudget(t *testing.T) {
 		hang         bool
 		knownPlayer  bool // a fresh homepage player is remembered
 		wantPage     []time.Duration
-		wantIframe   []time.Duration
 		wantFirstAPI time.Duration
 	}{
 		{name: "a 503 page under a 10 s refresh", deadline: 10 * time.Second, knownPlayer: true,
 			wantPage: []time.Duration{0, time.Second}, wantFirstAPI: time.Second},
-		{name: "a 503 page and iframe API under a 10 s refresh", deadline: 10 * time.Second,
-			wantPage: []time.Duration{0, time.Second}, wantIframe: []time.Duration{time.Second, 2 * time.Second}, wantFirstAPI: 2 * time.Second},
 		{name: "a hung page under the 45 s ceiling", deadline: 45 * time.Second, hang: true, knownPlayer: true,
 			wantPage: []time.Duration{0}, wantFirstAPI: 30 * time.Second},
 		{name: "a hung page with no deadline", hang: true, knownPlayer: true,
@@ -535,9 +531,6 @@ func TestAFailingWatchPageLeavesThePlayerCallsTheirBudget(t *testing.T) {
 					}
 					http.Error(w, "down", http.StatusServiceUnavailable)
 				}), 0)
-				orig := fetchIframePlayerURL
-				fetchIframePlayerURL = fetchPlayerURLFromIframeAPI
-				t.Cleanup(func() { fetchIframePlayerURL = orig })
 				calls := &timedPlayerCalls{start: arrivals.start, inner: &clientBodyTransport{}}
 				origClient := apiClient
 				apiClient = &http.Client{Transport: calls}
@@ -559,9 +552,6 @@ func TestAFailingWatchPageLeavesThePlayerCallsTheirBudget(t *testing.T) {
 				}
 				if got := arrivals.of("/watch"); !reflect.DeepEqual(got, tc.wantPage) {
 					t.Errorf("watch page asked at %v, want %v", got, tc.wantPage)
-				}
-				if got := arrivals.of("/iframe_api"); !reflect.DeepEqual(got, tc.wantIframe) {
-					t.Errorf("iframe API asked at %v, want %v", got, tc.wantIframe)
 				}
 				if got := calls.calls(); len(got) == 0 || got[0] != tc.wantFirstAPI {
 					t.Errorf("player calls at %v, want the first at %v", got, tc.wantFirstAPI)

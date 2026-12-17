@@ -158,7 +158,7 @@ func (s *Service) FetchChapters(ctx context.Context, videoID, description string
 		// chapter markers.
 		"Cookie": s.Auth.PageCookieHeader(),
 	}
-	body, reply, err := fetchYouTubePageReply(ctx, "watch page", watchPageURL(videoID), chapterPageTimeout, headers, utils.MaxFetchBodySize)
+	body, reply, err := fetchYouTubePage(ctx, "watch page", watchPageURL(videoID), chapterPageTimeout, headers, utils.MaxFetchBodySize)
 	if err == nil {
 		s.Auth.OfferReply(pageReply(reply, "watch page", body))
 	}

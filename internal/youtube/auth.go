@@ -88,8 +88,8 @@ func (a *Auth) PageCookieHeader() string {
 
 // ConsentCookieHeader is the consent and language cookies alone, for a
 // YouTube read made without the jar's session: the public cascade's watch
-// page, the embed page while the jar is not signed in
-// (PlayerAPI.embedPageCookieHeader) and the iframe API script. See
+// page, and the embed page and the clients' config pages while the jar is
+// not signed in (PlayerAPI.embedPageCookieHeader). See
 // cookies.CookieJar.YouTubeConsentCookieHeader.
 func (a *Auth) ConsentCookieHeader() string {
 	return a.jar.YouTubeConsentCookieHeader()
@@ -229,16 +229,18 @@ func (a *Auth) GenerateAPIHeaders(client constants.YouTubeClientConfig, ytcfg *Y
 // clientCarriesPageYtcfg reports whether yt-dlp would build this client's
 // Innertube headers from a page ytcfg: web (the watch page's own,
 // webpage_ytcfg), web_safari (www.youtube.com read under its UA), web_creator
-// (studio.youtube.com) and web_embedded (the embed page) are in
-// _download_ytcfg's page map (_base.py:1013-1024); tv_samsung, tv_downgraded,
-// android_vr and visionos are not and carry {}. /browse goes out as web, and
-// chat builds its own headers (Service.ChatSessionHeaders) off the watch
-// page's ytcfg, as yt-dlp's live chat downloader does. Keyed on the
-// Innertube client name, which the four page-carrying clients and the
-// page-less ones never share.
+// (studio.youtube.com), web_embedded (the embed page) and mweb
+// (m.youtube.com) are in _download_ytcfg's page map (_base.py) and keep what
+// they read; tv_samsung and tv_downgraded read /tv for its player alone and
+// discard the rest (DISCARD_FETCHED_CONFIG), and the app clients (android,
+// android_vr, visionos, ios_producer) have no page, so those carry {}.
+// /browse goes out as web, and chat builds its own headers
+// (Service.ChatSessionHeaders) off the watch page's ytcfg, as yt-dlp's live
+// chat downloader does. Keyed on the Innertube client name, which the
+// page-carrying clients and the others never share.
 func clientCarriesPageYtcfg(client constants.YouTubeClientConfig) bool {
 	switch client.ClientName {
-	case "WEB", "WEB_CREATOR", "WEB_EMBEDDED_PLAYER":
+	case "WEB", "WEB_CREATOR", "WEB_EMBEDDED_PLAYER", "MWEB":
 		return true
 	}
 	return false

@@ -121,6 +121,9 @@ func (s *extractionState) notePlaybackLive(f playbackLiveFlags) {
 	if s == nil {
 		return
 	}
+	if (f.isLive != nil && *f.isLive) || (f.isLiveNow != nil && *f.isLiveNow) {
+		s.sawLive.Store(true)
+	}
 	s.liveMu.Lock()
 	defer s.liveMu.Unlock()
 	s.live = s.live.then(f)

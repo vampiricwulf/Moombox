@@ -83,7 +83,7 @@ var errNoGvsMinter = errors.New("no PO token provider")
 // one left on such a URL would ride every request after.
 func takesNoWebPo(source string) bool {
 	switch source {
-	case "tv_public", "tv_auth", "web_embedded", "watch_page", "web", "web_safari", "web_creator":
+	case "tv_public", "tv_auth", "web_embedded", "watch_page", "web", "web_safari", "web_creator", "mweb":
 		return false
 	}
 	return true
