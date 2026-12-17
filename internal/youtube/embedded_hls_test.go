@@ -22,9 +22,9 @@ func sabrOnlyWithHLS(hls string) string {
 // c7fb478d2 (#17684, for #17666). web_embedded answered with SABR alone
 // still carries the HLS master its Safari identity is asked for; the gate's
 // retry returns that answer although its https formats are not adequate, so
-// the worker can route it to the HLS strategy. And web_safari's master is
-// the signed-in extraction's where TV returned none, on whichever answer the
-// extraction ends.
+// the worker can route it to the HLS strategy. And the web answer's master
+// is the signed-in extraction's where TV returned none, on whichever answer
+// the extraction ends.
 //
 // Mutants: embeddedUsable requiring adequate formats (the age-gate rows end
 // on the refusal); the web master not adopted (no master on the TV row), or
@@ -44,12 +44,12 @@ func TestSafariIdentityHLSMasterIsKept(t *testing.T) {
 		{name: "signed-in age gate: web_embedded SABR-only with a master", authenticated: true,
 			responses: map[string]string{"7": ageRestrictedBody, "1": ageRestrictedBody, "56": sabrOnlyWithHLS(embHLS)},
 			wantHLS:   embHLS, wantSource: "web_embedded"},
-		{name: "signed in: web_safari's master beside TV's formats", authenticated: true,
+		{name: "signed in: the web answer's master beside TV's formats", authenticated: true,
 			responses: map[string]string{"7": srcBody(false, "whole", "", ""), "1": sabrOnlyWithHLS(webHLS)},
-			wantHLS:   webHLS, wantSource: "web_safari"},
+			wantHLS:   webHLS, wantSource: "web"},
 		{name: "signed in, TV without formats: the master survives onto web_creator's answer", authenticated: true,
 			responses: map[string]string{"7": srcBody(false, "none", "", ""), "1": sabrOnlyWithHLS(webHLS), "62": srcBody(false, "whole", "", "")},
-			wantHLS:   webHLS, wantSource: "web_safari"},
+			wantHLS:   webHLS, wantSource: "web"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubWatchPage(t)

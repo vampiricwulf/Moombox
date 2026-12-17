@@ -107,14 +107,7 @@ func KnownPlayerVariant(playerURL string) (tcl, known bool) {
 // the main variant, or the `tcl` one. A URL with no /s/player/<id>/ segment
 // comes back unchanged.
 func PlayerURLOfFamily(playerURL string, tcl bool) string {
-	loc := playerPathIDRe.FindStringIndex(playerURL)
-	if loc == nil {
-		return playerURL
-	}
-	if tcl {
-		return playerURL[:loc[1]] + tclVariantPath
-	}
-	return playerURL[:loc[1]] + mainVariantPath
+	return familyVariantURL(playerURL, tcl)
 }
 
 // STSSuffix is what a signature timestamp carries behind its first five

@@ -567,10 +567,8 @@ func getFromPrepared(code string) (solvers *Solvers, err error) {
 //
 // A `tcl`-family id (tclIDSuffix) gives that player's `tcl` variant.
 func playerURLForID(playerID string) string {
-	if bare, tcl := splitPlayerID(playerID); tcl {
-		return playerVariantURL(bare, tclVariantPath)
-	}
-	return playerVariantURL(playerID, mainVariantPath)
+	bare, tcl := splitPlayerID(playerID)
+	return playerVariantURL(bare, familyVariantPath(bare, tcl))
 }
 
 // Sig satisfies cipher.Solver. Returns ErrSigUnavailable only when the

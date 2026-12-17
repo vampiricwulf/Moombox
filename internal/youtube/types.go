@@ -757,8 +757,8 @@ type YtcfgData struct {
 // has to say which copy of a stream is best, and the answer is the copy
 // upstream's first-seen rule would have kept. The authed cascade follows
 // _DEFAULT_AUTHED_CLIENTS (tv_downgraded, web): tv leads, then the web
-// family — the watch page IS the web client, and web_safari is the variant
-// Moombox asks first. web_embedded, asked only on an age gate or a sign-in
+// family — the watch page IS the web client, and the web client is asked by
+// API only when the page carried no response. web_embedded, asked only on an age gate or a sign-in
 // gate since yt-dlp 7912b5ffb took it out of the signed-in defaults, keeps
 // the level it had as their second client. The public cascade follows
 // _DEFAULT_CLIENTS: tv leads.
@@ -864,8 +864,10 @@ const (
 	// one. It still ranks ahead of the rest of the family, as upstream asks
 	// it before web.
 	AuthLevelWebEmbedded = 2
-	// The web family. The watch page IS the web client; web_safari is the
-	// variant asked first, web the fallback. Their URLs need the GVS token.
+	// The web family. The watch page IS the web client; web is asked by API
+	// when the page carried no response, and web_safari by no cascade since
+	// the signed-in one followed upstream (its level is kept for the pools
+	// that predate that). Their URLs need the GVS token.
 	AuthLevelWatchPagePublic = 3
 	AuthLevelWatchPageAuth   = 4
 	AuthLevelWebSafari       = 5

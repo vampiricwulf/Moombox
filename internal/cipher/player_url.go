@@ -48,6 +48,47 @@ const (
 	tvTCLVariantPath = "tv-player-ias-tcl.vflset/tv-player-ias-tcl.js"
 )
 
+// variantOverrides are the players whose family is fetched on another
+// variant than its usual one: yt-dlp's _DEFAULT_PLAYER_JS_VARIANT_OVERRIDES
+// ('75013312.001>tv_tcl', 4a30f99a1 / #18247). ejs ends "no solutions" on
+// player 75013312's player_ias_tcl body, for an n and a signature alike, and
+// solves both with its tv-player-ias-tcl one (run 2026-12-17 on the vendored
+// c47fb1b), so that body is the `tcl` family's one variant for that player:
+// what the disk cache holds under its key, what STS is read from, and what
+// the sidecar and the goja port — which has no tv retry of its own — are
+// both handed. Keyed as every player is, the `tcl` family by tclIDSuffix.
+var variantOverrides = map[string]string{
+	"75013312" + tclIDSuffix: tvTCLVariantPath,
+}
+
+// familyVariantPath is the path below /s/player/<id>/ this package fetches
+// for one family of a player: the main variant, the `tcl` one, or the
+// player's override.
+func familyVariantPath(bareID string, tcl bool) string {
+	key := bareID
+	if tcl {
+		key += tclIDSuffix
+	}
+	if path, ok := variantOverrides[key]; ok {
+		return path
+	}
+	if tcl {
+		return tclVariantPath
+	}
+	return mainVariantPath
+}
+
+// familyVariantURL rewrites a player URL to its player's fetched variant of
+// the given family, keeping scheme and host. A URL with no /s/player/<id>/
+// segment comes back unchanged.
+func familyVariantURL(playerURL string, tcl bool) string {
+	m := playerPathIDRe.FindStringSubmatchIndex(playerURL)
+	if m == nil {
+		return playerURL
+	}
+	return playerURL[:m[1]] + familyVariantPath(playerURL[m[2]:m[3]], tcl)
+}
+
 // tclIDSuffix marks the player id of a `tcl`-family player wherever this
 // package knows a player by its id: "<id>-tcl". The Solver interface, the
 // disk and solver caches (CacheKey), the STS cache, the sig spec store, the
@@ -116,11 +157,7 @@ func PlayerURLForID(playerID string) string {
 // _construct_player_url(player_id=..., variant='tcl'); 2dac3f3f7, #18199). A
 // URL with no /s/player/<id>/ segment comes back unchanged.
 func TCLPlayerURL(playerURL string) string {
-	loc := playerPathIDRe.FindStringIndex(playerURL)
-	if loc == nil {
-		return playerURL
-	}
-	return playerURL[:loc[1]] + tclVariantPath
+	return familyVariantURL(playerURL, true)
 }
 
 // CanonicalPlayerURL rewrites a player JS URL to the one variant of its
@@ -161,12 +198,5 @@ func TCLPlayerURL(playerURL string) string {
 // 78bf75243), so every URL an extraction hands this package is already on
 // it, and the test servers that stand in for YouTube are not.
 func CanonicalPlayerURL(playerURL string) string {
-	loc := playerPathIDRe.FindStringIndex(playerURL)
-	if loc == nil {
-		return playerURL
-	}
-	if IsTCLPlayerURL(playerURL) {
-		return playerURL[:loc[1]] + tclVariantPath
-	}
-	return playerURL[:loc[1]] + mainVariantPath
+	return familyVariantURL(playerURL, IsTCLPlayerURL(playerURL))
 }

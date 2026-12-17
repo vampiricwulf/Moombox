@@ -290,8 +290,10 @@ var WebClient = YouTubeClientConfig{
 	},
 }
 
-// WebSafariClient is the primary WEB client with Safari UA.
-// Returns pre-merged HLS formats. Since 2026-07 YouTube only serves those
+// WebSafariClient is the WEB client with Safari UA, the client of the date
+// and schedule probes. It was the signed-in cascade's web call too, until
+// that followed upstream's `web` — the watch page's own response (see
+// GetVideoInfoAuthenticated). Returns pre-merged HLS formats. Since 2026-07 YouTube only serves those
 // HLS formats to some logged-in or "trusted" sessions (yt-dlp demoted
 // web_safari from its defaults for this reason, 69ea20006); logged-out
 // sessions get the same adaptive formats a plain WEB client would.

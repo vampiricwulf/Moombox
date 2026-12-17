@@ -764,18 +764,25 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 	// AUTHORITY — the same result the "TV client result" log line names.
 	waitingRoom := tvSaysWaitingRoom(result)
 
-	// Try web_safari client for DASH manifest (preferred over web)
-	webResult, webErr := tally.note(p.fetchWithClient(ctx, videoID, constants.WebSafariClient, ytcfg, sts))
-	webLabel := "web_safari"
-	webAuthLevel := AuthLevelWebSafari // preferred over standard web
-	if webErr != nil {
-		p.logger.Warn("[PlayerApi] web_safari client failed, trying web fallback", slog.String("error", webErr.Error()))
-		// Fall back to standard web client
-		webResult, webErr = tally.note(p.fetchWithClient(ctx, videoID, constants.WebClient, ytcfg, sts))
+	// The web client. Upstream's signed-in default is `web` (7912b5ffb), and
+	// its web answer is the watch page's own player response: `pr =
+	// initial_pr` for the webpage client, with a player call made only when
+	// the page carried none (`pr = pr or self._extract_player_response(...)`).
+	// So the page's parse (wpParsed, pooled above) is the web answer here,
+	// and the web client is asked by API only for an extraction whose page
+	// failed, carried no response, or answered about another video. Moombox
+	// used to make a web_safari player call on every signed-in extraction
+	// besides; web_safari is in none of upstream's default tuples.
+	webResult, webLabel := wpParsed, "watch_page"
+	var webErr error
+	if webResult == nil {
 		webLabel = "web"
-		webAuthLevel = AuthLevelWeb
+		webResult, webErr = tally.note(p.fetchWithClient(ctx, videoID, constants.WebClient, ytcfg, sts))
 		if webErr != nil {
-			p.logger.Warn("[PlayerApi] WEB fallback also failed", slog.String("error", webErr.Error()))
+			p.logger.Warn("[PlayerApi] web client failed", slog.String("error", webErr.Error()))
+		} else {
+			collectFormats(&formatPool, webResult.Formats, webLabel, AuthLevelWeb)
+			stampManifestSources(webResult, webLabel)
 		}
 	}
 	if webErr == nil {
@@ -788,18 +795,15 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 			"hlsManifestUrl", webResult.HlsManifestURL != "",
 			"streamStatus", webResult.StreamStatus,
 			"playability", string(webResult.PlayabilityError))
-		collectFormats(&formatPool, webResult.Formats, webLabel, webAuthLevel)
 		if webResult.DashManifestURL != "" && result.DashManifestURL == "" {
-			p.logger.Info("[PlayerApi] Got DASH manifest URL from web client", "videoID", videoID)
+			p.logger.Info("[PlayerApi] Got DASH manifest URL from web client", "videoID", videoID, "source", webLabel)
 			result.DashManifestURL, result.DashManifestSource, result.DashManifestAvailableAt = webResult.DashManifestURL, webLabel, webResult.DashManifestAvailableAt
 			result.DashManifestPlayerURL = webResult.DashManifestPlayerURL
 		}
-		// Its HLS master too, where TV returned none: the pre-merged HLS
-		// formats are what the Safari identity is asked for, and upstream
-		// pools them with every other client's.
+		// Its HLS master too, where TV returned none, so an extraction that
+		// ends on another client's answer keeps it (carryHLSManifest).
 		if webResult.PlayabilityError == PlayabilityOK && webResult.HlsManifestURL != "" && result.HlsManifestURL == "" {
-			p.logger.Info("[PlayerApi] Got HLS manifest URL from web client", "videoID", videoID)
-			stampManifestSources(webResult, webLabel)
+			p.logger.Info("[PlayerApi] Got HLS manifest URL from web client", "videoID", videoID, "source", webLabel)
 			carryHLSManifest(result, webResult)
 		}
 	}
@@ -833,9 +837,9 @@ func (p *PlayerAPI) GetVideoInfoAuthenticated(ctx context.Context, videoID strin
 	// already works fine via the format pool. Skip on members-only and
 	// age-restricted (anonymous android_vr would 401; age-restricted has
 	// its own web_embedded path below).
-	// webResult is nil when both web fetches failed — that means "no DASH
-	// from web", so the fallback applies a fortiori (and dereferencing
-	// webResult unguarded would panic).
+	// webErr is set when the page carried no response and the web call
+	// failed too — "no DASH from web", so the fallback applies a fortiori
+	// (and webResult is nil then).
 	//
 	// vrPrefetch survives this block so the cookieless chain below reuses
 	// whatever this fetch produced rather than asking android_vr the same

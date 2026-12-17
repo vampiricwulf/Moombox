@@ -264,15 +264,7 @@ func TestExtractionStampsEveryManifestWithItsClient(t *testing.T) {
 			dash:      dTV, dashSrc: "tv_auth", hls: hTV, hlsSrc: "tv_auth",
 		},
 		{
-			name: "web_safari DASH adopted into the TV result",
-			responses: map[string]string{
-				"7":  srcBody(true, "adequate", "", hTV),
-				"1s": srcBody(true, "adequate", dWS, ""),
-			},
-			dash: dWS, dashSrc: "web_safari", hls: hTV, hlsSrc: "tv_auth",
-		},
-		{
-			name: "plain web DASH adopted after web_safari fails",
+			name: "web DASH adopted when the page carried no response",
 			responses: map[string]string{
 				"7":  srcBody(true, "adequate", "", hTV),
 				"1w": srcBody(true, "adequate", dW, ""),

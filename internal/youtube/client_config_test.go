@@ -251,17 +251,18 @@ func (r *headerRecorder) byUA(ua string) (recordedCall, bool) {
 	return recordedCall{}, false
 }
 
-// TestCascadeCallsFollowTheirConfigPages is the port of yt-dlp's per-client
-// config (_download_ytcfg, _extract_context, _extract_client_version) seen
-// from a signed-in extraction: web_safari's call states the context, the
-// client version and the User-Agent its own page stated, on the player that
-// page named with the page's STS; tv_downgraded takes its page's player
-// alone — the `tcl` variant of it — and keeps its pinned identity.
+// TestCallsFollowTheirConfigPages is the port of yt-dlp's per-client config
+// (_download_ytcfg, _extract_context, _extract_client_version): a client
+// that keeps its page's config — web_safari here, on the schedule probe —
+// states the context, the client version and the User-Agent its own page
+// stated, on the player that page named with the page's STS; tv_downgraded,
+// the signed-in cascade's lead, takes its page's player alone — the `tcl`
+// variant of it — and keeps its pinned identity.
 //
 // Mutants: the page's context not sent, or sent by tv_downgraded; the
 // version header left on the pinned one; the page's STS not sent; the
 // tv page's player ignored (TV's formats name the watch page's player).
-func TestCascadeCallsFollowTheirConfigPages(t *testing.T) {
+func TestCallsFollowTheirConfigPages(t *testing.T) {
 	stubClientConfigPages(t, map[string]string{
 		constants.ConfigPageTV:  configPage("/s/player/7f7f7f7f/tv-player-ias.vflset/tv-player-ias.js", "TVHTML5", "7.20270101", 20795),
 		constants.ConfigPageWeb: configPage("/s/player/5a5a5a5a/player_es6.vflset/en_US/base.js", "WEB", "2.20270101.01.00", 20799),
@@ -272,9 +273,16 @@ func TestCascadeCallsFollowTheirConfigPages(t *testing.T) {
 	apiClient = &http.Client{Transport: rec}
 	t.Cleanup(func() { apiClient = orig })
 
-	info, err := newRetryTestAPI().GetVideoInfoAuthenticated(context.Background(), "test1234567")
+	p := newRetryTestAPI()
+	info, err := p.GetVideoInfoAuthenticated(context.Background(), "test1234567")
 	if err != nil {
 		t.Fatalf("GetVideoInfoAuthenticated: %v", err)
+	}
+	if _, asked := rec.byUA("UA-of-the-page"); asked {
+		t.Errorf("the signed-in cascade made a web_safari call; upstream's web answer is the watch page's own")
+	}
+	if _, err := p.ProbeVideoSchedule(context.Background(), "test1234567", "vd-probe"); err != nil {
+		t.Fatalf("ProbeVideoSchedule: %v", err)
 	}
 
 	web, ok := rec.byUA("UA-of-the-page")
@@ -285,7 +293,7 @@ func TestCascadeCallsFollowTheirConfigPages(t *testing.T) {
 		t.Errorf("web_safari headers: client %q, version %q; want the page's 1 and 2.20270101.01.00", web.client, web.version)
 	}
 	for _, want := range []string{`"clientVersion":"2.20270101.01.00"`, `"deviceExperimentId":"dex"`, `"hl":"en"`, `"timeZone":"UTC"`,
-		`"visitorData":"vd-page"`, `"signatureTimestamp":20799`, `"user":{"lockedSafetyMode":false}`} {
+		`"visitorData":"vd-probe"`, `"signatureTimestamp":20799`, `"user":{"lockedSafetyMode":false}`} {
 		if !strings.Contains(web.body, want) {
 			t.Errorf("web_safari body %s lacks %s", web.body, want)
 		}
@@ -342,5 +350,50 @@ func TestWebpageClientSendsTheWatchPagesContext(t *testing.T) {
 	}
 	if len(hr.calls) != 1 || hr.calls[0].version != constants.WebClient.ClientVersion {
 		t.Errorf("web call with no page context %+v, want the pinned version", hr.calls)
+	}
+}
+
+// TestSignedInWebAnswerIsTheWatchPagesOwn: upstream's signed-in default is
+// tv_downgraded and web, and its web answer is the watch page's own player
+// response — a player call is made for web only when the page carried none.
+// Moombox made a web_safari call on every signed-in extraction besides.
+//
+// Mutants: the web call made beside a page that answered; no web call for a
+// page with no response; web_safari asked again.
+func TestSignedInWebAnswerIsTheWatchPagesOwn(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		pageBody string
+		wantWeb  int
+	}{
+		{"the page carries its response", variantPageBody, 0},
+		{"the page carries none", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.pageBody != "" {
+				stubWatchPageWithPlayerResponse(t, tc.pageBody)
+			} else {
+				stubWatchPage(t)
+			}
+			rec := &headerRecorder{}
+			orig := apiClient
+			apiClient = &http.Client{Transport: rec}
+			t.Cleanup(func() { apiClient = orig })
+			if _, err := newRetryTestAPI().GetVideoInfoAuthenticated(context.Background(), "test1234567"); err != nil {
+				t.Fatalf("GetVideoInfoAuthenticated: %v", err)
+			}
+			web := 0
+			for _, c := range rec.calls {
+				if c.client == constants.WebClient.ClientID {
+					web++
+					if c.userAgent == constants.WebSafariClient.UserAgent {
+						t.Errorf("a web_safari call was made")
+					}
+				}
+			}
+			if web != tc.wantWeb {
+				t.Errorf("web asked %d times, want %d (calls %+v)", web, tc.wantWeb, rec.calls)
+			}
+		})
 	}
 }

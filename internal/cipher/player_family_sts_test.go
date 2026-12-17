@@ -113,22 +113,42 @@ func TestFetchPlayerSTSReadsTheBodyAsNamed(t *testing.T) {
 	}
 }
 
-// TestDefaultTVPlayerSkipsItsMainBody is yt-dlp's built-in override
-// '75013312.001>tv_tcl' (4a30f99a1): that player's `tcl` family is solved
-// with its tv body from the first solve, where any other player learns it
-// from a failed main-body solve.
+// TestVariantOverrideIsTheFamilysFetchedVariant is yt-dlp's built-in
+// override '75013312.001>tv_tcl' (4a30f99a1): ejs cannot solve that player's
+// player_ias_tcl body, so its `tcl` family is fetched on tv-player-ias-tcl
+// everywhere a URL is built — for the sidecar and for the goja port, which
+// has no tv retry. Its regular family and every other player are untouched,
+// and the override keeps the family's cache key.
 //
-// Mutants: the table keyed without the family suffix (the regular family of
-// 75013312, which ejs solves on main, would go to tv); the table not read.
-func TestDefaultTVPlayerSkipsItsMainBody(t *testing.T) {
-	m := newPlayerMemory()
-	if !m.usesTV("75013312" + tclIDSuffix) {
-		t.Error("player 75013312's tcl family must be a tv player from the start")
+// Mutants: the table keyed without the family suffix (the regular family
+// moves to tv); any of the four builders not reading the table.
+func TestVariantOverrideIsTheFamilysFetchedVariant(t *testing.T) {
+	const (
+		base  = "https://www.youtube.com/s/player/75013312/"
+		tvTCL = base + "tv-player-ias-tcl.vflset/tv-player-ias-tcl.js"
+		main  = base + "player_ias.vflset/en_US/base.js"
+	)
+	for name, got := range map[string]string{
+		"CanonicalPlayerURL of the page's tcl variant": CanonicalPlayerURL(base + "player_es6_tcl.vflset/en_US/base.js"),
+		"TCLPlayerURL of a regular variant":            TCLPlayerURL(main),
+		"PlayerURLOfFamily(tcl)":                       PlayerURLOfFamily(main, true),
+		"playerURLForID":                               playerURLForID("75013312" + tclIDSuffix),
+	} {
+		if got != tvTCL {
+			t.Errorf("%s = %q, want the tv body %q", name, got, tvTCL)
+		}
 	}
-	if m.usesTV("75013312") {
-		t.Error("player 75013312's regular family is solved on its main body")
+	if got := CanonicalPlayerURL(base + "player_es6.vflset/en_US/base.js"); got != main {
+		t.Errorf("the regular family moved: %q, want %q", got, main)
 	}
-	if m.usesTV("abcdef12" + tclIDSuffix) {
-		t.Error("another tcl player is not a tv player until a solve says so")
+	if got := playerURLForID("75013312"); got != main {
+		t.Errorf("playerURLForID(regular) = %q, want %q", got, main)
+	}
+	if got, want := TCLPlayerURL("https://www.youtube.com/s/player/abcdef12/player_ias.vflset/en_US/base.js"),
+		"https://www.youtube.com/s/player/abcdef12/"+tclVariantPath; got != want {
+		t.Errorf("another player's tcl variant = %q, want %q", got, want)
+	}
+	if PlayerIDFromURL(tvTCL) != "75013312"+tclIDSuffix {
+		t.Errorf("the override changed the family's key: %q", PlayerIDFromURL(tvTCL))
 	}
 }
