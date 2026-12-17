@@ -326,6 +326,9 @@ func TestLivePortEndToEnd(t *testing.T) {
 		if j == nil || j.Status != database.StatusFinished {
 			t.Fatalf("mux ended %s, want Finished", e2eJob(j))
 		}
+		for _, l := range log.matching("download strategy selection", "longer than YouTube keeps", "selected HLS variant", "[FormatSelector] best") {
+			t.Logf("VERDICT live recorded by: %s", l)
+		}
 		if h, d := probe(t, j); h == 0 || d < 20 {
 			t.Errorf("file reads height %d, %.1f s; want at least 20 s of the stream", h, d)
 		}
@@ -340,13 +343,20 @@ func e2eJob(j *database.Job) string {
 	return fmt.Sprintf("%s (progress %q, error %q)", j.Status, j.Progress, e2eScrub(j.Error))
 }
 
-var e2eCanonicalRe = regexp.MustCompile(`<link rel="canonical" href="https://www\.youtube\.com/watch\?v=([\w-]{11})"`)
+var (
+	e2eCanonicalRe = regexp.MustCompile(`<link rel="canonical" href="https://www\.youtube\.com/watch\?v=([\w-]{11})"`)
+	e2eLiveStartRe = regexp.MustCompile(`"startTimestamp":"([^"]+)"`)
+)
 
-// e2eLiveVideoID is the video a channel's /live page points at, from the
-// first of a few always-on channels that has one; "" when none does.
+// e2eLiveVideoID is the video a channel's /live page points at, from a few
+// always-on channels. A stream live less than 100 h is preferred — past
+// ~120 h YouTube no longer keeps the segments and the capture records the
+// HLS playlist instead of DASH from the start — and the first older one is
+// the fallback; "" when no channel is live.
 func e2eLiveVideoID(ctx context.Context, t *testing.T) string {
 	t.Helper()
-	for _, handle := range []string{"@LofiGirl", "@SkyNews", "@NASA"} {
+	fallback := ""
+	for _, handle := range []string{"@SkyNews", "@NASA", "@aljazeeraenglish", "@FRANCE24English", "@dwnews", "@ABCNews", "@NBCNews", "@markets", "@euronews", "@LofiGirl"} {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.youtube.com/"+handle+"/live", nil)
 		if err != nil {
 			continue
@@ -359,10 +369,23 @@ func e2eLiveVideoID(ctx context.Context, t *testing.T) string {
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		resp.Body.Close()
-		if m := e2eCanonicalRe.FindSubmatch(body); m != nil && strings.Contains(string(body), `"isLive":true`) {
-			t.Logf("live now: %s on %s", m[1], handle)
+		m := e2eCanonicalRe.FindSubmatch(body)
+		if m == nil || !strings.Contains(string(body), `"isLive":true`) {
+			continue
+		}
+		age := time.Duration(-1)
+		if st := e2eLiveStartRe.FindSubmatch(body); st != nil {
+			if started, err := time.Parse(time.RFC3339, string(st[1])); err == nil {
+				age = time.Since(started)
+			}
+		}
+		t.Logf("live now: %s on %s, live for %s", m[1], handle, age.Round(time.Minute))
+		if age >= 0 && age < 100*time.Hour {
 			return string(m[1])
 		}
+		if fallback == "" {
+			fallback = string(m[1])
+		}
 	}
-	return ""
+	return fallback
 }

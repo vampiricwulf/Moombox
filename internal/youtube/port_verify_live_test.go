@@ -358,6 +358,32 @@ func TestLivePortVerify(t *testing.T) {
 		serve(t, info)
 		t.Logf("VERDICT made for kids signed out: IOS_PRODUCER calls %d, WEB_EMBEDDED_PLAYER calls %d, VISIONOS %d, ANDROID_VR %d",
 			asked(calls, "IOS_PRODUCER"), asked(calls, "WEB_EMBEDDED_PLAYER"), asked(calls, "VISIONOS"), asked(calls, "ANDROID_VR"))
+		// The cascade never reaches the cookieless chain for this video (TV
+		// serves it), so the chain is run here as the cascade would run it
+		// had TV not answered: visionos and android_vr refuse, and the
+		// made-for-kids rule must then ask ios_producer and take its answer.
+		{
+			kctx := withExtractionState(ctx)
+			extractionStateFrom(kctx).madeForKids.Store(wp != nil && wp.MadeForKids)
+			var pool []Format
+			v := ""
+			if wp != nil && wp.Ytcfg != nil {
+				v = wp.Ytcfg.VisitorData
+			}
+			chosen := out.PlayerAPI.tryCookielessFallbacks(kctx, kidsVOD, v, &pool, &mismatchTally{},
+				&cookielessPrefetch{clientName: constants.AndroidVRClient.ClientName})
+			chain := report(t)
+			switch {
+			case asked(chain, "IOS_PRODUCER") != 1:
+				t.Errorf("KIDS chain: ios_producer asked %d times, want once (visionos %d, android_vr %d)",
+					asked(chain, "IOS_PRODUCER"), asked(chain, "VISIONOS"), asked(chain, "ANDROID_VR"))
+			case chosen == nil || len(chosen.Formats) == 0:
+				t.Errorf("KIDS chain: ios_producer was asked and its answer not taken")
+			default:
+				t.Logf("VERDICT made-for-kids chain: visionos %d, android_vr %d, then ios_producer %d; its answer taken, %d formats pooled, kidsFallback=%t",
+					asked(chain, "VISIONOS"), asked(chain, "ANDROID_VR"), asked(chain, "IOS_PRODUCER"), len(pool), extractionStateFrom(kctx).kidsFallback.Load())
+			}
+		}
 		// The clients upstream's made-for-kids rule turns on, asked one by
 		// one: visionos and android_vr are expected to refuse the video,
 		// ios_producer to serve it.
