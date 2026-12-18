@@ -203,7 +203,8 @@ const fakeGo = `#!/usr/bin/env bash
 pkg=${!#}
 p=${MOOMBOX_LIVE_YT_COOKIES:-${MOOMBOX_LIVE_TWITCH_COOKIES:-${MOOMBOX_POT_ACCEPT_COOKIES:-}}}
 stdin=$(head -c 200 || true)
-echo "call pkg=${pkg#./} cwd=$(basename "$PWD") yt=${MOOMBOX_LIVE_YT_COOKIES:--} twitch=${MOOMBOX_LIVE_TWITCH_COOKIES:--} pot=${MOOMBOX_POT_ACCEPT_COOKIES:--} video=${MOOMBOX_POT_ACCEPT_VIDEO:--} private=${MOOMBOX_LIVE_COOKIES_PRIVATE:--} godebug=${GODEBUG:--} tmp=${TMP:--} channel=${MOOMBOX_LIVE_TWITCH_CHANNEL:--} stdin=${#stdin}" >>"$FAKE_RECORD"
+run=-; prev=; for a in "$@"; do [ "$prev" = -run ] && run=$a; prev=$a; done
+echo "call run=$run pkg=${pkg#./} cwd=$(basename "$PWD") yt=${MOOMBOX_LIVE_YT_COOKIES:--} twitch=${MOOMBOX_LIVE_TWITCH_COOKIES:--} pot=${MOOMBOX_POT_ACCEPT_COOKIES:--} video=${MOOMBOX_POT_ACCEPT_VIDEO:--} private=${MOOMBOX_LIVE_COOKIES_PRIVATE:--} godebug=${GODEBUG:--} tmp=${TMP:--} channel=${MOOMBOX_LIVE_TWITCH_CHANNEL:--} stdin=${#stdin}" >>"$FAKE_RECORD"
 echo "=== RUN   TestFake"
 if [ "$FAKE_MODE" = sleep ]; then
 	echo "    fake_test.go:1: sleeping"
@@ -312,6 +313,7 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 		want     []string
 		channel  string // the live channel the internal/twitch run must get
 		onlyPkg  string // when set, the one package that may run
+		run      string // when set, the -run pattern go test must get
 	}{
 		{name: "pass", args: []string{"youtube-auth"}, mode: "pass", calls: 1, cookies: true, cwd: ownTree,
 			want: []string{"PASS  internal/youtube", "RESULT: PASS"}},
@@ -319,6 +321,12 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 			want: []string{"FAIL  internal/youtube", "RESULT: FAIL"}},
 		{name: "two packages", args: []string{"cookies"}, mode: "pass", calls: 2, cookies: true, cwd: ownTree, channel: "somechannel",
 			want: []string{"PASS  internal/youtube", "PASS  internal/twitch"}},
+		{name: "one test by name", args: []string{"--run", "Premium", "youtube-auth"}, mode: "pass", calls: 1, cookies: true, cwd: ownTree,
+			run: "^(TestLivePremiumVerdict)$"},
+		// --run's second level reaches a subtest, so one scenario of a live
+		// check can be rerun without replaying the rest against the service.
+		{name: "one subtest", args: []string{"--run", "Premium/signed_out_(vod|live)", "youtube-auth"}, mode: "pass", calls: 1, cookies: true, cwd: ownTree,
+			run: "^(TestLivePremiumVerdict)$/signed_out_(vod|live)"},
 		{name: "no cookies", args: []string{"--no-cookies", "youtube-auth"}, mode: "pass", calls: 1, cwd: ownTree,
 			want: []string{"Cookie source: none (cookie tests skip)"}},
 		{name: "pot-accept in another tree", args: []string{"--worktree", "{tree}", "--video", "aqz-KE-bpKQ", "pot-accept"},
@@ -384,6 +392,9 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 				}
 				if !strings.Contains(strings.ToLower(c["tmp"]), "live-tmp") {
 					t.Errorf("a test's TMP is outside the run directory: %s", c["tmp"])
+				}
+				if tc.run != "" && c["run"] != tc.run {
+					t.Errorf("go test got -run %q, want %q", c["run"], tc.run)
 				}
 				if tc.onlyPkg != "" && c["pkg"] != tc.onlyPkg {
 					t.Errorf("package %s ran; only %s should", c["pkg"], tc.onlyPkg)

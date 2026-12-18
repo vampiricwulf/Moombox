@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
@@ -49,6 +50,7 @@ func TestLivePortVerify(t *testing.T) {
 	defer cancel()
 	_, goja, _, routed := liveSolvers(t, ctx)
 
+	oneSignedOutVisitor(t)
 	rec := &portRecorder{base: apiClient.Transport}
 	if rec.base == nil {
 		rec.base = http.DefaultTransport
@@ -672,4 +674,61 @@ func scrub(s string) string {
 		s = s[:240] + "…"
 	}
 	return s
+}
+
+// oneSignedOutVisitor makes every signed-out page fetch of a live test the
+// same YouTube visitor's: the cookies the first such page sets go out with
+// every later one, as one install's would. Without it each scenario arrives
+// as a brand-new visitor, and a few runs of a dozen scenarios look like
+// dozens of throwaway clients on one address, which YouTube answered with
+// its bot check on 2026-12-17. Fetches that carry a session are left alone.
+func oneSignedOutVisitor(t *testing.T) {
+	t.Helper()
+	orig := pageGet
+	var mu sync.Mutex
+	kept := ""
+	pageGet = func(ctx context.Context, url string, timeout time.Duration, headers map[string]string) (*http.Response, context.CancelFunc, error) {
+		c := headers["Cookie"]
+		signedOut := !strings.Contains(c, "SAPISID") && !strings.Contains(c, "LOGIN_INFO")
+		if signedOut {
+			mu.Lock()
+			merged := mergeCookieHeader(c, kept)
+			mu.Unlock()
+			if merged != c {
+				headers = maps.Clone(headers)
+				headers["Cookie"] = merged
+			}
+		}
+		resp, cancel, err := orig(ctx, url, timeout, headers)
+		if err == nil && signedOut {
+			mu.Lock()
+			if kept == "" {
+				kept = replySetCookies(resp)
+			}
+			mu.Unlock()
+		}
+		return resp, cancel, err
+	}
+	t.Cleanup(func() { pageGet = orig })
+}
+
+// mergeCookieHeader is header with each cookie of kept it does not already
+// name added behind it.
+func mergeCookieHeader(header, kept string) string {
+	named := map[string]bool{}
+	for _, pair := range strings.Split(header, "; ") {
+		name, _, _ := strings.Cut(pair, "=")
+		named[name] = true
+	}
+	for _, pair := range strings.Split(kept, "; ") {
+		name, _, _ := strings.Cut(pair, "=")
+		if pair == "" || named[name] {
+			continue
+		}
+		if header != "" {
+			header += "; "
+		}
+		header += pair
+	}
+	return header
 }

@@ -41,7 +41,10 @@
 # (a Linux process-group smoke test with no service behind it).
 #
 # Options:
-#   --run <regexp>           narrow each group to its tests whose name matches
+#   --run <regexp>[/<sub>]   narrow each group to its tests whose name matches;
+#                            with /<sub>, to those tests' subtests matching
+#                            <sub> (go test's own -run levels), so one
+#                            scenario of a live check can be rerun alone
 #   --worktree <dir>         run the group tests in another Moombox tree (the
 #                            session probe always runs from this script's tree)
 #   --video <id|url>         the video for pot-accept (else MOOMBOX_POT_ACCEPT_VIDEO)
@@ -604,14 +607,18 @@ run_pkg() {
 		MOOMBOX_LIVE_YT_TEST=1 MOOMBOX_LIVE_BG_TEST=1 MOOMBOX_LIVE_CIPHER_TEST=1 MOOMBOX_LIVE_TWITCH_TEST=1
 	)
 	IFS=, read -r -a names <<<"$tests"
+	# --run's first level picks the tests, the rest their subtests.
+	local run_top=${run_filter%%/*} run_sub=""
+	[[ $run_filter == */* ]] && run_sub=${run_filter#*/}
 	local keep=()
 	for t in "${names[@]}"; do
 		[ -z "${ran["$dir $pkg $t"]:-}" ] || continue
-		if [ -z "$run_filter" ] || [[ $t =~ $run_filter ]]; then keep+=("$t"); fi
+		if [ -z "$run_top" ] || [[ $t =~ $run_top ]]; then keep+=("$t"); fi
 	done
 	[ ${#keep[@]} -gt 0 ] || return 0
 	for t in "${keep[@]}"; do ran["$dir $pkg $t"]=1; done
 	pattern="^($(IFS='|'; echo "${keep[*]}"))\$"
+	[ -n "$run_sub" ] && pattern+="/$run_sub"
 
 	# Only the package that reads a platform's cookies gets a copy.
 	local want=""
