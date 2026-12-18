@@ -120,9 +120,10 @@ const visionosDirectBody = `{
 // not), its copies win their streams over TV's signatureCipher ones, its n-free
 // HLS master replaces TV's, and the info says so (JSLess) for the worker's
 // "formats may be missing" warning. While they can be solved, and with no hook
-// at all (the default), nothing changes: visionos is not asked and TV's copies
-// win. When the cookieless chain ran anyway (TV inadequate), visionos is asked
-// once, not twice, and still wins. The signed-in cascade ranks the same way,
+// at all (the default), the ranking does not change: the signed-out cascade
+// asks visionos beside TV as it always does, and TV's copies and master win;
+// the signed-in one does not ask it. When the cookieless chain ran too (TV
+// inadequate), visionos is asked once, not twice, and still wins. The signed-in cascade ranks the same way,
 // which goes beyond upstream (its authenticated tuple has no JS-less variant).
 //
 // Two extractions get no extra visionos call though they rank JS-lessly: an
@@ -164,8 +165,8 @@ func TestJSLessExtractionRanksVisionOSFirst(t *testing.T) {
 		wantHlsSource string
 	}{
 		{"JS-less: visionos asked and ranked first", false, func(string) bool { return false }, tvSignedBody(true), "visionos", 1, true, "visionos"},
-		{"solvable: unchanged", false, func(string) bool { return true }, tvSignedBody(true), "tv_public", 0, false, "tv_public"},
-		{"no hook: unchanged", false, nil, tvSignedBody(true), "tv_public", 0, false, "tv_public"},
+		{"solvable: visionos asked, TV's copies and master kept", false, func(string) bool { return true }, tvSignedBody(true), "tv_public", 1, false, "tv_public"},
+		{"no hook: visionos asked, TV's copies and master kept", false, nil, tvSignedBody(true), "tv_public", 1, false, "tv_public"},
 		{"JS-less, the chain ran: visionos asked once", false, func(string) bool { return false }, audioOnlyTV, "visionos", 1, true, "visionos"},
 		{"signed in, JS-less: visionos ranked first too", true, func(string) bool { return false }, tvSignedBody(true), "visionos", 1, true, "visionos"},
 		{"signed in, solvable: unchanged", true, func(string) bool { return true }, tvSignedBody(true), "tv_auth", 0, false, "tv_auth"},

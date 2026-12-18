@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/cookies"
@@ -207,5 +208,45 @@ func fetchYouTubePageOnce(ctx context.Context, what, pageURL string, timeout tim
 	if err != nil {
 		return nil, cookies.YouTubeReply{}, fmt.Errorf("failed to fetch %s: %w", what, err)
 	}
+	if sink := setCookieSinkFrom(ctx); sink != nil {
+		sink.pairs = replySetCookies(resp)
+	}
 	return body, cookies.ReplyOf(resp), nil
+}
+
+// setCookieSink receives the cookies a page's reply set, for the one caller
+// that carries them to its next page (FetchWatchPage): fetchYouTubePage fills
+// the sink its context holds, from the attempt that succeeded.
+type setCookieSink struct{ pairs string }
+
+type setCookieSinkKey struct{}
+
+func withSetCookieSink(ctx context.Context) (context.Context, *setCookieSink) {
+	sink := &setCookieSink{}
+	return context.WithValue(ctx, setCookieSinkKey{}, sink), sink
+}
+
+func setCookieSinkFrom(ctx context.Context) *setCookieSink {
+	sink, _ := ctx.Value(setCookieSinkKey{}).(*setCookieSink)
+	return sink
+}
+
+// replySetCookies is the cookies resp's Set-Cookie headers leave a client
+// holding, as a Cookie header fragment in the reply's order ("a=1; b=2"):
+// every cookie the reply sets, save PREF and SOCS, which the request
+// states itself, and one the reply clears. The values are an anonymous
+// visitor's or a session's alike, so the fragment is never logged.
+func replySetCookies(resp *http.Response) string {
+	var b strings.Builder
+	for _, c := range resp.Cookies() {
+		if c.Name == "PREF" || c.Name == "SOCS" || c.Value == "" || c.MaxAge < 0 ||
+			(!c.Expires.IsZero() && c.Expires.Before(time.Now())) {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteString("; ")
+		}
+		b.WriteString(c.Name + "=" + c.Value)
+	}
+	return b.String()
 }

@@ -784,7 +784,9 @@ type YtcfgData struct {
 // live recording's winner was already the tv copy (verified 2026-10-14 on a
 // cookied live extraction: 13 of 14 winners tv_auth).
 //
-// Where the tuple order is NOT followed: visionos. By first-seen it would
+// Where the tuple order is NOT followed: visionos. The public cascade asks
+// it on every extraction, as the tuple does (since 2026-12-17; only behind
+// an inadequate TV before), but by first-seen it would
 // rank second on the public path, behind tv and ahead of web; here the
 // cookieless clients stay the last-resort tier, because a cookieless client
 // winning a same-itag tie is the 2026-08-15 incident this comment block

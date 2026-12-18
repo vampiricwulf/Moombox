@@ -1089,6 +1089,10 @@ func (p *PlayerAPI) GetVideoInfoPublic(ctx context.Context, videoID string) (*Vi
 	if pageFetched {
 		p.captureVisitorData(wp.Ytcfg, "")
 	}
+	// The cookies the page set go with this extraction's embed page fetch,
+	// so both pages are one visitor's (embedPageCookieHeader). Held for this
+	// extraction only: never in the jar, never on disk.
+	extractionStateFrom(ctx).noteWatchPageCookies(wp.setCookies)
 
 	formatPool := []Format{}
 	tally := &mismatchTally{}
@@ -1152,6 +1156,36 @@ func (p *PlayerAPI) GetVideoInfoPublic(ctx context.Context, videoID string) (*Vi
 	// decision O-I), from the same authority: TV.
 	waitingRoom := tvSaysWaitingRoom(result)
 
+	// visionos beside TV on every signed-out extraction, as upstream's
+	// _DEFAULT_CLIENTS (tv_samsung, visionos, web) asks it, and not only
+	// when TV came back short (owner decision, 2026-12-17: match upstream
+	// now, while nothing fails for the lack of it). Its copies stay in the
+	// last-resort tier (the AuthLevel block in types.go), so it supplies
+	// only the streams no other client listed. The chain below reads this
+	// answer instead of asking again. Not on a waiting-room verdict, like
+	// the chain (owner decision O-I). To stop asking, delete this block:
+	// the chain then asks visionos itself, as it did before.
+	vosPrefetch := &cookielessPrefetch{clientName: constants.VisionOSClient.ClientName}
+	if !waitingRoom {
+		vos, vosErr := tally.note(p.fetchWithCookielessClient(ctx, videoID, wp.Ytcfg.VisitorData, constants.VisionOSClient))
+		level := extractionStateFrom(ctx).noteVisionOS(vos, vosErr)
+		vosPrefetch.result, vosPrefetch.err = vos, vosErr
+		if vosErr != nil {
+			p.logger.Debug("[PlayerApi] visionos failed (public)", slog.String("error", vosErr.Error()))
+		} else if vos != nil {
+			stampManifestSources(vos, "visionos")
+			collectFormats(&formatPool, vos.Formats, "visionos", level)
+			vosPrefetch.pooled = true
+			p.logger.Debug("[PlayerApi] visionos result (public)",
+				"client", constants.VisionOSClient.ClientName,
+				"formats", len(vos.Formats),
+				"urllessFormats", vos.FormatDiag.URLlessFormats,
+				"sabrForced", vos.FormatDiag.SabrForced,
+				"streamStatus", vos.StreamStatus,
+				"playability", string(vos.PlayabilityError))
+		}
+	}
+
 	// Try web_embedded for age-restricted content (public path): on TV's
 	// verdict, or the watch page's when TV failed at the HTTP level
 	// (ageGateRetryWitness). Before, a TV refused with a 403 or a 5xx left
@@ -1200,8 +1234,9 @@ func (p *PlayerAPI) GetVideoInfoPublic(ctx context.Context, videoID string) (*Vi
 	// clients below can find formats that do not exist yet.
 	if !waitingRoom && (result.PlayabilityError == PlayabilityLoginRequired || len(result.Formats) == 0 || !hasAdequateFormats(result)) {
 		// VISIONOS first, ANDROID_VR second — same rationale as the
-		// authenticated path's cookieless fallback chain.
-		if cfResult := p.tryCookielessFallbacks(ctx, videoID, wp.Ytcfg.VisitorData, &formatPool, tally, vrPrefetch); cfResult != nil {
+		// authenticated path's cookieless fallback chain. VISIONOS's answer
+		// is the one taken above.
+		if cfResult := p.tryCookielessFallbacks(ctx, videoID, wp.Ytcfg.VisitorData, &formatPool, tally, vrPrefetch, vosPrefetch); cfResult != nil {
 			mergeWatchPageMetadata(cfResult, wpParsed)
 			cfResult.Formats = deduplicateFormats(ctx, formatPool)
 			return p.finishExtraction(ctx, cfResult, wp, videoID, tally, wpParsed)
@@ -1564,10 +1599,11 @@ type cookielessPrefetch struct {
 //
 // tally counts the video-ID mismatches this chain contributes, so a
 // cascade in which EVERY client was served a substitute can be reported
-// as the IP block it is rather than as "no formats". prefetched, when
-// non-nil, supplies one client's result instead of fetching it — its attempt
-// was already counted in the tally by the caller that made it.
-func (p *PlayerAPI) tryCookielessFallbacks(ctx context.Context, videoID, visitorData string, formatPool *[]Format, tally *mismatchTally, prefetched *cookielessPrefetch) *VideoInfo {
+// as the IP block it is rather than as "no formats". prefetched supplies a
+// client's result instead of fetching it, one record per client (a nil one
+// is ignored) — its attempt was already counted in the tally by the caller
+// that made it.
+func (p *PlayerAPI) tryCookielessFallbacks(ctx context.Context, videoID, visitorData string, formatPool *[]Format, tally *mismatchTally, prefetched ...*cookielessPrefetch) *VideoInfo {
 	var chosen *VideoInfo
 	// kidsRefused: one of the two answered UNPLAYABLE or ERROR, upstream's
 	// _is_unplayable / _is_error_response, the refusal a made-for-kids video
@@ -1587,8 +1623,11 @@ func (p *PlayerAPI) tryCookielessFallbacks(ctx context.Context, videoID, visitor
 		// slot is the caller's prefetch for THIS client, in either direction:
 		// an answer to reuse, or an empty record to fill.
 		var slot *cookielessPrefetch
-		if prefetched != nil && prefetched.clientName == fb.client.ClientName {
-			slot = prefetched
+		for _, pf := range prefetched {
+			if pf != nil && pf.clientName == fb.client.ClientName {
+				slot = pf
+				break
+			}
 		}
 		if slot != nil && (slot.result != nil || slot.err != nil) {
 			fbResult, fbErr, alreadyPooled = slot.result, slot.err, slot.pooled
@@ -1755,7 +1794,7 @@ func (p *PlayerAPI) fetchWithEmbedded(ctx context.Context, videoID string, ytcfg
 	var embedResult *EmbedPageResult
 	if fetchEmbedPage {
 		var err error
-		embedResult, err = FetchEmbedPage(ctx, videoID, p.embedPageCookieHeader())
+		embedResult, err = FetchEmbedPage(ctx, videoID, p.embedPageCookieHeader(ctx))
 		if err == nil {
 			// Kept only when the page was fetched with the jar's session
 			// (embedPageCookieHeader): the store reads that off the request.
@@ -1786,10 +1825,12 @@ func (p *PlayerAPI) fetchWithEmbedded(ctx context.Context, videoID string, ytcfg
 	// YouTube refuses every video ("This video is unavailable. Error code:
 	// 152 - 18", measured 2026-12-17 with the watch page's id in either
 	// place). Upstream never meets the case: its cookie jar carries the
-	// watch page's visitor cookie to the embed page, so the two pages state
-	// one visitor. A signed-out extraction here reads each page with the
-	// consent pair alone, and each is served to a visitor of its own. The
-	// copy keeps the extraction's ytcfg as it was.
+	// watch page's cookies to the embed page, so the two pages state one
+	// visitor. So does a signed-out cascade here (embedPageCookieHeader),
+	// and this is then no change at all; it decides where the pages still
+	// disagree: a watch page that set no cookies or was not fetched, the
+	// status probe's escalation, which reads no watch page. The copy keeps
+	// the extraction's ytcfg as it was.
 	if v := embedPageVisitor(embedCfg); v != "" && (ytcfg == nil || ytcfg.VisitorData != v) {
 		own := YtcfgData{}
 		if ytcfg != nil {
@@ -1888,7 +1929,17 @@ func embedPageVisitor(cfg *YtcfgData) string {
 // (owner decision D24, 2026-10-31): the page cookies when the jar is signed
 // in — its session, with an English PREF, as yt-dlp's cookiejar sends the
 // session on this page as on every other request (_download_ytcfg goes out
-// through the same jar) — and otherwise the consent and language pair alone.
+// through the same jar) — and otherwise the consent and language pair, with
+// the cookies the extraction's own watch page set behind it (ctx's
+// extractionState, noted by the public cascade): YouTube then serves the
+// embed page to the watch page's visitor, as it does to yt-dlp, whose jar
+// holds them, and the page's encryptedHostFlags are issued to the visitor
+// the call and its tokens name. Measured 2026-12-17: with every cookie the
+// watch page set the embed page states that page's visitor; with the consent
+// pair alone, or with VISITOR_INFO1_LIVE alone, a new one. Outside a cascade
+// (the status probe's escalation, a client's config page) it is the pair
+// alone, and the call goes out as the embed page's own visitor
+// (embedPageVisitor).
 // Signed in is HasAuthCookies, the predicate that sends an extraction down
 // the authenticated cascade (Service.GetVideoInfo) and the status probe's
 // escalation to the authenticated TV probe, so the age-gate retry of the
@@ -1899,11 +1950,36 @@ func embedPageVisitor(cfg *YtcfgData) string {
 // path, so an account's embed page was read signed out — flags for a viewer
 // the player call, which carries the jar's cookies (GenerateAPIHeaders), is
 // not.
-func (p *PlayerAPI) embedPageCookieHeader() string {
+func (p *PlayerAPI) embedPageCookieHeader(ctx context.Context) string {
 	if p.auth.HasAuthCookies() {
 		return p.auth.PageCookieHeader()
 	}
-	return p.auth.ConsentCookieHeader()
+	h := p.auth.ConsentCookieHeader()
+	if c := extractionStateFrom(ctx).watchPageCookieFragment(); c != "" {
+		h += "; " + c
+	}
+	return h
+}
+
+// noteWatchPageCookies records the cookies the signed-out cascade's watch
+// page set, for the embed page fetch of the same extraction. Safe on a nil
+// state.
+func (s *extractionState) noteWatchPageCookies(fragment string) {
+	if s != nil && fragment != "" {
+		s.watchPageCookies.Store(&fragment)
+	}
+}
+
+// watchPageCookieFragment is what noteWatchPageCookies recorded; "" outside
+// a cascade and where the page set none.
+func (s *extractionState) watchPageCookieFragment() string {
+	if s == nil {
+		return ""
+	}
+	if c := s.watchPageCookies.Load(); c != nil {
+		return *c
+	}
+	return ""
 }
 
 // innertubeErrorDetailMax bounds what a failure message may quote back from

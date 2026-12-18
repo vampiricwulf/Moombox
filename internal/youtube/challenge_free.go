@@ -186,9 +186,9 @@ func (s *extractionState) noteVisionOS(info *VideoInfo, err error) int {
 // rankJSLess is finishExtraction's JS-less step, a no-op while the player's
 // JS challenges can be solved. It marks info JSLess, for the worker's
 // "formats may be missing" warning; asks visionos, for a playable stream that is
-// not still upcoming, where the cascade did not (the public cascade asks
-// the cookieless chain only when TV was inadequate, the authenticated one
-// only when web_creator was), merging its copies at AuthLevelVisionOSJSLess
+// not still upcoming, where the cascade did not (the public cascade asks it
+// beside TV on all but a waiting room, the authenticated one only when
+// web_creator was inadequate), merging its copies at AuthLevelVisionOSJSLess
 // (MergeFormatPool), so they win their streams; and replaces an HLS master
 // whose URL carries an n with visionos's, which carries none. A master is
 // not added where the extraction found none: that would change which

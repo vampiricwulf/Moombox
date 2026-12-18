@@ -110,7 +110,9 @@ func (p *PlayerAPI) clientConfig(ctx context.Context, client constants.YouTubeCl
 
 	cookieHeader := constants.SignedOutYouTubePageCookie
 	if p.auth != nil {
-		cookieHeader = p.embedPageCookieHeader()
+		// Without an extraction's watch-page cookies: the page is kept
+		// across extractions, so it is no one visitor's.
+		cookieHeader = p.embedPageCookieHeader(context.Background())
 	}
 	body, reply, err := fetchClientConfigPage(ctx, client.ConfigPage, client.UserAgent, cookieHeader)
 	var cfg *YtcfgData

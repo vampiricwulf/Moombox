@@ -317,7 +317,9 @@ func TestAgeGateRetryWitness(t *testing.T) {
 // answers "This video is unavailable. Error code: 152 - 18" to every video
 // (measured 2026-12-17: refused with the watch page's id in either place,
 // served with the page's own). In yt-dlp the two are one visitor, because
-// its cookie jar carries the watch page's visitor cookie to the embed page.
+// its cookie jar carries the watch page's cookies to the embed page, as the
+// public cascade now does (TestSignedOutEmbedPageIsReadAsTheWatchPagesVisitor);
+// this rule is for the pages that disagree all the same.
 // A page that states no visitor leaves the call on the extraction's.
 //
 // Mutants: the header left on the extraction's visitor (the first row's

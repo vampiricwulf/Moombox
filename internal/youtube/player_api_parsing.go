@@ -415,6 +415,9 @@ type extractionState struct {
 	live   playbackLiveFlags
 	// jsl is the extraction's JS-less ranking state (challenge_free.go).
 	jsl jslessState
+	// watchPageCookies is the cookies the signed-out cascade's watch page
+	// set (WatchPageResult.setCookies), for its embed page fetch.
+	watchPageCookies atomic.Pointer[string]
 	// langs is the extraction's language_map, each language the first a
 	// parsed response stated (noteAudioLanguages); finishExtraction stamps
 	// it as VideoInfo.AudioLanguages.

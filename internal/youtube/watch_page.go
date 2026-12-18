@@ -173,6 +173,11 @@ type WatchPageResult struct {
 	// cookie store (Auth.OfferReply). It holds the cookies the page renewed
 	// behind a pointer and prints as counts (cookies.YouTubeReply).
 	reply cookies.YouTubeReply
+	// setCookies is the cookies the page's reply set, as a Cookie header
+	// fragment (replySetCookies). A signed-out extraction sends them with
+	// the embed page's fetch, so YouTube serves both pages to one visitor
+	// (PlayerAPI.embedPageCookieHeader). Never logged.
+	setCookies string
 
 	Ytcfg *YtcfgData
 	// FetchedAt is when this page's bytes arrived. It is what bounds the age
@@ -278,6 +283,7 @@ func FetchWatchPage(ctx context.Context, videoID string, cookieHeader string) (*
 		headers["Cookie"] = cookieHeader
 	}
 
+	ctx, setCookies := withSetCookieSink(ctx)
 	body, reply, err := fetchYouTubePage(ctx, "watch page", url, 30*time.Second, headers, utils.MaxFetchBodySize)
 	if err != nil {
 		return nil, err
@@ -303,6 +309,7 @@ func FetchWatchPage(ctx context.Context, videoID string, cookieHeader string) (*
 
 	return &WatchPageResult{
 		reply:                reply.From("watch page", pageReplyClient, replyVerdict(sessionAuth)),
+		setCookies:           setCookies.pairs,
 		Ytcfg:                ytcfg,
 		FetchedAt:            fetchedAt,
 		SessionAuth:          sessionAuth,
