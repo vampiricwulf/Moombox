@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -1554,6 +1555,25 @@ func isSubstitution(err error) bool {
 	return errors.As(err, &mismatch)
 }
 
+// couldNotConnect reports whether a probe's error is a failure to reach the
+// host at all: its name did not resolve, or the dial failed. A timeout, a cut
+// answer and anything YouTube said are not: those are one call's failure, and
+// another client may still answer. An inconclusive status probe is never one,
+// whatever its escalation met, since ANDROID_VR answered.
+func couldNotConnect(err error) bool {
+	if err == nil {
+		return false
+	}
+	if _, ok := errors.AsType[*youtube.StatusProbeInconclusiveError](err); ok {
+		return false
+	}
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
+		return true
+	}
+	op, ok := errors.AsType[*net.OpError](err)
+	return ok && op.Op == "dial"
+}
+
 // tvEscalationAsked reports whether a cookieless status probe already made
 // the call hop 2 would: its signed-in escalation, the authenticated TV probe
 // (youtube.StatusProbeEscalationTVAuth), asked once inside ProbeVideoStatus —
@@ -1609,13 +1629,18 @@ func probeIsSelectable(info *youtube.VideoInfo) bool {
 // auth-walled stream whose TV client started failing would have lost quality
 // monitoring for the rest of the broadcast, silently).
 //
-// TWO errors are exceptions. A cancelled context: the cascade cannot succeed
+// THREE errors are exceptions. A cancelled context: the cascade cannot succeed
 // during a shutdown race, so nothing is bought there. And a substitution
 // (*youtube.VideoIDMismatchError, isSubstitution): it ends the tick at the hop
 // that saw it — no hop 2 after a hop-1 mismatch, no cascade after either —
 // because a substitute is an IP-level positive signal that the cascade can
 // only repeat seven more times against a server that is already blocking this
 // address (close-review Finding 1; it was an ordinary error here until then).
+//
+// And a probe that could not connect (couldNotConnect): it ends the tick at
+// the hop that saw it too, because the later hops and all of the cascade's
+// clients ask the same host, and an outage otherwise spent a tick's worth of
+// time failing each of them on the same lookup.
 //
 // At most ONE cascade per tick, always — never a loop, never a retry ladder.
 // The worst case a tick can cost is therefore probe + hop + cascade, i.e. two
@@ -1667,7 +1692,7 @@ func probeVideoInfo(ctx context.Context, yt youtubeProbeClient, videoID string, 
 			"dashManifest", info.DashManifestURL != "")
 		return info, nil
 	}
-	if isSubstitution(err) {
+	if isSubstitution(err) || couldNotConnect(err) {
 		return nil, err
 	}
 	probeErr := err
@@ -1697,7 +1722,7 @@ func probeVideoInfo(ctx context.Context, yt youtubeProbeClient, videoID string, 
 				"dashManifest", hopInfo.DashManifestURL != "")
 			return hopInfo, nil
 		}
-		if isSubstitution(hopErr) {
+		if isSubstitution(hopErr) || couldNotConnect(hopErr) {
 			return nil, hopErr
 		}
 		if probeErr == nil {

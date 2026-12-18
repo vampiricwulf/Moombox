@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"testing"
 
 	"github.com/vampiricwulf/Moombox/internal/youtube"
@@ -468,3 +470,69 @@ func (r *recordingProbeLogger) Debug(msg string, args ...any) {
 func (r *recordingProbeLogger) Info(string, ...any)  {}
 func (r *recordingProbeLogger) Warn(string, ...any)  {}
 func (r *recordingProbeLogger) Error(string, ...any) {}
+
+// TestProbeVideoInfoBuysNothingWhenTheProbeCouldNotConnect: a probe that never
+// reached YouTube (the name did not resolve, the dial failed) ends the tick.
+// Every later hop and every client of the cascade asks the same host, so on a
+// two-minute outage the cascade spent some 80 s failing seven clients on the
+// same lookup, each tick. Only a failure to connect ends it: a timeout or a
+// cut answer still buys the cascade (TestProbeVideoInfoFallsBackToTheCascadeOnAProbeError).
+func TestProbeVideoInfoBuysNothingWhenTheProbeCouldNotConnect(t *testing.T) {
+	dns := &url.Error{Op: "Post", URL: "https://www.youtube.com/youtubei/v1/player", Err: &net.OpError{
+		Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "www.youtube.com", IsNotFound: true},
+	}}
+	dial := &url.Error{Op: "Post", URL: "https://www.youtube.com/youtubei/v1/player", Err: &net.OpError{
+		Op: "dial", Net: "tcp", Err: errors.New("connectex: a socket operation was attempted to an unreachable network"),
+	}}
+	read := &url.Error{Op: "Post", URL: "https://www.youtube.com/youtubei/v1/player", Err: &net.OpError{
+		Op: "read", Net: "tcp", Err: errors.New("wsarecv: connection reset"),
+	}}
+
+	for _, tc := range []struct {
+		name           string
+		requiresAuth   bool
+		cookied        bool
+		probeErr       error
+		probeInfo      *youtube.VideoInfo
+		authErr        error
+		wantAuth       int
+		wantFull       int
+		wantSelectable bool
+	}{
+		{name: "the name did not resolve", probeErr: dns},
+		{name: "the dial failed", probeErr: dial},
+		{name: "signed in: no cookied hop either", cookied: true, probeErr: dns},
+		{name: "the auth-walled probe could not connect", requiresAuth: true, cookied: true, authErr: dns, wantAuth: 1},
+		{name: "the cookied hop could not connect", cookied: true, probeInfo: &youtube.VideoInfo{}, authErr: dns, wantAuth: 1},
+		{name: "wrapped", probeErr: fmt.Errorf("probe: %w", dns)},
+		{name: "a cut answer still buys the cascade", probeErr: read, wantFull: 1, wantSelectable: true},
+		{name: "a refusal that reached YouTube still buys the cascade",
+			probeErr: &youtube.StatusProbeInconclusiveError{EscalationErr: dns}, wantFull: 1, wantSelectable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeProbeClient{
+				hasCookies:   tc.cookied,
+				probeErr:     tc.probeErr,
+				probeInfo:    tc.probeInfo,
+				probeAuthErr: tc.authErr,
+				fullInfo:     selectable("cascade"),
+			}
+			info, err := probeVideoInfo(context.Background(), f, "vid", tc.requiresAuth, nil)
+			if f.full != tc.wantFull {
+				t.Errorf("GetVideoInfo called %d times, want %d", f.full, tc.wantFull)
+			}
+			if f.probeAuth != tc.wantAuth {
+				t.Errorf("ProbeVideoStatusAuthenticated called %d times, want %d", f.probeAuth, tc.wantAuth)
+			}
+			if tc.wantSelectable {
+				if err != nil || info == nil || info.Title != "cascade" {
+					t.Fatalf("info, err = %v, %v; want the cascade's answer", info, err)
+				}
+				return
+			}
+			if _, ok := errors.AsType[*net.OpError](err); !ok {
+				t.Fatalf("err = %v; want the probe's own connection error", err)
+			}
+		})
+	}
+}
