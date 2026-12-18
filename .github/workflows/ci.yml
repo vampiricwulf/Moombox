@@ -368,7 +368,7 @@ jobs:
   test:
     name: ${{ matrix.flavour }} (${{ matrix.shard }})
     runs-on: ${{ matrix.flavour == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.flavour == 'race' && 20 || 15 }}
     strategy:
       fail-fast: false
       matrix:
@@ -575,20 +575,23 @@ jobs:
         # compiling and queueing ahead of a binary's start: room to spare on
         # a warm cache, so the dump lands before the step is cut off unless
         # a cold one holds a binary back longer than that. It is still more
-        # than twice the slowest binary's run on any runner
-        # (internal/worker on windows, 205 s at worst). Under
+        # than twice the slowest binary's run on the linux and windows
+        # runners (internal/worker on windows, 205 s at worst). The race
+        # flavour gets 12 minutes, and its step and job five more: its
+        # internal/worker binary runs 310 to 413 s, and at 7 minutes a slow
+        # runner cut a healthy run off (run 50345074329). Under
         # -race, a test that budgets allocations or fits its probe inside
         # one wall-clock second either widens its gate or skips (each such
         # package's raceEnabled constant): the detector's instrumentation is
         # not the code it budgets, and the linux flavour still runs it.
-        timeout-minutes: 11
+        timeout-minutes: ${{ matrix.flavour == 'race' && 16 || 11 }}
         run: |
           pkgs=$(bash .github/scripts/test-shard.sh "$FLAVOUR/$SHARD")
           echo "::group::$FLAVOUR/$SHARD: $(grep -c . <<<"$pkgs") package(s)"
           echo "$pkgs"
           echo "::endgroup::"
           flags=(-count=1 -timeout=7m)
-          if [ "$FLAVOUR" = race ]; then flags+=(-race); fi
+          if [ "$FLAVOUR" = race ]; then flags=(-count=1 -timeout=12m -race); fi
           # shellcheck disable=SC2086 # one import path per line, no spaces
           go test "${flags[@]}" $pkgs
 
