@@ -15,7 +15,7 @@
 # take most of a job on their own (internal/worker is the longest everywhere);
 # a flavour names only the shards that would otherwise push its rest past
 # about two minutes on a 4-vCPU runner, so linux names one and windows four.
-# web is a shard of several: its packages take 10 to 45 s each, about a minute
+# web is a shard of several: its packages take 8 to 45 s each, about a minute
 # side by side on four CPUs, and would lengthen rest, which only worker
 # outlasts. The two halves of the script worker, internal/jshost and
 # internal/jsworker, are both in it for that reason; neither needs the other.
