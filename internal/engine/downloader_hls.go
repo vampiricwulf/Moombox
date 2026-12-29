@@ -638,7 +638,7 @@ func (d *SegmentDownloader) runHlsLoop(ctx context.Context) error {
 			if segErr != nil {
 				// HLS 403s commonly indicate cipher rotation or POT expiry.
 				// Fire OnCipherFailure once per downloader so the strategy can
-				// invalidate cipher / POT / visitor-data caches; the next
+				// report the link and drop POT / visitor-data caches; the next
 				// orchestrator-driven refresh (quality monitor, stream-status
 				// escalation) will then rebuild the variant URL with fresh
 				// values. Mirrors the DASH path; HLS variant URL has POT in

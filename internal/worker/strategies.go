@@ -24,9 +24,9 @@ type StrategyDeps struct {
 	// none, only a URL that carries neither can be resolved.
 	Solver cipher.Solver
 
-	// Players keeps the files of YouTube's players, and what was made from
-	// them. A strategy needs it for one thing: to drop those of the player
-	// whose URLs are refused (invalidate403Caches).
+	// Players keeps the scripts of YouTube's players, and what was learned
+	// from them. A strategy needs it for one thing: to say which player's URL
+	// was refused (invalidate403Caches).
 	Players *cipher.Players
 
 	// PotProvider mints PO tokens for GVS (Google Video Server) requests.

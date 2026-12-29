@@ -33,8 +33,8 @@ import (
 // handleGoneError never refresh for one, and moonarchive renews its access
 // only on a 403 (_dash.py) — and on a stream past YouTube's ~120 h window,
 // where every forced part's sq=0 answers 410, two refreshes per part per
-// rebuild bought nothing but player-response round trips and wipes of the
-// shared cipher solver.
+// rebuild bought nothing but player-response round trips and cost every other
+// job its tokens.
 const initForbiddenAttempts = 3
 
 // fetchInitSegment fetches an init segment — a manifest Initialization, or the
@@ -62,7 +62,7 @@ func (d *SegmentDownloader) fetchInitSegment(ctx context.Context, segURL string,
 		}
 		// Cancel() sets a flag the sleep does not see; a downloader that is
 		// stopping must not spend a player-response round trip and a mint —
-		// and wipe the cipher solver its sibling shares — on a retry that
+		// and the tokens that it shares with others — on a retry that
 		// will never be sent (fetchSegmentWithRetry's loop top would refuse
 		// it). fetchSegmentWithRetry refreshes before its sleep and checks at
 		// its loop top; this refreshes after the sleep, so it checks here.
