@@ -16,6 +16,7 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/jobstate"
 	"github.com/vampiricwulf/Moombox/internal/stats"
 	"github.com/vampiricwulf/Moombox/internal/ytdlpplugin"
+	"github.com/vampiricwulf/Moombox/internal/ythelper"
 )
 
 // FocusPanel identifies which panel is focused.
@@ -559,12 +560,10 @@ type ConnectivityMsg struct {
 	Online bool
 }
 
-// SidecarStatusMsg is sent when the BotGuard sidecar's liveness changes.
-// A plain bool by design: internal/tui must not import internal/bgutils, so
-// cmd/moombox's wiring projects sidecar.Health onto this and nothing else
-// crosses the boundary.
-type SidecarStatusMsg struct {
-	Healthy bool
+// HelperWarningMsg is sent when the YouTube helper's warning changes: what
+// cannot be made any more, or ythelper.WarnNone when all is well again.
+type HelperWarningMsg struct {
+	Warning ythelper.Warning
 }
 
 // chordWindow is how long an armed chord waits for its next key: the second
@@ -1171,15 +1170,12 @@ func (a *App) SetInternalToken(token string) {
 	a.internalToken = token
 }
 
-// SetSidecarDown seeds the status bar's BotGuard sidecar alert before Run.
-//
-// The subscription in cmd/moombox carries every later transition through
-// SidecarStatusMsg, but its immediate first snapshot lands before tui.Run has
-// stored the program, and Send is a no-op until then. The state that already
-// exists at TUI start therefore has to come in through the model, like every
-// other pre-run Set* on this type.
-func (a *App) SetSidecarDown(down bool) {
-	a.statusBar.sidecarDown = down
+// SetHelperWarning applies the YouTube helper's warning to the status bar:
+// before Run as the seed (Send is a no-op until then, so a warning that
+// already stands has to come in through the model), and for every
+// HelperWarningMsg after.
+func (a *App) SetHelperWarning(w ythelper.Warning) {
+	a.statusBar.helperWarning = w
 }
 
 // SetCookieStatus applies both platforms' cookie badges and which platforms
@@ -1218,8 +1214,8 @@ func (a *App) SetAdmissionHolds(h jobstate.AdmissionHolds) {
 // with no network goes offline there), long before cmd/moombox subscribes —
 // and OnStateChange replays nothing, while the monitor stays offline and so
 // fires nothing more until the network returns. The state that already
-// exists at TUI start therefore comes in through the model, as the sidecar
-// chip's does.
+// exists at TUI start therefore comes in through the model, as the YouTube
+// helper's warning does.
 func (a *App) SetOffline(offline bool) {
 	a.statusBar.offline = offline
 }

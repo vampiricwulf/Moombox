@@ -1339,6 +1339,75 @@ export function failingChannel(channelMonitors, platform, channelId) {
   return Object.hasOwn(found, channelId) ? found[channelId] : null;
 }
 
+// ── The YouTube helper ───────────────────────────────────────────────────────
+// Whether YouTube tokens and signatures can still be made, from the
+// `youtubeHelper` field of GET /api/status: {tokens, signatures}, each
+// {failing, reason, since, nextCheck}. Derived on every draw, never stored.
+
+/**
+ * youtubeHelperWarning is Go's ythelper.Status.Warning, compared with it over
+ * web/tests/fixtures/youtube-helper-parity.json: which warning a status calls
+ * for. A server that does not send the field has no opinion, which is no
+ * warning.
+ * @param {object|null|undefined} status what GET /api/status answers
+ * @returns {""|"tokens"|"signatures"|"both"}
+ */
+export function youtubeHelperWarning(status) {
+  const tokens = status?.youtubeHelper?.tokens?.failing === true;
+  const signatures = status?.youtubeHelper?.signatures?.failing === true;
+  if (tokens && signatures) return "both";
+  if (tokens) return "tokens";
+  return signatures ? "signatures" : "";
+}
+
+/** What suffers without signatures: the webhooks say it in the same words. */
+const WITHOUT_SIGNATURES = "Most YouTube downloads may fail or use lower quality until this clears.";
+
+/** Each warning's label in the status bar, and what suffers while it stands. */
+const YOUTUBE_HELPER_WARNINGS = Object.freeze({
+  tokens: {
+    label: "YouTube tokens failing",
+    suffers: "Some YouTube downloads, such as members-only and age-restricted videos, may fail until this clears.",
+  },
+  signatures: { label: "YouTube signatures failing", suffers: WITHOUT_SIGNATURES },
+  both: { label: "YouTube helper failing", suffers: WITHOUT_SIGNATURES },
+});
+
+/**
+ * youtubeHelperAlert is the warning as the status bar shows it, null for
+ * none: its label, and a hover text of one line each for what suffers, the
+ * reason, and when Moombox checks again. With both failing that is each
+ * reason, once if they are the same, and the earlier check. A check that is
+ * due but has to wait (offline, a rate-limit hold) leaves a time behind that
+ * has passed, so only a time ahead is given.
+ *
+ * A reason is an error's text and comes from outside: insert the hover text as
+ * text, never as markup.
+ * @param {object|null|undefined} status what GET /api/status answers
+ * @param {number} [nowMs]
+ * @returns {{label: string, title: string}|null}
+ */
+export function youtubeHelperAlert(status, nowMs = Date.now()) {
+  const warning = youtubeHelperWarning(status);
+  if (!warning) return null;
+  const { label, suffers } = YOUTUBE_HELPER_WARNINGS[warning];
+  const helper = status.youtubeHelper;
+  const failing = warning === "both" ? [helper.tokens, helper.signatures] : [helper[warning]];
+
+  const lines = [suffers];
+  // Two different reasons need a name each; one, or one shared by both, does not.
+  const reasons = [...new Set(failing.map((state) => state.reason))];
+  const names = reasons.length > 1 ? ["Tokens", "Signatures"] : ["Reason"];
+  names.forEach((name, i) => {
+    if (reasons[i]) lines.push(`${name}: ${reasons[i]}`);
+  });
+  const checks = failing.map((state) => Date.parse(state.nextCheck || "")).filter((ms) => ms > nowMs);
+  lines.push(checks.length
+    ? `Moombox checks again at ${formatAttemptTime(Math.min(...checks), nowMs)}.`
+    : "Moombox checks again by itself.");
+  return { label, title: lines.join("\n") };
+}
+
 // ── Channel removal ──────────────────────────────────────────────────────────
 // Removing a channel asks what to do with its jobs (W25-09, owner decision).
 // The confirmation counts them — GET /api/config/channels/{id}/removal — and

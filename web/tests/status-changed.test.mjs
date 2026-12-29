@@ -1,6 +1,6 @@
 // The status_changed frame (owner ruling R2-D1). Cookie badges, the re-login
-// warning and the "sidecar down" alert were drawn only from the status read
-// at page load or on a WebSocket reconnect, so a tab left open for days kept
+// warning and the YouTube helper's were drawn only from the status read at
+// page load or on a WebSocket reconnect, so a tab left open for days kept
 // showing them as they were then. The server now sends a frame with no
 // payload when any of them changes, and the tab reads GET /api/status again.
 import { test, after } from "node:test";
@@ -23,24 +23,30 @@ const reads = (h) => h.http.matching("/api/status", "GET").filter((c) => c.url =
 const nudge = (h) => h.app.handleMessage({ type: "status_changed", payload: null });
 const settle = async (h) => { for (let i = 0; i < 4; i++) await h.flush(); };
 
-// Mutant: no status_changed case in handleMessage — the alert stays up after
-// the sidecar recovered, and the re-login warning never appears.
-test("status_changed re-reads the status: the sidecar alert clears and a re-login warning appears", { skip }, async () => {
+// The status's youtubeHelper field while tokens fail and while all is well,
+// and the warning that is drawn for the first.
+const FAILING = { tokens: { failing: true, reason: "no answer" }, signatures: { failing: false } };
+const WELL = { tokens: { failing: false }, signatures: { failing: false } };
+const HELPER_WARNING = /YouTube tokens failing/;
+
+// Mutant: no status_changed case in handleMessage — the helper's warning stays
+// up after the helper recovered, and the re-login warning never appears.
+test("status_changed re-reads the status: the helper's warning clears and a re-login warning appears", { skip }, async () => {
   let status = {
     activePlatforms: { youtube: true, twitch: true },
-    botguardSidecar: { healthy: false, reason: "stdout EOF", restarts: 0 },
+    youtubeHelper: FAILING,
   };
   const h = await harness.makeApp({ routes: { "GET /api/status": () => status } });
-  assert.match(warnings(h), /PO tokens: sidecar down/);
+  assert.match(warnings(h), HELPER_WARNING);
 
   status = {
-    botguardSidecar: { healthy: true, reason: "", restarts: 1 },
+    youtubeHelper: WELL,
     activePlatforms: { youtube: true, twitch: true }, // the re-login warning is drawn for an active platform only
     autoCookieReloginRequired: { youtube: true, twitch: false },
   };
   nudge(h);
   await settle(h);
-  assert.doesNotMatch(warnings(h), /sidecar down/, "the alert outlived the sidecar's recovery");
+  assert.doesNotMatch(warnings(h), HELPER_WARNING, "the warning outlived the helper's recovery");
   assert.match(warnings(h), /YT: Re-login/, "the re-login flag raised after the page loaded is not shown");
 });
 
@@ -89,11 +95,11 @@ test("a status answer that is no longer the newest read's is dropped", { skip },
   const newer = h.app.loadStatus();
   await settle(h);
   const [answerOlder, answerNewer] = held.pending;
-  answerNewer({ botguardSidecar: { healthy: true, reason: "", restarts: 1 } });
+  answerNewer({ youtubeHelper: WELL });
   await newer;
-  answerOlder({ botguardSidecar: { healthy: false, reason: "stdout EOF", restarts: 0 } });
+  answerOlder({ youtubeHelper: FAILING });
   await older;
-  assert.doesNotMatch(warnings(h), /sidecar down/, "the late answer of the older read was drawn");
+  assert.doesNotMatch(warnings(h), HELPER_WARNING, "the late answer of the older read was drawn");
 });
 
 // The frame's read takes only what the frame is about. Mutant: the frame
@@ -106,18 +112,19 @@ test("a status_changed read does not write over state that has frames of its own
   await settle(h);
   const newer = { diskCritical: true };
   h.app.handleMessage({ type: "admission_holds", payload: newer });
-  held.pending.shift()({ admissionHolds: { diskCritical: false }, botguardSidecar: { healthy: false, reason: "stdout EOF", restarts: 0 }, activePlatforms: { youtube: true } });
+  held.pending.shift()({ admissionHolds: { diskCritical: false }, youtubeHelper: FAILING, activePlatforms: { youtube: true } });
   await settle(h);
-  assert.match(warnings(h), /sidecar down/, "the frame's read was not applied at all");
+  assert.match(warnings(h), HELPER_WARNING, "the frame's read was not applied at all");
   assert.equal(h.app.admissionHolds, newer, "the read's older snapshot replaced the frame's holds");
 });
 
 // Mutant: Recheck's answer not taking a number — the frame's read, asked for
 // before the recheck and answered after it, draws its older verdict over the
-// recheck's. The recheck says nothing about the sidecar, so that half of the
-// read is still applied. Mutant: one number for both halves — the sidecar
-// alert the frame was sent for never appears, and no second frame follows.
-test("a status read in flight does not draw over a recheck that answered meanwhile, and keeps its sidecar half", { skip }, async () => {
+// recheck's. The recheck says nothing about the YouTube helper, so that half
+// of the read is still applied. Mutant: one number for both halves — the
+// helper's warning the frame was sent for never appears, and no second frame
+// follows.
+test("a status read in flight does not draw over a recheck that answered meanwhile, and keeps its helper half", { skip }, async () => {
   const held = heldStatus({});
   const h = await harness.makeApp({
     routes: {
@@ -136,17 +143,17 @@ test("a status read in flight does not draw over a recheck that answered meanwhi
   held.pending.shift()({
     activePlatforms: { youtube: true },
     cookieStatus: { checked: true, isAuthenticated: false },
-    botguardSidecar: { healthy: false, reason: "stdout EOF", restarts: 0 },
+    youtubeHelper: FAILING,
   });
   await settle(h);
   assert.equal(h.app.cookieStatus, fromRecheck);
-  assert.match(warnings(h), /sidecar down/, "the read's sidecar half was dropped with its cookie half");
+  assert.match(warnings(h), HELPER_WARNING, "the read's helper half was dropped with its cookie half");
 });
 
-// Mutant: the sidecar half applied with no number at all — a frame's read,
+// Mutant: the helper half applied with no number at all — a frame's read,
 // asked for before a full status load and answered after it, draws its older
-// health over the newer.
-test("a frame's read that answers after a newer status load does not draw its older sidecar health", { skip }, async () => {
+// state over the newer.
+test("a frame's read that answers after a newer status load does not draw its older helper state", { skip }, async () => {
   const held = heldStatus({});
   const h = await harness.makeApp({ routes: { "GET /api/status": held.route } });
   nudge(h);
@@ -154,11 +161,11 @@ test("a frame's read that answers after a newer status load does not draw its ol
   const newer = h.app.loadStatus();
   await settle(h);
   const [answerFrame, answerLoad] = held.pending;
-  answerLoad({ botguardSidecar: { healthy: true, reason: "", restarts: 1 } });
+  answerLoad({ youtubeHelper: WELL });
   await newer;
-  answerFrame({ botguardSidecar: { healthy: false, reason: "stdout EOF", restarts: 0 } });
+  answerFrame({ youtubeHelper: FAILING });
   await settle(h);
-  assert.doesNotMatch(warnings(h), /sidecar down/);
+  assert.doesNotMatch(warnings(h), HELPER_WARNING);
 });
 
 // Mutant: no deadline — a read that never settles holds the busy latch, and
@@ -204,20 +211,20 @@ test("the reload-after-saving toast is shown once per version", { skip }, async 
 // initial_state frame that carries no status. The badges stayed as they were
 // until the next nudge or a reconnect.
 //
-// Mutant: no onStatusChanged call in the initial_state case — the alert
-// outlives the sidecar's recovery.
+// Mutant: no onStatusChanged call in the initial_state case — the warning
+// outlives the helper's recovery.
 test("a resync snapshot re-reads the status a lost status_changed frame was about", { skip }, async () => {
   let status = {
     activePlatforms: { youtube: true, twitch: true },
-    botguardSidecar: { healthy: false, reason: "stdout EOF", restarts: 0 },
+    youtubeHelper: FAILING,
   };
   const h = await harness.makeApp({ routes: { "GET /api/status": () => status } });
-  assert.match(warnings(h), /PO tokens: sidecar down/);
+  assert.match(warnings(h), HELPER_WARNING);
 
-  status = { ...status, botguardSidecar: { healthy: true, reason: "", restarts: 1 } };
+  status = { ...status, youtubeHelper: WELL };
   h.app.handleMessage({ type: "initial_state", payload: { jobs: [] } });
   await settle(h);
-  assert.doesNotMatch(warnings(h), /sidecar down/, "the snapshot left the badge of a lost nudge in place");
+  assert.doesNotMatch(warnings(h), HELPER_WARNING, "the snapshot left the badge of a lost nudge in place");
 });
 
 // A socket's first snapshot follows onopen's own status read, so it asks for

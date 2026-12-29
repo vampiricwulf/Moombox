@@ -9,6 +9,7 @@ import (
 
 	"github.com/vampiricwulf/Moombox/internal/cookies"
 	"github.com/vampiricwulf/Moombox/internal/database"
+	"github.com/vampiricwulf/Moombox/internal/ythelper"
 )
 
 // Status-bar density tiers, richest to poorest. Both halves of the bar
@@ -142,12 +143,10 @@ type StatusBarModel struct {
 	SelectedCount int
 	// offline indicates that internet connectivity is unavailable.
 	offline bool
-	// sidecarDown indicates that the BotGuard sidecar is not running. An
-	// alert, not a status: while it is down, a signature-ciphered format is
-	// resolved by a learned sig spec or, last, the goja fallback (the
-	// composite solver's order) and a PO token mint fails, once the restart
-	// grace is spent.
-	sidecarDown bool
+	// helperWarning says what cannot be made any more: YouTube tokens,
+	// signatures or both. An alert, not a status: it is ythelper.WarnNone, and
+	// nothing is drawn, while all is well.
+	helperWarning ythelper.Warning
 	// counts is the job tally, recomputed once per SetJobs instead of once
 	// per frame. metricTiers used to call tallyJobs() on every render — one
 	// tally, two passes over the whole job list, at up to 60 frames a second
@@ -351,7 +350,7 @@ func (m *StatusBarModel) SetBackfillStatus(chID, name, tab string, pages int, st
 // The PUBLIC fields are in the key rather than behind an invalidate() call,
 // and so are the two package-internal ones: ShowChordHint and SelectedCount
 // are assigned directly by app_layout.go on every frame, and offline and
-// sidecarDown by app_update.go and app.go. There is no setter to invalidate
+// helperWarning by app_update.go and app.go. There is no setter to invalidate
 // from, and an input that is IN the key re-renders naturally — no writer
 // anywhere can forget to call anything. TestStatusBarCacheKeyCoversEveryInput
 // is the pin that says the list below is complete.
@@ -384,7 +383,7 @@ type statusBarKey struct {
 	showChordHint   bool
 	selectedCount   int
 	offline         bool
-	sidecarDown     bool
+	helperWarning   ythelper.Warning
 }
 
 func (m *StatusBarModel) statusBarKey() statusBarKey {
@@ -414,7 +413,7 @@ func (m *StatusBarModel) statusBarKey() statusBarKey {
 		showChordHint:   m.ShowChordHint,
 		selectedCount:   m.SelectedCount,
 		offline:         m.offline,
-		sidecarDown:     m.sidecarDown,
+		helperWarning:   m.helperWarning,
 	}
 }
 
@@ -626,15 +625,11 @@ func (m *StatusBarModel) renderMetrics(t barTier, counts barJobCounts) string {
 		}
 	}
 
-	// BotGuard sidecar — an alert for the same reason OFFLINE is one: it names
+	// YouTube helper — an alert for the same reason OFFLINE is one: it names
 	// a capability that is GONE, not a number. So it abbreviates instead of
 	// disappearing.
-	if m.sidecarDown {
-		if t >= tierTight {
-			parts = append(parts, statusBarRedStyle.Render("POT"))
-		} else {
-			parts = append(parts, statusBarRedStyle.Render("SIDECAR DOWN"))
-		}
+	if label := helperWarningLabel(m.helperWarning, t); label != "" {
+		parts = append(parts, statusBarRedStyle.Render(label))
 	}
 
 	// Batch selection count — informational; the count itself is the point,
@@ -720,6 +715,24 @@ func (m *StatusBarModel) renderMetrics(t barTier, counts barJobCounts) string {
 		return ""
 	}
 	return strings.Join(parts, " ") + " "
+}
+
+// helperWarningLabel words the YouTube helper's warning, "" for none. It
+// abbreviates at tierTight, as OFFLINE does.
+func helperWarningLabel(w ythelper.Warning, t barTier) string {
+	var full, short string
+	switch w {
+	case ythelper.WarnTokens:
+		full, short = "TOKENS FAILING", "POT"
+	case ythelper.WarnSignatures:
+		full, short = "SIGS FAILING", "SIG"
+	case ythelper.WarnBoth:
+		full, short = "HELPER DOWN", "YT"
+	}
+	if t >= tierTight {
+		return short
+	}
+	return full
 }
 
 // cookieUnknownLabel words the could-not-check badge for one platform.
@@ -1125,7 +1138,7 @@ func (m *StatusBarModel) renderCookieStatus(t barTier, counts barJobCounts) stri
 }
 
 // alerts is the bar's warnings alone, in their shortest form: offline, the
-// sidecar down, a disk warning or hold, and the cookie badges that ask for
+// YouTube helper's, a disk warning or hold, and the cookie badges that ask for
 // something. "" while everything is healthy. The compact layout's status
 // line shows these (App.compactStatusLine).
 func (m *StatusBarModel) alerts() string {

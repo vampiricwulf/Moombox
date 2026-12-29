@@ -22,7 +22,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/vampiricwulf/Moombox/internal/bgutils/sidecar"
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/database"
 	"github.com/vampiricwulf/Moombox/internal/jobfilter"
@@ -33,6 +32,7 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/utils"
 	"github.com/vampiricwulf/Moombox/internal/web"
 	"github.com/vampiricwulf/Moombox/internal/worker"
+	"github.com/vampiricwulf/Moombox/internal/ythelper"
 )
 
 // jobWithStaging wraps a Job with computed staging/segment file presence.
@@ -1899,6 +1899,11 @@ type StatusRouteDeps struct {
 	// from (owner ruling R-H1). channelHealth, the merged list, is unchanged.
 	// The WebSocket's channel_monitors frame pushes each change of the flag.
 	GetChannelMonitors func() any
+	// GetYouTubeHelper is how the making of YouTube tokens and signatures is
+	// doing, sent as the youtubeHelper field: what the dashboard derives its
+	// warning from (youtubeHelperWarning in utils.js). nil leaves the field
+	// out, which the dashboard reads as no opinion.
+	GetYouTubeHelper func() ythelper.Status
 	// GetLatencyBackfill is the latency-mode backfill's derived status
 	// (worker.DownloadWorker.LatencyBackfillStatus, owner ruling RV-20),
 	// served alone at GET /api/latency-backfill: the Settings line beside
@@ -2000,19 +2005,8 @@ func StatusRoute(r chi.Router, deps *StatusRouteDeps) {
 		if deps.GetChannelMonitors != nil {
 			resp["channelMonitors"] = deps.GetChannelMonitors()
 		}
-
-		// BotGuard sidecar liveness. ABSENT (not false) when nothing was ever
-		// published — that is what `[bgutils] use_sidecar = false` looks like,
-		// and a correct config must not paint a warning. Read from the package
-		// snapshot rather than a StatusRouteDeps closure for the same reason
-		// SharedDiskStatus is read that way: the producer is cmd/moombox and
-		// the consumers are both UIs.
-		if h, ok := sidecar.CurrentHealth(); ok {
-			resp["botguardSidecar"] = map[string]any{
-				"healthy":  h.Healthy,
-				"reason":   h.Reason,
-				"restarts": h.Restarts,
-			}
+		if deps.GetYouTubeHelper != nil {
+			resp["youtubeHelper"] = deps.GetYouTubeHelper()
 		}
 
 		jsonResponse(rw, resp)

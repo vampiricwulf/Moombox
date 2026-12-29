@@ -27,6 +27,7 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/web"
 	"github.com/vampiricwulf/Moombox/internal/web/routes"
 	"github.com/vampiricwulf/Moombox/internal/worker"
+	"github.com/vampiricwulf/Moombox/internal/ythelper"
 )
 
 // trimFailureText is what the TUI shows for a Trim Video that failed — on the
@@ -1300,7 +1301,7 @@ func (s *runState) runTUI() {
 	unsubConnTUI := s.connMon.OnStateChange(func(online bool) {
 		app.Send(tui.ConnectivityMsg{Online: online})
 	})
-	// Then seed the state that already exists, as the sidecar chip below
+	// Then seed the state that already exists, as the helper warning below
 	// does. A boot with no network went offline inside initServices
 	// (connMon.Start probes synchronously), before any subscriber existed;
 	// OnStateChange replays nothing and the monitor fires nothing more until
@@ -1322,13 +1323,13 @@ func (s *runState) runTUI() {
 	// that never comes. A process with the sidecar disabled published nothing,
 	// CurrentHealth reports !ok, and the bar stays quiet, which is right.
 	if h, ok := sidecar.CurrentHealth(); ok {
-		app.SetSidecarDown(!h.Healthy)
+		app.SetHelperWarning(helperWarningOf(h))
 	}
 	// Then the subscription for every later transition. Its immediate callback
 	// re-sends the snapshot just seeded; that Send is dropped, which is
 	// harmless — it carries the same value.
 	unsubSidecarTUI := sidecar.SubscribeHealth(func(h sidecar.Health) {
-		app.Send(tui.SidecarStatusMsg{Healthy: h.Healthy})
+		app.Send(tui.HelperWarningMsg{Warning: helperWarningOf(h)})
 	})
 
 	// Suppress stdout logging while TUI runs — BubbleTea owns the alternate
@@ -1369,6 +1370,15 @@ func (s *runState) runTUI() {
 	if n := tuiDroppedLogs.Load(); n > 0 {
 		s.log.Warn("TUI dropped log messages", slog.Int64("count", n))
 	}
+}
+
+// helperWarningOf is the terminal's warning for the sidecar's health: a sidecar
+// that is down shows as failing tokens.
+func helperWarningOf(h sidecar.Health) ythelper.Warning {
+	if !h.Healthy {
+		return ythelper.WarnTokens
+	}
+	return ythelper.WarnNone
 }
 
 // applyConfiguredLogLevel puts the running logger on a saved logs.log_level —
