@@ -39,6 +39,7 @@ type solverWorld struct {
 	mu      sync.Mutex
 	notes   []solverNote
 	scripts map[string]int           // the numbers of YouTube's scripts, which begin with 1
+	late    int                      // so many fetches of the main script have begun before its last change and end with the one before
 	cached  map[string]string        // the digest of each player's main script in the files' cache
 	told    map[string]string        // the one that the solver was told of since the start
 	loaded  []string                 // the names of the players in the worker; the one used longest ago comes first
@@ -379,9 +380,32 @@ func (w *solverWorld) PlayerBody(_ context.Context, playerID, variant string) (P
 	}
 	b := w.script(playerID, variant)
 	if variant == VariantMain {
+		if old, late := w.isLate(playerID); late {
+			return old, nil
+		}
 		w.filesGet(playerID, b)
 	}
 	return b, w.note("arrive", variant, "")
+}
+
+// isLate returns the main script from before its last change, if there is a fetch that was
+// under way then. The files say nothing about that one.
+func (w *solverWorld) isLate(playerID string) (old PlayerBody, late bool) {
+	w.mu.Lock()
+	late = w.late > 0
+	if late {
+		w.late--
+		w.scripts[VariantMain]--
+	}
+	w.mu.Unlock()
+	if !late {
+		return old, false
+	}
+	old = w.script(playerID, VariantMain)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.scripts[VariantMain]++
+	return old, true
 }
 
 func (w *solverWorld) Recheck(_ context.Context, playerID, variant string, b PlayerBody) (bool, error) {
@@ -1374,6 +1398,52 @@ func TestTheFilesSeeANewScript(t *testing.T) {
 			return nil
 		})
 		w.wantN(t, "at first", "port main#2")
+	})
+	// A preparation can join a fetch that was under way when the script changed.
+	for late, who := range map[int]string{1: "port main#2", 2: "port main#1"} {
+		runInSolverWorld(t, fmt.Sprintf("and the solver gets the old one, %d times", late), func(t *testing.T, w *solverWorld) {
+			w.wantN(t, "at first", "port main#1")
+			w.youTubeChanges(VariantMain)
+			w.somebodyFetches()
+			w.forget()
+			w.late = late
+			for range 2 {
+				w.wantN(t, "with a new script", who) // what comes twice is taken as it is
+			}
+			w.wantDid(t, "with a new script", "fetch", "main", "main")
+			w.wantDid(t, "with a new script", "prepare", who)
+			w.restart()
+			w.wantN(t, "after a new start", who)
+		})
+	}
+	runInSolverWorld(t, "and the solver gets the old one, and then there is one more", func(t *testing.T, w *solverWorld) {
+		w.wantN(t, "at first", "port main#1")
+		w.youTubeChanges(VariantMain)
+		w.somebodyFetches()
+		w.late = 1
+		overtaken := false
+		w.failing(func(n solverNote) error {
+			if n.doing == "arrive" && !overtaken {
+				overtaken = true
+				w.youTubeHas(VariantMain, 3)
+				w.somebodyFetches()
+			}
+			return nil
+		})
+		w.wantN(t, "with a new script", "port main#3")
+	})
+	// Nobody tells of a new tv script, so the first one that comes counts.
+	t.Run("but not the tv script", func(t *testing.T) {
+		inSolverBubble(t, func(t *testing.T) {
+			w := newSolverWorld("", &solverSpecs{})
+			w.onlySolves("port tv#1", "port tv#2")
+			w.wantN(t, "at first", "port tv#1")
+			w.youTubeChanges(VariantTV)
+			w.workerEnds()
+			w.forget()
+			w.wantN(t, "with a new worker", "port tv#2")
+			w.wantDid(t, "with a new worker", "fetch", "tv")
+		})
 	})
 	runInSolverWorld(t, "while YouTube is asked about the old one", func(t *testing.T, w *solverWorld) {
 		w.wantN(t, "at first", "port main#1")

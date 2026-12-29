@@ -807,26 +807,16 @@ func (s *WorkerSolver) fromFolder(p *solverPlayer, w solveWay) *CompiledPlayer {
 // it. Loading belongs to it because without a folder the worker is the only place that
 // has the result.
 func (s *WorkerSolver) prepare(p *solverPlayer, w solveWay) error {
-	ctx := context.Background()
 	variant := w.variant()
 	slot := p.slots[variant]
-	s.mu.Lock()
-	before := slot.script
-	s.mu.Unlock()
-	body, err := s.files.PlayerBody(ctx, p.id, variant)
+	body, checked, err := s.fetch(p, variant)
 	if err != nil {
 		return s.notFetched(p, variant, err)
 	}
-	checked := wallClock()
-	s.mu.Lock()
-	if slot.script == before { // else somebody has heard of another one meanwhile
-		p.scriptIs(variant, body.SHA256, checked)
-	}
-	s.mu.Unlock()
 	raw := []byte(body.JS)
 	body.JS = "" // 3 MB, and nobody needs it any more
 	couldStart := s.run.CanStart()
-	code, err := s.run.PreparePlayer(ctx, w.by(), raw)
+	code, err := s.run.PreparePlayer(context.Background(), w.by(), raw)
 	if noWorker(err) {
 		return err
 	}
@@ -859,6 +849,33 @@ func (s *WorkerSolver) prepare(p *solverPlayer, w solveWay) error {
 	defer s.mu.Unlock()
 	slot.take(c, checked)
 	return nil
+}
+
+// fetch gets a script and notes that it is the one that YouTube has now.
+//
+// The main one can still be the script before that, although the files have told of
+// another: a fetch that was under way ends with what it has begun with. So it is fetched
+// once more then, and what comes is taken as it is. If the files tell of another one
+// while this fetches, their word is the newer one, however often that happens.
+func (s *WorkerSolver) fetch(p *solverPlayer, variant string) (body PlayerBody, checked time.Time, err error) {
+	slot := p.slots[variant]
+	for again := false; ; again = true {
+		s.mu.Lock()
+		before := slot.script
+		s.mu.Unlock()
+		if body, err = s.files.PlayerBody(context.Background(), p.id, variant); err != nil {
+			return body, checked, err
+		}
+		checked = wallClock()
+		s.mu.Lock()
+		last := again || variant == VariantTV // nobody tells of that one
+		if !slot.isOld(body) || last && slot.script == before {
+			p.scriptIs(variant, body.SHA256, checked)
+			s.mu.Unlock()
+			return body, checked, nil
+		}
+		s.mu.Unlock()
+	}
 }
 
 // loadCode loads a player, once more when the worker ends meanwhile. When it ends both
