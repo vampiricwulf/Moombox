@@ -1392,7 +1392,7 @@ YouTube can refuse a link (HTTP 403) for its token, and mostly does not say so. 
 - by the 403 hooks of a capture (`invalidate403Caches`, `internal/worker/strategies.go`), which fire once for a download;
 - by the live loop, before it rebuilds a capture whose downloads ended on a refusal (`renewRefusedLink`, `internal/worker/orchestrator_youtube.go`). That covers what the hooks miss: a refused HLS playlist, a second refusal, and an answer that names the token;
 - by a setup whose own master playlist or manifest is refused (`reportRefusedLink`, `internal/worker/strategies.go`);
-- by the whole-file refresh (`refreshVodURL`), except for a link that has merely expired (`vodRefusalExpiryMargin`). A report would cost all other jobs their tokens, and nothing is wrong with those.
+- by the whole-file refresh (`refreshVodURL`), except for a link that has merely expired (`refusedForAge`). A report would cost all other jobs their tokens, and nothing is wrong with those.
 
 A report does three things:
 

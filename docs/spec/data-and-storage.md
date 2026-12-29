@@ -1781,7 +1781,7 @@ Moombox/players/
     └── <key>.sigspec.json           the signature patterns learned from the player, by length
 ```
 
-Moombox creates missing folders for their owner alone (`utils.MkdirOwnerOnly`), and leaves one that is there as it is. Everything in here is made again when it is missing. If the system names no cache folder, compiled players are not kept, and the scripts go to the temporary folder. Tokens and YouTube's homepage are never written to disk.
+Moombox creates missing folders for their owner alone (`utils.MkdirOwnerOnly`), and leaves one that is there as it is. Everything in here is made again when it is missing. If the system names no such folder, or it cannot be used, compiled players are not kept, and the scripts go to `yt-cipher` in the temporary folder. Tokens and YouTube's homepage are never written to disk.
 
 **A compiled player** has three parts: the SHA-256 of everything after the first line, a line of JSON, and the code. The JSON says which script the player was made from (its address, YouTube's date and its SHA-256), who prepared it, when YouTube last confirmed that script, and the four versions that the code depends on: the engine's, the port's, ejs's and that of the text around the player (`PlayerFormat`). `<tag>` stands for these four. So each version has files of its own, and two releases that share the folder, as during an update, do not take each other's.
 
