@@ -286,13 +286,9 @@ The cookie indicators appear only for the platforms enabled in
 
 On a narrow terminal the bar drops detail step by step: labels shorten
 (`D:45% 120G`, `▶3`, `3 sel`, `BF:videos p4`), chord names go, and finally only
-alerts remain (`OFF`, `POT`, `SIG`, `YT`, `YT!`, `YT?`, `YT~`, `D:96%`). The
-alerts are the last thing removed.
-
-`POT`, `SIG` and `YT` are short for `TOKENS FAILING`, `SIGS FAILING` and
-`HELPER DOWN`. So on a narrow terminal a red `YT` can be the YouTube helper or
-rejected YouTube cookies. A wider terminal shows which: the helper's then
-reads `HELPER DOWN`.
+alerts remain (`OFF`, `POT`, `SIG`, `HLP`, `YT!`, `YT?`, `YT~`, `D:96%`). The
+alerts are the last thing removed. `POT`, `SIG` and `HLP` are short for
+`TOKENS FAILING`, `SIGS FAILING` and `HELPER DOWN`.
 
 ## Feedback line
 

@@ -421,7 +421,7 @@ notification is sent:
 |---|---|---|---|---|
 | PO tokens | **YouTube tokens failing** | `TOKENS FAILING` (`POT`) | *YouTube Tokens Failing* | Some YouTube downloads, such as members-only and age-restricted videos, may fail. |
 | Signatures, `n` included | **YouTube signatures failing** | `SIGS FAILING` (`SIG`) | *YouTube Signatures Failing* | Most YouTube downloads may fail or use lower quality. |
-| Both | **YouTube helper failing** | `HELPER DOWN` (`YT`) | *YouTube Helper Failing* | Most YouTube downloads may fail or use lower quality. |
+| Both | **YouTube helper failing** | `HELPER DOWN` (`HLP`) | *YouTube Helper Failing* | Most YouTube downloads may fail or use lower quality. |
 
 - **The reason** is in the hover text of the dashboard's warning, in the
   notification (field **Reason**) and in the log.

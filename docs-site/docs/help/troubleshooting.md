@@ -440,7 +440,7 @@ Lower [`downloader.segment_workers`](../configuration/downloader.md#downloaderse
 
 The dashboard's status bar shows **YouTube tokens failing**, **YouTube
 signatures failing** or, for both, **YouTube helper failing**. The TUI's shows
-`TOKENS FAILING`, `SIGS FAILING` or `HELPER DOWN` in red (`POT`, `SIG` or `YT`
+`TOKENS FAILING`, `SIGS FAILING` or `HELPER DOWN` in red (`POT`, `SIG` or `HLP`
 on a narrow terminal). You also get a notification: *YouTube Tokens Failing*,
 *YouTube Signatures Failing* or *YouTube Helper Failing*.
 
@@ -459,11 +459,10 @@ If the warning stays:
   releases (see [Updating](../getting-started/updating.md)).
 - **Tokens fail:** check that this machine reaches YouTube, through your
   [proxy](../configuration/network.md#outbound-proxy) if you use one. If it
-  does and the warning lasts for more than a day, check for an update.
+  does, check for an update.
 - **Both fail:** usually the YouTube helper, one more copy of the Moombox
   program, cannot start. If you replaced the program file while Moombox was
-  running, restart Moombox. Otherwise look for what stops it, such as security
-  software that blocks the program, or too little free memory.
+  running, restart Moombox. Otherwise the reason says what stopped it.
 
 More on this in
 [YouTube](../guide/youtube.md#when-tokens-or-signatures-fail).
