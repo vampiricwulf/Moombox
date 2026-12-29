@@ -14,7 +14,7 @@ import (
 type route string
 
 const (
-	generateIT route = "GenerateIT" // Google's service, the usual one
+	generateIT route = "GenerateIT" // Google's service, the current one at first
 	attLog     route = "att/log"    // YouTube's, which its own page uses
 )
 
@@ -47,15 +47,34 @@ func (e *routeError) Error() string {
 	return fmt.Sprintf("no integrity token by %s: %v", e.route, e.why)
 }
 
-// nextRoute returns the route whose turn it is: GenerateIT, but after a refused link the
-// one that LinkRefused has chosen.
-func (m *Maker) nextRoute(d *homepage) route {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.refused > 0 && m.canTake(m.instead, d) {
-		return m.instead
+// takeRoute makes r the current route, if it is not. It stays that until it gives no
+// integrity token itself, or a refused link puts it in doubt. The caller holds m.mu.
+func (m *Maker) takeRoute(r route) {
+	if r != m.route {
+		m.route, m.changed = r, m.now()
 	}
-	return generateIT
+}
+
+// routeInDoubt reports whether a link that was refused just now speaks against the current
+// route. YouTube may have closed that, and then many links are refused one after the other.
+// The first of them has to lead to the other route, and none of the rest may lead back. So
+// there are three conditions:
+//
+//   - The last token by the current route was made within the last 10 minutes. A link that
+//     has served for longer has had its token accepted, and has come to its own end.
+//   - None by the other route was made within the last minute. YouTube looks at the token of
+//     a link when the link is about 45 s old, so the refusal can be about that one.
+//   - The route has not changed within the last 30 s. YouTube can also refuse all links
+//     within a few seconds, however old they are, and then the second refusal comes right
+//     after the change. In a model with ten links that are refused within 5 s, 88 % of the
+//     cases lead back without this condition, with 15 more refused links and 86 s until all
+//     are good. With it none does, and that takes 4 s.
+//
+// The caller holds m.mu.
+func (m *Maker) routeInDoubt() bool {
+	return m.age(m.given[m.route]) <= 10*time.Minute &&
+		m.age(m.given[m.route.other()]) > time.Minute &&
+		m.age(m.changed) > 30*time.Second
 }
 
 // canTake reports whether a route can be taken with this data. att/log wants YouTube's own

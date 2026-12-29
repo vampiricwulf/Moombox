@@ -34,14 +34,8 @@ type ScriptHost interface {
 	CanStart() bool            // false while no worker can be started
 }
 
-const (
-	// refusedSoon is how long after a token a refused link is a reason to doubt the route
-	// by which the token's integrity token came.
-	refusedSoon = 10 * time.Minute
-
-	// lookAgain is how often a caller that waits for its turn looks whether it still should.
-	lookAgain = 100 * time.Millisecond
-)
+// lookAgain is how often a caller that waits for its turn looks whether it still should.
+const lookAgain = 100 * time.Millisecond
 
 // Maker makes tokens. One BotGuard run is enough for many of them: it leaves a minter, which
 // the maker holds for the next ones.
@@ -61,13 +55,13 @@ type Maker struct {
 
 	mu sync.Mutex // for all that follows. Nobody waits for anything while holding it.
 
-	minter    *minter   // nil if there is none
-	gen       int       // how often others had it let go: Drop and LinkRefused
-	runs      int       // how many BotGuard runs have begun
-	handedOut time.Time // when the last token was made
-	lastRoute route     // by which the last integrity token came
-	refused   int       // the gen of a refused link after which the route has yet to change; 0 for none
-	instead   route     // the route to take after that link
+	minter *minter // nil if there is none
+	gen    int     // how often others had it let go: Drop and LinkRefused
+	runs   int     // how many BotGuard runs have begun
+
+	route   route               // the current one, by which new integrity tokens come
+	changed time.Time           // when it became that; zero if it has always been
+	given   map[route]time.Time // when the last token by each route was made
 
 	data      *homepage     // what the maker knows of the homepage; nil until a load has gone well
 	usedUp    bool          // since the data came, a link was refused, or a mint has failed with it
@@ -82,6 +76,7 @@ type Maker struct {
 type minter struct {
 	page           jshost.PageID
 	integrityToken string
+	route          route // by which that came
 	made           time.Time
 	life           time.Duration // of the integrity token
 	gen            int           // Maker.gen at the beginning of the mint that made it
@@ -102,6 +97,8 @@ func New(host ScriptHost, client *http.Client, logger interface {
 		logger: logger,
 		now:    func() time.Time { return time.Now().Round(0) }, // Round takes off the reading for timers
 		turn:   make(chan struct{}, 1),
+		route:  generateIT,
+		given:  map[route]time.Time{},
 	}
 }
 
@@ -133,7 +130,7 @@ func (m *Maker) Mint(ctx context.Context, binding string, fresh bool) (string, e
 // a higher number than after.
 func (m *Maker) mint(ctx context.Context, binding string, after int) (string, error) {
 	m.mu.Lock()
-	from := source{gen: m.gen}
+	from := source{gen: m.gen, route: m.route}
 	m.mu.Unlock()
 
 	// The worker leaves when it has nothing to do. So the page of the minter is gone more
@@ -149,7 +146,6 @@ func (m *Maker) mint(ctx context.Context, binding string, after int) (string, er
 	// Two things are worth another page, each of them once: a page that was of no use, and
 	// a route that gave no integrity token. So a mint opens three pages at most.
 	lost := false
-	var noRoute error // how the first route has failed
 	for {
 		token, err := m.attempt(ctx, binding, &from)
 		if err == nil || ctx.Err() != nil {
@@ -159,14 +155,14 @@ func (m *Maker) mint(ctx context.Context, binding string, after int) (string, er
 		switch {
 		case isLost(err) && !lost:
 			lost = true
-		case no != nil && noRoute == nil && m.canTake(no.route.other(), from.data):
-			noRoute, from.route = err, no.route.other()
+		case no != nil && from.noRoute == nil && m.canTake(no.route.other(), from.data):
+			from.route, from.noRoute = no.route.other(), err
 		default:
 			if dataInDoubt(err) {
 				m.useUp(from.data)
 			}
-			if noRoute != nil {
-				err = fmt.Errorf("%w; %w", noRoute, err)
+			if from.noRoute != nil {
+				err = fmt.Errorf("%w; %w", from.noRoute, err)
 			}
 			return "", err
 		}
@@ -250,9 +246,10 @@ func (m *Maker) takeTurn(ctx context.Context) error {
 
 // source is what a mint makes new minters from. It stays the same when it starts over.
 type source struct {
-	gen   int       // Maker.gen when the mint began
-	data  *homepage // nil until it is needed
-	route route     // the one to take; "" for the one whose turn it is
+	gen     int       // Maker.gen when the mint began
+	data    *homepage // nil until it is needed
+	route   route     // Maker.route when the mint began, or the other one if that has failed
+	noRoute error     // how it has failed; nil if it has not
 }
 
 // attempt makes a token with a new minter.
@@ -271,7 +268,7 @@ func (m *Maker) makeToken(ctx context.Context, mt *minter, binding string) (stri
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err == nil {
-		m.handedOut = m.now()
+		m.given[mt.route] = m.now()
 	}
 	good := err == nil || ctx.Err() != nil // that a caller has left is no fault of the page
 	switch {
@@ -325,8 +322,8 @@ func (m *Maker) newMinter(ctx context.Context, from *source) (mt *minter, err er
 		}
 	}
 	d, r := from.data, from.route
-	if r == "" {
-		r = m.nextRoute(d)
+	if !m.canTake(r, d) {
+		r = generateIT // which only stands in for the current one
 	}
 
 	m.mu.Lock()
@@ -352,11 +349,10 @@ func (m *Maker) newMinter(ctx context.Context, from *source) (mt *minter, err er
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.lastRoute = r
-	if m.refused <= from.gen { // a later refusal is for the next one
-		m.refused = 0
+	if from.noRoute != nil { // the current route gave none, and this one did
+		m.takeRoute(r)
 	}
-	return &minter{page, integrityToken, m.now(), life, from.gen, run}, nil
+	return &minter{page, integrityToken, r, m.now(), life, from.gen, run}, nil
 }
 
 // openPage opens a page when that of the minter is closed. Two at once would take 60 MB
@@ -393,20 +389,15 @@ func (m *Maker) Drop() {
 
 // LinkRefused tells the maker that YouTube has refused a link. What its token was made from
 // counts as used up: the minter goes, as with Drop, and the homepage is loaded again for the
-// next one. If a token was made a short time ago (refusedSoon), the next integrity token
-// comes by the other route than the last one so far.
-//
-// The route is chosen here, and not when that integrity token is made. Many links can be
-// refused in the same moment, and the first of them gets its new token by the other route.
-// The rest must not go back to the old one because of that.
+// next one. The current route changes if the refusal speaks against it.
 func (m *Maker) LinkRefused() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.gen++
 	m.letGo()
 	m.usedUp = true
-	if m.age(m.handedOut) <= refusedSoon {
-		m.refused, m.instead = m.gen, m.lastRoute.other()
+	if m.routeInDoubt() {
+		m.takeRoute(m.route.other())
 	}
 }
 

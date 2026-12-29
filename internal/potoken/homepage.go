@@ -152,17 +152,8 @@ func (m *Maker) loaded(d *homepage, err error) {
 	m.loading, m.loadErr = nil, err
 	if err == nil {
 		m.data, m.usedUp = d, false
-		return
-	}
-	if _, ok := errors.AsType[tooMany](err); ok {
+	} else if _, ok := errors.AsType[tooMany](err); ok {
 		m.captcha = m.now()
-	}
-	if m.data != nil {
-		// The last data has to go on serving, but only for GenerateIT. Nothing else can be done
-		// with it once it is without the challenge.
-		last := *m.data
-		last.Challenge = ""
-		m.data = &last
 	}
 }
 

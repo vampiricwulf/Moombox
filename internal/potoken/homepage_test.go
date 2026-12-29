@@ -369,8 +369,8 @@ func TestTheClockIsTheOneOnTheWall(t *testing.T) {
 	}
 }
 
-// When the homepage cannot be loaded, the last data serves whatever its age, but only for
-// GenerateIT, because the challenge in it may not be good any more.
+// When the homepage cannot be loaded, the last data serves whatever its age. But att/log
+// cannot be taken with a challenge that is older than two hours.
 func TestAFailedLoad(t *testing.T) {
 	for name, c := range map[string]struct {
 		set  func(web *fakeWeb)
@@ -404,7 +404,7 @@ func TestAFailedLoad(t *testing.T) {
 					t.Errorf("BotGuard gets %q with the last homepage, want that one's script", page.interpreter)
 				}
 
-				// The other route has to stay away from it.
+				// att/log has to stay away from data that is this old.
 				w.web.instead["GenerateIT"] = status(503)
 				w.web.did = nil
 				w.wantNoToken(t, "without GenerateIT", true)
@@ -412,22 +412,26 @@ func TestAFailedLoad(t *testing.T) {
 			})
 		})
 	}
-	t.Run("also when the last data is young", func(t *testing.T) {
+	t.Run("with a challenge that is still good", func(t *testing.T) {
 		inWorld(t, func(t *testing.T, w *world) {
+			loaded := w.maker.now()
+			sleepUntil := func(age time.Duration) { w.sleep(age - w.maker.now().Sub(loaded)) }
 			w.wantToken(t, "the first mint", "video", false)
-			time.Sleep(5 * time.Minute)
-			w.web.instead["homepage"] = status(500)
-			w.web.did = nil
-			w.maker.LinkRefused() // which would call for att/log
-			w.wantToken(t, "after a refused link", "video", true)
-			w.wantWeb(t, "after a refused link", "homepage", "GenerateIT")
-
-			// A load that goes well makes up for it.
-			clear(w.web.instead)
-			time.Sleep(time.Minute)
+			w.host.takes["open"] = 0
+			w.web.instead["homepage"] = redirect("https://www.google.com/sorry/index")
 			w.web.instead["GenerateIT"] = status(503)
-			w.wantToken(t, "a minute later", "video", true)
-			w.wantWeb(t, "a minute later", "homepage", "GenerateIT", "att/log")
+			sleepUntil(2*time.Hour - 5*time.Minute)
+			w.maker.LinkRefused()
+			w.web.did = nil
+			w.wantToken(t, "after a refused link and a captcha", "video", true)
+			w.wantWeb(t, "after a refused link and a captcha", "homepage", "GenerateIT", "att/log")
+
+			sleepUntil(2 * time.Hour)
+			w.wantToken(t, "when it is two hours old", "video", true)
+			w.wantWeb(t, "when it is two hours old", "att/log")
+			sleepUntil(2*time.Hour + time.Second)
+			w.wantNoToken(t, "when it is older", true)
+			w.wantWeb(t, "when it is older", "GenerateIT")
 		})
 	})
 }
@@ -555,7 +559,7 @@ func TestHowOftenTheHomepageIsLoaded(t *testing.T) {
 			time.Sleep(time.Minute)
 			w.web.did = nil
 			w.wantToken(t, "a minute later", "video", false)
-			w.wantWeb(t, "a minute later", "homepage", "GenerateIT")
+			w.wantWeb(t, "a minute later", "homepage", "att/log")
 		},
 		"the PC sleeps through the pause": func(t *testing.T, w *world) {
 			w.web.instead["homepage"] = status(429)
