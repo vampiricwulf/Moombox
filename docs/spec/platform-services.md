@@ -1221,6 +1221,90 @@ Only then do the in-memory base and the messages that arrived during the write m
 
 ---
 
+## The Script Worker (`internal/jshost/`, `internal/jsworker/`)
+
+YouTube hands out two scripts that Moombox has to run: BotGuard's, by Google, for PO tokens, and its own video player, for signatures and `n`. The script worker runs both. It is one more process of the same program, started when something is asked of it and gone when there is nothing left to do. This chapter says how it lives and what its callers can rely on. The next two say what is asked of it. What a script in there can reach and use up, and what the main program believes of its answers, is in [security.md](security.md) § Script from the Network.
+
+**Why a process of its own.** A script that hangs, crashes its engine or takes too much memory ends the worker, and no recording. When the worker ends, all of its memory is given back, which a program that runs for months would otherwise hold. And because the worker is Moombox itself, there is nothing to unpack or to install, and both sides speak the same messages, except for a moment after an update (below).
+
+### How It Starts and Ends
+
+- **The first request starts it.** Building the host (`jshost.New`) starts nothing, and there is never more than one worker (`Host`, `internal/jshost/host.go`). That none runs is the normal state.
+- **The program knows by its first argument.** `main` looks for `-js-worker` (`Arg`, `internal/jsworker/wire/frame.go`) in its first statement, ahead of flags, the launcher, locks and settings. The argument looks like a flag because every release refuses a flag that it does not know. Some ignore an unknown word, and would run as a second Moombox on the same database.
+- **The file that is started** is the one that `SelfPath` returns. On Linux that is `/proc/self/exe`, the running program, also when an update has replaced or deleted its file. On Windows it is the program's path. An update renames the file there before it puts the new one in its place, so a path without a file is looked at again after 250 ms.
+- **It inherits Moombox's environment** without the launcher's marks (`_MOOMBOX_*`), the profiler's switch and `PATH` (`environment`, `internal/jshost/start.go`). Each start initialises all of Moombox's packages, and one of them looks for its programs in the whole `PATH`, which takes half a second in WSL.
+- **It goes after 30 s without work:** the host closes its input, and it exits. A page that is still open is no reason to stay. The next token then needs a new BotGuard run, which costs less than a page that is held for hours.
+- **It dies with Moombox.** `internal/childproc` ties it to the process as it does FFmpeg (operations.md § Runtime Dependency: FFmpeg), and `Host.Close` kills it when the program ends, because it has nothing to save. On both systems it has a process group of its own, so a Ctrl+C in the terminal does not reach it.
+
+### What It Is Asked For
+
+| Request | What it does | Time limit | How many at a time | When the worker ends meanwhile |
+|---|---|---|---|---|
+| `page.open` | opens an empty page of YouTube, which is jsdom | 15 s | one | a new worker does it, once |
+| `page.botguard` | has BotGuard answer a challenge there, once for each page | 10 s to start and 10 s to answer | any | the caller begins again |
+| `page.token` | makes a token on a page where BotGuard has answered | 10 s | any | the caller begins again |
+| `page.close` | closes a page; nobody waits for it | none | any | nothing |
+| `player.prepare` | turns a player's script into compiled code | 1 min by the Go port, 5 min by ejs | one by each of the two | a new worker does it, once |
+| `player.load` | makes compiled code ready to be asked | 20 s | one of these two | the caller begins again |
+| `player.solve` | has a loaded player answer signatures and `n` | 20 s | | the caller begins again |
+
+The messages are in `internal/jsworker/wire`, which imports nothing of Moombox, so that everybody who asks for something can import it. A message is one line of JSON. Scripts, compiled players and the page's settings follow it as attachments, byte for byte, because they would outgrow a line. Each request has a number, and the answers come in any order.
+
+**What runs side by side** is decided in Moombox and not in the worker, because a caller that waits here can also leave (`slot`, `internal/jshost/host.go`). A page and a player take much memory while they are made, so they are made one after the other. ejs has a slot of its own because it takes so long: a player that is needed soon must not wait for it. In the worker, requests for the same page wait for each other, and so do loading and solving.
+
+On Windows only one engine at a time runs script (`turn`, `internal/jsengine/turn_windows.go`): the engine's C library converts every local date of the process in the same two buffers, so two engines that did it at the same moment would get each other's dates. That could spoil an `n`, or the time zone that BotGuard reports. An engine waits for the call in progress only, and the one for ejs, which has no `Date`, does not take turns.
+
+**What stays loaded.** A page serves one BotGuard run and any number of tokens. After any error other than `request` (below) it is closed. At most four players are loaded (`maxPlayers`, `internal/jsworker/players.go`), and a fifth takes the place of the one that was used longest ago. So everybody has to be ready to hear that a page or a player is not there.
+
+### How a Request Fails
+
+The work itself can fail. That is a `*wire.Error`, and its kind says how:
+
+| Kind | Meaning |
+|---|---|
+| `script` | the script threw, or what it gave is no answer |
+| `time` | it was not done within its limit |
+| `memory` | it reached the memory limit of its engine |
+| `not_loaded` | the page is closed or the player is not loaded, often because the worker is a new one |
+| `request` | the request makes no sense, and nothing was tried |
+
+Everything else is one of three errors (`internal/jshost/errors.go`), or that of the caller's own context:
+
+- **`ErrGone`:** the worker ended before it answered. Opening a page and preparing a player can be done by any worker, so the host gives these to a new one, once. The others need a page or a player that went with the worker. Their callers begin again from the top: the token maker with a new page, the solver by loading the player once more.
+- **`ErrUnavailable`:** no worker can be started (below).
+- **`ErrClosed`:** Moombox is ending. This says nothing about tokens or players, and nobody counts it as a failure of theirs.
+
+The engine cannot stop in the middle of one of its own functions. So the host kills a worker that has not answered 5 s after a request's limit (`graceTime`). That request fails with `time`. For the others it is a worker that ended.
+
+A caller that leaves does not stop the work in the worker. The answer to it is dropped, and a page that was opened for it is closed.
+
+### When No Worker Can Be Started
+
+A worker can die once by chance, so after the first death without an answer the next one is started at once. From the second in a row on it is an **outage**. The next starts come after 0.5 s, 1 s, 2 s and so on, up to 30 s. Two things end an outage: an answer, and a worker that has lived until it was let go. Whoever asks for something brings about the start that is due, even a caller that is turned away. Otherwise an outage in which only hurried callers come would never end.
+
+**Who waits is decided by the time that a caller has** (`MayWait`, `internal/jshost/errors.go`; owner ruling R-F1). Without a deadline, or with at least a minute left, it waits for the end of the outage, for a minute from its beginning at most. After that it only waits for a start that is under way: whatever was wrong can be long over, and only a start shows it. Everybody else gets `ErrUnavailable` at once. Somebody who renews a refused link has 10 to 45 s for everything (`credentialRefreshTimeoutFor`), and needs them for the new address.
+
+The host sees the deadline of the caller that asks it, and not those of callers who wait behind that one. So whoever has callers wait for work that another caller began holds them to the same rule: the token maker's queue (`takeTurn`, `internal/potoken/maker.go`), the token provider (`awaitMint`, `internal/bgutils/pot_provider.go`) and the solver (`wait`, `internal/cipher/worker_solver_works.go`). Each of them asks once, when a caller meets the outage. One that has the time then waits on.
+
+What needs no worker goes on: finished tokens, the learned signature patterns, and every format that needs neither a token nor the player. An extraction ranks those formats first meanwhile (§ JS-less Ranking).
+
+### After an Update
+
+The self-update puts the new program file in its place some time before Moombox restarts. A worker that is started in between is one of the new release. Its first message says which protocol it speaks, and a worker that was asked for another one ends with code 9 (`ExitOtherRelease`). The host then starts nothing for 2 minutes (`holdTime`), and requests wait for the restart. If that does not come, it is an outage like any other, whose reason says that Moombox has to be restarted. On Linux this does not happen, because `/proc/self/exe` is the old program until the end.
+
+The protocol names the number of the messages, the engine's version and the form of the compiled players. The last two are in it because Moombox hands the players that it has on disk to whatever worker is there, and the engine believes what it loads.
+
+### The Scripts That Come with Moombox
+
+The engine is QuickJS, translated from C to Go (`modernc.org/libquickjs`). `internal/jsengine` is a thin layer over it: run text or compiled code, end it at a limit, lend it functions written in Go. It knows the language and nothing else. What a page has beyond that comes with Moombox:
+
+- **The page:** jsdom, and around it `internal/jsworker/page/host.js` (timers, encoders, random bytes), `page.js` (the empty document at `https://www.youtube.com/`) and `run.js` (how BotGuard is called). BotGuard looks closely at the page and at who calls it. A change to one of these can cost every token, and only the live check shows it (operations.md § Test Workflow).
+- **yt-dlp's ejs**, the half of it that prepares a player.
+
+jsdom and ejs are in the program as compiled code (`internal/jsassets`), which is good for one version of the engine. `jspage/` builds these files, and they are committed. So building Moombox needs neither Node nor that folder, and only an update of jsdom, ejs or the engine does. The procedures are in the `moombox-upstream-porting` skill and in `jspage/README.md`, the versions in [upstream-ports.md](upstream-ports.md) § Vendored pins.
+
+---
+
 ## BotGuard / PO Token (`internal/bgutils/`)
 
 ### Purpose
