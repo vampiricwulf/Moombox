@@ -15,10 +15,12 @@ import (
 // ones that solve, all at once.
 const maxGoMemory = 512 << 20
 
-// maxMemory is how much memory the whole worker may have. The limit of an engine does
-// not see the frames of its calls, which come straight from the system: with 65,000
-// variables a function takes 1 MB for each call, and there can be 5,000 within one
-// another.
+// maxMemory is how much memory the whole worker may have. Every engine has a limit, but
+// together they may have more than this: 512 MB for ejs, 128 to compile, and 128 for each
+// page and each of four loaded players. And an engine's count is not all that it takes.
+// The calls that a script makes between two polls are not in it yet (jsengine: framesFit),
+// nor is what the allocator still holds of memory that a script has freed: an engine of
+// 128 MB was seen to keep the worker at 440 MB that way.
 //
 // Real scripts all at once (a page that runs BotGuard, a player prepared by the port and
 // one by ejs, and four loaded ones that solve) were seen to take 360 MB of RAM, and 441 MB
@@ -46,9 +48,10 @@ func memoryLimits(goMemory, processMemory func() uint64) []memoryLimit {
 }
 
 // watchMemory ends the worker when it finds more taken than one of the limits allows. It
-// looks every 100 ms. For Moombox that is a death like any other: it asks once more, and
-// then in another way. It takes a line on stderr that begins as Go's own does for the
-// reason.
+// looks every 100 ms. What the whole process has taken is a peak (see processMemory), so
+// it also ends a worker that had too much between two looks and has given it back. For
+// Moombox that is a death like any other: it asks once more, and then in another way. It
+// takes a line on stderr that begins as Go's own does for the reason.
 func watchMemory(ctx context.Context, stderr io.Writer, limits []memoryLimit, end func(exitCode int)) {
 	look := time.NewTicker(100 * time.Millisecond)
 	defer look.Stop()

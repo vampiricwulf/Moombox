@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -159,28 +158,22 @@ func TestAWorkerThatTakesTooMuchMemoryEndsItself(t *testing.T) {
 		// the same name around it. If nothing ended the worker, it would take 1 GB and
 		// then go on.
 		player := []byte(strings.Repeat("a:", 5000))
-		wantEnd(t, wire.Message{ID: 1, Op: wire.OpPrepare, Body: json.RawMessage(`{"By":"port"}`), Files: [][]byte{player}}, "for Go")
+		wantEnd(t, wire.Message{Op: wire.OpPrepare, Body: json.RawMessage(`{"By":"port"}`), Files: [][]byte{player}}, 1, "for Go")
 	})
 	t.Run("in all", func(t *testing.T) {
-		// Calls within one another, each with 30,000 variables. The last one waits
-		// until the load's time is over, so nothing is given back before the worker
-		// looks. On Linux the worker begins with this process's peak: see memoryLimits.
-		const variables = 30_000
-		calls := (max(maxMemory, processMemory()) + 200<<20) / (variables * 16)
-		code, err := compilePlayer(fmt.Sprintf(`
-			var names = Array.from({length: %d}, (_, i) => "v" + i);
-			var f = Function("f", "n", "var " + names + "; while (!n); return f(f, n - 1) + 1");
-			f(f, %d)`, variables, calls))
-		if err != nil {
-			t.Fatal(err)
-		}
-		wantEnd(t, wire.Message{ID: 1, Op: wire.OpLoad, Body: json.RawMessage(`{"Player":"p"}`), Files: [][]byte{code}}, "in all")
+		// No script gets there by itself: its engine ends it. But every page that
+		// nobody closes keeps an engine with about 20 MB, so 50 of them are too much,
+		// and at 16 MB each these would be. On Linux the worker begins with this
+		// process's peak: see memoryLimits.
+		pages := int(max(maxMemory, processMemory()) >> 24)
+		wantEnd(t, wire.Message{Op: wire.OpOpenPage}, pages, "in all")
 	})
 }
 
-// wantEnd sends a request to a real worker, which has to end instead of answering it,
-// and to say that it took too much memory of this kind.
-func wantEnd(t *testing.T, request wire.Message, of string) {
+// wantEnd sends a request to a real worker again and again, at most so many times. The
+// worker has to end instead of answering one of them, and to say that it took too much
+// memory of this kind.
+func wantEnd(t *testing.T, request wire.Message, times int, of string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -203,11 +196,15 @@ func wantEnd(t *testing.T, request wire.Message, of string) {
 	if m, err := wire.Read(messages); err != nil || m.Hello == nil {
 		t.Errorf("the worker begins with %s, %v, want Hello", show(m), err)
 	}
-	if err := wire.Write(in, request); err != nil {
-		t.Error(err)
+	var last wire.Message
+	for request.ID = 1; err == nil && request.ID <= int64(times); request.ID++ {
+		if err := wire.Write(in, request); err != nil {
+			t.Error(err)
+		}
+		last, err = wire.Read(messages)
 	}
-	if m, err := wire.Read(messages); err != io.EOF {
-		t.Errorf("the worker answers with %s, %v, want it to end", show(m), err)
+	if err != io.EOF {
+		t.Errorf("the worker answers %d times, at last with %s, %v, want it to end", times, show(last), err)
 	}
 	in.Close() // not before: that ends it as well
 	cmd.Wait()

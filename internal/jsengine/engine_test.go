@@ -729,3 +729,107 @@ func TestJulyKeepsItsSummerOffset(t *testing.T) {
 		t.Errorf("in %s: %v\n%s", zone, err, out)
 	}
 }
+
+// The frames of calls and what bound functions pass on are not in the engine's
+// own count of its memory: they come straight from the system. Each of these
+// would take 14 MB of it, and the last one 72.
+func TestTheFramesOfCallsCountAsMemory(t *testing.T) {
+	const many = "Array(3000).fill(0)"
+	for name, src := range map[string]string{
+		"variables":                    `var f = Function("n", "var " + ` + many + `.map((_, i) => "v" + i) + "; return n ? f(n - 1) + 1 : 0")`,
+		"parameters":                   `var f = Function("n", ...` + many + `.map((_, i) => "p" + i), "return n ? f(n - 1) + 1 : 0")`,
+		"operands that are never used": `var f = Function("n", "if (n >= 0) return n ? f(n - 1) + 1 : 0; f(" + ` + many + ` + ")")`,
+		"arguments of a bound function": `var n; function g(first) { return n-- ? bound() + 1 : 0 }
+			var bound = g.bind(null, ...` + many + `); function f(depth) { n = depth; return bound() }`,
+		"arguments of a function bound again and again": `function f(depth) {
+			var bound = () => depth; for (var i = 0; i < depth; i++) bound = bound.bind(null, ...Array(100).fill(0)); return bound() }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := open(t, 4*mb)
+			eval(t, e, src)
+			for _, call := range []string{
+				"f(300)",
+				"try { f(300) } catch (e) {} 'coped'",
+				"(function* () { try { yield f(300) } finally { return 'coped' } })().next().value",
+			} {
+				if got, err := e.Eval(call); err != ErrMemory {
+					t.Errorf("Eval(%q) gave %q, %v, want ErrMemory", call, got, err)
+				}
+			}
+			eval(t, e, "var settled = 'not'; Promise.resolve().then(() => f(300)).then(() => settled = 'kept', () => settled = 'broken')")
+			if err := e.RunJobs(); err != ErrMemory {
+				t.Errorf("RunJobs gave %v, want ErrMemory", err)
+			}
+			// Nothing of it is left: a script that asks for little gets it.
+			if got := eval(t, e, "settled + ' ' + f(10)"); got != "not 10" {
+				t.Errorf("the call after it gave %q, want not 10", got)
+			}
+		})
+	}
+}
+
+func TestFramesThatFit(t *testing.T) {
+	e := open(t, 16*mb)
+	// As deep as the engine goes, with frames of the usual size.
+	if got := eval(t, e, "(function f(n) { var a, b, c, d; return n ? f(n - 1) + 1 : 0 })(4000)"); got != "4000" {
+		t.Errorf("4000 calls within one another gave %q, want 4000", got)
+	}
+	// The frame of a generator is in the engine's memory and counted there. 200
+	// of 48 KB, each run by the one before it, fit once but not twice.
+	got := eval(t, e, `
+		var g = Function("return function* (next) { var " + Array(3000).fill(0).map((_, i) => "v" + i) + "; for (var i = 0; !next && i < 300; i++); yield next ? next.next().value + 1 : 1 }")();
+		var last; for (var i = 0; i < 200; i++) last = g(last);
+		last.next().value`)
+	if got != "200" {
+		t.Errorf("200 generators that run each other gave %q, want 200", got)
+	}
+	// What a bound function passes on is given back when it returns: these are
+	// 16 KB at a time, and 32 MB one after the other.
+	got = eval(t, e, "var bound = (() => 1).bind(null, ...Array(1000).fill(0)), n = 0; for (var i = 0; i < 2000; i++) n += bound(); n")
+	if got != "2000" {
+		t.Errorf("2000 calls of a bound function, one after the other, gave %q, want 2000", got)
+	}
+}
+
+// A frame has a pointer for each variable that a function inside it uses, also
+// when no such function is ever made. Without them 200 calls would take 9.6 MB,
+// with them 14.4.
+func TestWhatInnerFunctionsUseCounts(t *testing.T) {
+	e := open(t, 12*mb)
+	_, err := e.Eval(`
+		var names = Array(3000).fill(0).map((_, i) => "v" + i);
+		var f = Function("n", "var " + names + "; if (n) return f(n - 1) + 1; for (var i = 0; i < 300; i++); return 0; var inner = () => [" + names + "]");
+		f(200)`)
+	if err != ErrMemory {
+		t.Errorf("200 calls with 3,000 variables that a function inside uses gave %v, want ErrMemory", err)
+	}
+}
+
+// Bound functions that call each other are no steps of the script that anybody
+// would count, and 99 of them can pass on 5 GB. So each is refused before it
+// takes what does not fit, and nothing runs after that: not what it is bound
+// to, and not what follows where the script cannot be told to end. Here the
+// eight would take 17 MB.
+func TestABoundFunctionIsRefusedAtOnce(t *testing.T) {
+	e := open(t, 16*mb)
+	ran := 0
+	define(t, e, "run", func(string) string { ran++; return "" })
+	eval(t, e, "var bound = run; for (var i = 0; i < 8; i++) bound = bound.bind(null, ...Array(30000).fill(0))")
+	for _, call := range []string{
+		"bound()",
+		"(async function () { bound() })(); run()",
+		"new Promise(() => bound()); run()",
+		"try { new Map([{ get 0() { bound() } }]) } catch (e) {} run()",
+	} {
+		// Wherever the engine's next poll falls.
+		for wait := range 10 {
+			src := "for (var i = 0; i < " + strconv.Itoa(10*wait) + "; i++); " + call
+			if got, err := e.Eval(src); err != ErrMemory {
+				t.Errorf("Eval(%q) gave %q, %v, want ErrMemory", src, got, err)
+			}
+		}
+	}
+	if ran != 0 {
+		t.Errorf("%d calls of a function ran after a bound function was refused, want none", ran)
+	}
+}

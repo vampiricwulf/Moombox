@@ -32,7 +32,8 @@ var (
 	// ended may never settle.
 	ErrStopped = errors.New("the script was stopped at its time limit")
 	// ErrMemory is how a call ends that failed after the engine was refused
-	// memory. A script that did without it has not failed.
+	// memory, or whose calls took more than the engine has left. A script that
+	// did without the memory it was refused has not failed.
 	ErrMemory = errors.New("the script reached its memory limit")
 
 	errUnusable = errors.New("the script engine is closed or busy")
@@ -66,10 +67,13 @@ type Engine struct {
 	deadline time.Time // zero: no limit
 	cut      bool      // it has to end before its script does
 	refused  bool      // the engine was refused memory
+	outgrown bool      // its calls took more memory than the engine has left
+	passed   int64     // bytes of arguments that its bound functions pass on now
 	panicked any       // what a host function panicked with
 }
 
-// New returns an engine whose scripts can hold up to memoryLimit bytes.
+// New returns an engine whose scripts can hold up to memoryLimit bytes, the
+// frames of their calls included: see framesFit.
 //
 // On Windows the engines that New makes take turns: Eval, RunCompiled and
 // RunJobs wait while another engine is in one of them, because two that convert
@@ -88,6 +92,7 @@ func New(memoryLimit int) (*Engine, error) {
 	}
 	lib.XJS_SetInterruptHandler(e.tls, e.runtime, e.callback(e.poll), 0)
 	e.watchMemory()
+	e.watchBoundFunctions()
 	lib.XJS_SetMemoryLimit(e.tls, e.runtime, lib.Tsize_t(memoryLimit))
 	return e, nil
 }
@@ -221,7 +226,7 @@ func (e *Engine) run(call func() error) error {
 	if !e.state.CompareAndSwap(idle, running) {
 		return errUnusable
 	}
-	e.deadline, e.cut, e.refused, e.panicked = time.Time{}, false, false, nil
+	e.deadline, e.cut, e.refused, e.outgrown, e.panicked = time.Time{}, false, false, false, nil
 	// If call does not return, a panic or runtime.Goexit has come up through
 	// the engine and taken frames away that its memory still points to. Running
 	// it again, or freeing that memory, could write there. So it is lost.
@@ -236,7 +241,10 @@ func (e *Engine) run(call func() error) error {
 	if e.panicked != nil {
 		panic(e.panicked)
 	}
-	if e.cut || e.state.Load() == stopping {
+	switch {
+	case e.outgrown:
+		return ErrMemory
+	case e.cut || e.state.Load() == stopping:
 		return ErrStopped
 	}
 	return err
@@ -278,7 +286,7 @@ func (e *Engine) giveTurn() {
 // can catch. Asked at every step, no function starts and no loop goes round
 // again, so the script is over soon whatever it swallows.
 func (e *Engine) mustEnd() bool {
-	e.cut = e.cut || e.panicked != nil || e.state.Load() == stopping ||
+	e.cut = e.cut || e.outgrown || e.panicked != nil || e.state.Load() == stopping ||
 		!e.deadline.IsZero() && !time.Now().Before(e.deadline)
 	if e.cut {
 		e.askAfter(0)
@@ -294,6 +302,7 @@ func (e *Engine) mustEnd() bool {
 // poll is how the engine asks whether to go on. Anything but 0 ends the code
 // that is running, past every catch and finally in it.
 func (e *Engine) poll(*libc.TLS, uintptr, uintptr) int32 {
+	e.outgrown = e.outgrown || !e.cut && !e.framesFit()
 	if e.mustEnd() {
 		return 1
 	}
@@ -306,6 +315,54 @@ func (e *Engine) poll(*libc.TLS, uintptr, uintptr) int32 {
 // megabyte of text, and 10,000 of those take 7 to 20 s. Asking every 100 costs
 // too little to measure.
 const pollSteps = 100
+
+// framesFit reports whether the frames of the calls in progress fit into what
+// the engine has left. The engine itself does not count them. A frame comes
+// straight from the system: 16 bytes for each parameter, variable and operand
+// of its function, and 8 for each variable that a function inside it uses. A
+// script decides all of these numbers, up to 65,535 each, and needs none of
+// the memory: 5,000 calls within one another ask the system for 15 GB in a
+// fraction of a second, and give it back before anybody looks.
+//
+// Every call in progress is looked at, each time. Nothing less would do: in the
+// 100 steps between two polls a script can leave every call and make as many
+// others. So a loop that does nothing else takes a sixth longer when it runs
+// 100 calls deep, nearly twice as long 1,000 deep, and five and a half times as
+// long 5,000 deep. The time limit holds for it as before. And the calls that
+// begin between two polls are not seen until the second: 100 of them can take
+// 370 MB.
+//
+// A script that has filled its engine has nothing left for a frame. It ends at
+// the next poll, also when it has caught the refusal.
+func (e *Engine) framesFit() bool {
+	const valueSize = int64(unsafe.Sizeof(lib.TJSValue{}))
+	left := e.left()
+	for address := at[lib.TJSRuntime](e.runtime).Fcurrent_stack_frame; address != 0 && left >= 0; {
+		frame := at[lib.TJSStackFrame](address)
+		address = frame.Fprev_frame
+		if frame.Fcur_func.Ftag != lib.EJS_TAG_OBJECT {
+			continue
+		}
+		function := at[lib.TJSObject](*(*uintptr)(unsafe.Pointer(&frame.Fcur_func.Fu)))
+		// A generator or an async function is of another class: its frame is in
+		// the engine's memory and counted there. A function of the engine itself
+		// is too, and its frame has 4 KB at most, which nothing counts.
+		if function.Fclass_id != lib.EJS_CLASS_BYTECODE_FUNCTION {
+			continue
+		}
+		code := at[lib.TJSFunctionBytecode](*(*uintptr)(unsafe.Pointer(&function.Fu)))
+		left -= (int64(code.Farg_count)+int64(code.Fvar_count)+int64(code.Fstack_size))*valueSize +
+			int64(code.Fvar_ref_count)*int64(unsafe.Sizeof(uintptr(0)))
+	}
+	return left >= 0
+}
+
+// left returns how many bytes the engine has left for the frames of calls: its
+// limit, less what it has allocated and what bound functions pass on.
+func (e *Engine) left() int64 {
+	memory := &at[lib.TJSRuntime](e.runtime).Fmalloc_ctx.Fmalloc_state
+	return int64(memory.Fmalloc_limit) - int64(memory.Fmalloc_size) - e.passed
+}
 
 // askAfter sets how many steps from now the engine asks. A step is a function
 // call or one round of a loop.
@@ -332,6 +389,33 @@ func (e *Engine) watchMemory() {
 	})
 }
 
+// watchBoundFunctions counts the arguments that bound functions pass on. Each
+// call of one takes 16 bytes straight from the system for every argument, its
+// own and those it was called with, and has no frame that says so. Bound to
+// 65,000 arguments, a function that calls itself took 1.5 GB in half a second,
+// and one bound again and again passes on all of them at each call.
+//
+// A call that would take more than the engine has left ends the script at once,
+// as a poll would.
+func (e *Engine) watchBoundFunctions() {
+	class := at[lib.TJSClass](at[lib.TJSRuntime](e.runtime).Fclass_array + lib.EJS_CLASS_BOUND_FUNCTION*unsafe.Sizeof(lib.TJSClass{}))
+	type call = func(*libc.TLS, uintptr, lib.TJSValue, lib.TJSValue, int32, uintptr, int32) lib.TJSValue
+	bound := *(*call)(unsafe.Pointer(&class.Fcall))
+	class.Fcall = e.callback(call(func(tls *libc.TLS, context uintptr, function, this lib.TJSValue, argc int32, argv uintptr, flags int32) lib.TJSValue {
+		object := at[lib.TJSObject](*(*uintptr)(unsafe.Pointer(&function.Fu)))
+		own := at[lib.TJSBoundFunction](*(*uintptr)(unsafe.Pointer(&object.Fu))).Fargc
+		size := (int64(own) + int64(argc)) * int64(unsafe.Sizeof(lib.TJSValue{}))
+		e.passed += size
+		defer func() { e.passed -= size }()
+		e.outgrown = e.outgrown || !e.cut && e.left() < 0
+		if e.outgrown {
+			e.mustEnd() // from now on the engine asks at every step
+			return e.interrupt()
+		}
+		return bound(tls, context, function, this, argc, argv, flags)
+	}))
+}
+
 // host calls fn for the script that called it with arg.
 func (e *Engine) host(fn func(string) string, arg lib.TJSValue) lib.TJSValue {
 	s, ok := e.text(arg)
@@ -341,12 +425,19 @@ func (e *Engine) host(fn func(string) string, arg lib.TJSValue) lib.TJSValue {
 	s = e.contain(fn, s)
 	if e.mustEnd() {
 		// The script must not run on until the next poll, least of all after a
-		// panic. This is how the engine itself ends a script after one.
-		interrupted := lib.XJS_ThrowInternalError(e.tls, e.context, interruptedText, 0)
-		lib.XJS_SetUncatchableException(e.tls, e.context, 1)
-		return interrupted
+		// panic.
+		return e.interrupt()
 	}
 	return e.value(s)
+}
+
+// interrupt ends the code that is running, past every catch and finally in it,
+// as the engine itself does after a poll. It returns what a function that the
+// engine called has to return then.
+func (e *Engine) interrupt() lib.TJSValue {
+	interrupted := lib.XJS_ThrowInternalError(e.tls, e.context, interruptedText, 0)
+	lib.XJS_SetUncatchableException(e.tls, e.context, 1)
+	return interrupted
 }
 
 // contain calls fn and keeps a panic from going up through the engine. run
