@@ -233,6 +233,7 @@ type fakeHost struct {
 	did    []string
 	takes  map[string]time.Duration // how long "open", "run" and "token" take
 	fails  map[string]error         // what goes wrong, by its note
+	panics string                   // the note of what has a mistake of Moombox's own in it
 	outage chan struct{}            // nil while workers can be started; closed when they can be again
 	since  time.Time                // when the outage began
 }
@@ -340,8 +341,11 @@ func (h *fakeHost) work(ctx context.Context, doing string, p jshost.PageID, deta
 	what := doing + " " + pageName(p)
 	h.mu.Lock()
 	h.did = append(h.did, what+detail)
-	takes, gone, err := h.takes[doing], h.gone, h.fails[what]
+	takes, gone, err, panics := h.takes[doing], h.gone, h.fails[what], h.panics == what
 	h.mu.Unlock()
+	if panics {
+		panic("a mistake in " + what)
+	}
 	select {
 	case <-time.After(takes):
 	case <-gone:
@@ -1098,6 +1102,51 @@ func TestWhatIsLetGo(t *testing.T) {
 						t.Errorf("a minter from before %s is held", name)
 					}
 				},
+			})
+		})
+	}
+}
+
+// A mistake of Moombox's own in a mint goes on to its caller, who catches it. So the page has
+// to be closed, and the next mint has to get its turn, or one mistake would cost all tokens.
+func TestAPanicInAMint(t *testing.T) {
+	for name, c := range map[string]struct {
+		set  func(w *world)
+		held bool     // whether there is a minter already
+		host []string // what the host was asked for when it is over
+	}{
+		"while the page opens":                 {func(w *world) { w.host.panics = "open 1.1" }, false, []string{"open 1.1"}},
+		"while BotGuard runs":                  {func(w *world) { w.host.panics = "run 1.1" }, false, []string{"open 1.1", "run 1.1 homepage 1", "close 1.1"}},
+		"while the first token is made":        {func(w *world) { w.host.panics = "token 1.1" }, false, []string{"open 1.1", "run 1.1 homepage 1", "token 1.1", "close 1.1"}},
+		"while the held page makes one":        {func(w *world) { w.host.panics = "token 1.1" }, true, []string{"token 1.1", "close 1.1"}},
+		"while the integrity token is fetched": {func(w *world) { w.web.panics = "GenerateIT" }, false, []string{"open 1.1", "run 1.1 homepage 1", "close 1.1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inWorld(t, func(t *testing.T, w *world) {
+				if c.held {
+					w.wantToken(t, "the first mint", "video", false)
+					w.host.did = nil
+				}
+				c.set(w)
+				func() {
+					defer func() {
+						if recover() == nil {
+							t.Error("the caller does not hear of the panic")
+						}
+					}()
+					w.maker.Mint(t.Context(), "video", false)
+				}()
+				w.wantHost(t, "the mint", c.host...)
+				if w.maker.HoldsMinter() {
+					t.Error("the maker holds a minter that a panic has left behind")
+				}
+
+				w.host.panics, w.web.panics = "", ""
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				if _, err := w.maker.Mint(ctx, "video", false); err != nil {
+					t.Errorf("the next mint gives %v, want a token", err)
+				}
 			})
 		})
 	}

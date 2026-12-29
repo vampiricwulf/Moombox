@@ -267,26 +267,29 @@ func (m *Maker) attempt(ctx context.Context, binding string, from *source) (stri
 }
 
 // makeToken makes a token with a minter, and holds the minter for the next one if it can.
+// Otherwise it closes the page.
 func (m *Maker) makeToken(ctx context.Context, mt *minter, binding string) (string, error) {
+	good := false
+	defer func() { // also when MakeToken panics
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		switch {
+		case good && mt.gen == m.gen:
+			m.minter = mt
+		case mt == m.minter:
+			m.letGo()
+		default: // it is new and of no use, or others have had the minter let go meanwhile
+			m.host.ClosePage(mt.page)
+		}
+	}()
 	token, err := m.host.MakeToken(ctx, mt.page, mt.integrityToken, binding)
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err == nil {
-		m.given[mt.route] = m.now()
-	}
-	good := err == nil || ctx.Err() != nil // that a caller has left is no fault of the page
-	switch {
-	case good && mt.gen == m.gen:
-		m.minter = mt
-	case mt == m.minter:
-		m.letGo()
-	default: // it is new and of no use, or others have had the minter let go meanwhile
-		m.host.ClosePage(mt.page)
-	}
+	good = err == nil || ctx.Err() != nil // that a caller has left is no fault of the page
 	if err != nil {
 		return "", fmt.Errorf("making the token: %w", err)
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.given[mt.route] = m.now()
 	return token, nil
 }
 
@@ -316,7 +319,7 @@ func (m *Maker) newMinter(ctx context.Context, from *source) (mt *minter, err er
 		return nil, err
 	}
 	defer func() {
-		if err != nil {
+		if mt == nil { // also when something panics
 			m.host.ClosePage(page)
 		}
 	}()

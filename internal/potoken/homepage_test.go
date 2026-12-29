@@ -35,6 +35,7 @@ type fakeWeb struct {
 	takes    map[string]time.Duration    // until the answer begins
 	instead  map[string]http.HandlerFunc // answers other than the usual ones
 	broken   map[string]error            // what the connection fails with
+	panics   string                      // the request that has a mistake of Moombox's own in it
 	homepage func(n int) string          // the nth homepage that is asked for
 	life     string                      // of the integrity tokens, as JSON
 }
@@ -94,7 +95,11 @@ func (web *fakeWeb) RoundTrip(r *http.Request) (*http.Response, error) {
 	web.last[what] = webRequest{r.Header.Clone(), body}
 	web.counts[what]++
 	n, takes, instead, broken := web.counts[what], web.takes[what], web.instead[what], web.broken[what]
+	panics := web.panics == what
 	web.mu.Unlock()
+	if panics {
+		panic("a mistake in " + what)
+	}
 	if broken != nil {
 		return nil, broken
 	}
@@ -813,15 +818,14 @@ func TestPlayerURL(t *testing.T) {
 func TestAPanicInALoad(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		w.log.errors = 1
-		asked := w.web.asked
-		w.web.asked = func() { panic("a mistake") }
+		w.web.panics = "homepage"
 		if err := w.wantNoToken(t, "a mint", false); !strings.HasPrefix(err.Error(), "YouTube's homepage could not be read: ") {
 			t.Errorf("the error is %v, want that the homepage could not be read", err)
 		}
 		if w.log.errors != 0 {
 			t.Error("the panic is not in the log")
 		}
-		w.web.asked = asked
+		w.web.panics = ""
 		time.Sleep(10 * time.Second)
 		w.wantToken(t, "the next load", "video", false)
 	})
