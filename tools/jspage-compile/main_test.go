@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -36,7 +37,9 @@ func sum(b []byte) string {
 	return hex.EncodeToString(s[:])
 }
 
-func TestRun(t *testing.T) {
+// repository returns the root of a small one that run can write to.
+func repository(t *testing.T) string {
+	t.Helper()
 	root := t.TempDir()
 	if err := os.CopyFS(root, fstest.MapFS{
 		"jspage/package.json":                {},
@@ -49,6 +52,53 @@ func TestRun(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return root
+}
+
+func TestRunRefusesWhatIsEmpty(t *testing.T) {
+	root := repository(t)
+	for _, in := range []string{
+		`{}`,
+		`{"page": {"version": "31.3.0", "script": "1"}}`,
+		`{"page": {"version": "31.3.0"}, "ejs": {"version": "c47fb1b5", "script": "1"}}`,
+		`{"page": {"script": "1"}, "ejs": {"version": "c47fb1b5", "script": "1"}}`,
+	} {
+		if err := run(root, strings.NewReader(in), io.Discard); err == nil {
+			t.Errorf("run accepts %s", in)
+		}
+	}
+	if left, err := filepath.Glob(filepath.Join(root, "internal", "jsassets", "*")); err != nil || len(left) != 1 {
+		t.Errorf("run has written %q (%v), want only assets.go", left, err)
+	}
+}
+
+func TestNames(t *testing.T) {
+	var out strings.Builder
+	if err := names(&out); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string][]string
+	if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		script, name string
+		want         bool
+	}{
+		{"page", "Date", true},
+		{"ejs", "Date", false},
+		{"ejs", "Array", true},
+		{"page", "structuredClone", false},
+		{"page", "hasOwnProperty", true}, // from the prototype of the global object
+	} {
+		if has := slices.Contains(got[c.script], c.name); has != c.want {
+			t.Errorf("the engine of %s has %s: %t, want %t", c.script, c.name, has, c.want)
+		}
+	}
+}
+
+func TestRun(t *testing.T) {
+	root := repository(t)
 	path := func(name string) string { return filepath.Join(root, "internal", "jsassets", name) }
 	read := func(name string) []byte {
 		t.Helper()

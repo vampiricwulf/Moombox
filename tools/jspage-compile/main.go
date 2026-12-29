@@ -1,6 +1,9 @@
 // Command jspage-compile compiles the two scripts that jspage/build.mjs bundles
 // and writes them to internal/jsassets, with a record of what they were made
 // from. build.mjs runs it in jspage/ and sends it the scripts.
+//
+// With the argument names it prints which global names the engine of each script
+// defines. The build checks with them that a script needs no other.
 package main
 
 import (
@@ -9,10 +12,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/vampiricwulf/Moombox/internal/jsassets"
 	"github.com/vampiricwulf/Moombox/internal/jsengine"
@@ -22,7 +27,13 @@ import (
 type bundle struct{ Version, Script string }
 
 func main() {
-	if err := run("..", os.Stdin, os.Stdout); err != nil {
+	var err error
+	if len(os.Args) == 2 && os.Args[1] == "names" {
+		err = names(os.Stdout)
+	} else {
+		err = run("..", os.Stdin, os.Stdout)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "jspage-compile:", err)
 		os.Exit(1)
 	}
@@ -33,6 +44,11 @@ func run(root string, in io.Reader, out io.Writer) error {
 	var scripts struct{ Page, Ejs bundle }
 	if err := json.NewDecoder(in).Decode(&scripts); err != nil {
 		return fmt.Errorf("reading the scripts: %w", err)
+	}
+	for _, b := range []bundle{scripts.Page, scripts.Ejs} {
+		if b.Version == "" || b.Script == "" {
+			return errors.New("a script or its version is missing")
+		}
 	}
 	inputs, err := jsassets.InputsHash(os.DirFS(root))
 	if err != nil {
@@ -67,6 +83,31 @@ func run(root string, in io.Reader, out io.Writer) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(folder, "manifest.json"), append(record, '\n'), 0o644)
+}
+
+// names writes the global names that each script finds in its engine, as JSON.
+func names(out io.Writer) error {
+	all := map[string][]string{}
+	for script, create := range map[string]func(int) (*jsengine.Engine, error){
+		"page": jsengine.New,
+		"ejs":  jsengine.NewWithoutDates,
+	} {
+		e, err := create(16 << 20)
+		if err != nil {
+			return err
+		}
+		defer e.Close()
+		list, err := e.Eval(`(function () {
+			var names = [];
+			for (var o = globalThis; o; o = Object.getPrototypeOf(o)) names.push(...Object.getOwnPropertyNames(o));
+			return names.join();
+		})()`)
+		if err != nil {
+			return err
+		}
+		all[script] = strings.Split(list, ",")
+	}
+	return json.NewEncoder(out).Encode(all)
 }
 
 // pack writes code to a gzip file, unless the file holds that code already: the

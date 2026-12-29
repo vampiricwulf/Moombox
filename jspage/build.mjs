@@ -10,34 +10,13 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import * as esbuild from "esbuild";
-import { bundleJsdom, filesIn } from "./bundle/build-jsdom.mjs";
+import { bundleEjs, ejsFolder } from "./bundle/build-ejs.mjs";
+import { bundleJsdom } from "./bundle/build-jsdom.mjs";
+import { requireInstalled } from "./bundle/installed.mjs";
 
 const here = import.meta.dirname;
-// internal/jsassets names this folder as well, to notice when ejs has changed.
-const ejsFolder = path.join(here, "..", "bgutil-sidecar", "vendor", "ejs");
 
-async function bundleEjs() {
-  const { outputFiles, metafile } = await esbuild.build({
-    entryPoints: ["bundle/ejs.js"],
-    absWorkingDir: here,
-    // An alias is looked up from here. Without one, ejs would get its two packages
-    // from whichever node_modules is nearest to its own folder.
-    alias: { ejs: ejsFolder, meriyah: "meriyah", astring: "astring" },
-    bundle: true,
-    platform: "neutral",
-    format: "iife",
-    target: "node20",
-    minify: true,
-    legalComments: "none",
-    metafile: true,
-    write: false,
-    logLevel: "silent", // what goes wrong is thrown
-  });
-  return { script: outputFiles[0].text, files: filesIn(metafile) };
-}
-
-const title = ({ name, version }) => `${name} ${version}`;
+const title = ({ name, version }) => (version ? `${name} ${version}` : name);
 const byTitle = (a, b) => (title(a) < title(b) ? -1 : 1);
 
 /** The npm packages that files come from. */
@@ -50,10 +29,14 @@ function npmPackages(files) {
   }).sort(byTitle);
 }
 
-/** The modules of modernc.org in the engine, whatever system it is built for. */
+/**
+ * The modules of modernc.org in the engine, whatever system it is built for.
+ * Without their versions: SQLite moves some of them every few weeks, and then
+ * this file would have to be written again for nothing.
+ */
 function engineModules() {
   const modules = new Map();
-  const format = "{{with .Module}}{{.Path}}\t{{.Version}}\t{{.Dir}}{{end}}";
+  const format = "{{with .Module}}{{.Path}}\t{{.Dir}}{{end}}";
   for (const [GOOS, GOARCH] of [["windows", "amd64"], ["linux", "amd64"], ["linux", "arm64"]]) {
     const list = execFileSync("go", ["list", "-deps", "-f", format, "../internal/jsengine"], {
       cwd: here,
@@ -61,8 +44,8 @@ function engineModules() {
       env: { ...process.env, GOOS, GOARCH },
     });
     for (const line of list.split("\n")) {
-      const [name, version, folder] = line.trim().split("\t");
-      if (name.startsWith("modernc.org/")) modules.set(name, { name, version, folder });
+      const [name, folder] = line.trim().split("\t");
+      if (name.startsWith("modernc.org/")) modules.set(name, { name, folder });
     }
   }
   return [...modules.values()].sort(byTitle);
@@ -79,13 +62,17 @@ function licence(folder) {
 function notices(groups) {
   const rule = "-".repeat(80);
   return [
-    "Third-party code in the scripts that Moombox runs for YouTube and in the engine\n" +
-      "that runs them. jspage/build.mjs writes this file.",
+    "Third-party code in the two scripts that Moombox runs for YouTube, and in the\n" +
+      "engine that runs them, as far as that comes from modernc.org. jspage/build.mjs\n" +
+      "writes this file.",
+    "The other Go modules of Moombox and of the engine are not in here. go.mod lists\n" +
+      "them, and the version of every one.",
     ...groups.map(([what, packages]) => [`${what}:`, ...packages.map((p) => `  ${title(p)}`)].join("\n")),
     ...groups.flatMap(([, packages]) => packages).map((p) => `${rule}\n${title(p)}\n${rule}\n\n${licence(p.folder)}`),
   ].join("\n\n") + "\n";
 }
 
+requireInstalled(here);
 const page = await bundleJsdom();
 const pagePackages = npmPackages(page.files);
 const ejs = await bundleEjs();

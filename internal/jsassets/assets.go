@@ -69,7 +69,8 @@ func unpack(file string) (io.Reader, int) {
 	return r, int(binary.LittleEndian.Uint32([]byte(file[len(file)-4:])))
 }
 
-// ejsFolder is where ejs is in the repository. jspage/build.mjs names it too.
+// ejsFolder is where ejs is in the repository. jspage/bundle/build-ejs.mjs names
+// it too.
 const ejsFolder = "bgutil-sidecar/vendor/ejs"
 
 // InputsHash identifies everything that the two scripts are made from, in the

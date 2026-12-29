@@ -3,6 +3,7 @@ package jsassets
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"maps"
 	"os"
@@ -31,6 +32,17 @@ func TestTheCompiledFilesMatchTheirSources(t *testing.T) {
 	}
 	if info.Engine != jsengine.Version {
 		t.Errorf("the scripts are compiled for %s and the engine is %s: %s", info.Engine, jsengine.Version, rebuild)
+	}
+	var project struct{ Dependencies map[string]string }
+	text, err := os.ReadFile("../../jspage/package.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(text, &project); err != nil {
+		t.Fatal(err)
+	}
+	if want := project.Dependencies["jsdom"]; info.Jsdom != want {
+		t.Errorf("the page is jsdom %q, package.json asks for %q: %s", info.Jsdom, want, rebuild)
 	}
 	version, err := os.ReadFile("../../" + ejsFolder + "/VERSION")
 	if err != nil {
@@ -145,9 +157,13 @@ func TestThePageOpens(t *testing.T) {
 	if err := e.RunCompiled(Page()); err != nil {
 		t.Fatal(err)
 	}
-	got := eval(t, e, `new __JSDOM("<p>hello", {virtualConsole: new __VC()}).window.document.querySelector("p").textContent`)
-	if got != "hello" {
+	eval(t, e, `var p = new __JSDOM("<p>hello", {virtualConsole: new __VC()}).window.document.querySelector("p")`)
+	if got := eval(t, e, "p.textContent"); got != "hello" {
 		t.Errorf("the page reads %q, want hello", got)
+	}
+	// Bundling shortens names. A script on the page would notice.
+	if got := eval(t, e, "p.constructor.name"); got != "HTMLParagraphElement" {
+		t.Errorf("the paragraph is a %s, want an HTMLParagraphElement", got)
 	}
 }
 

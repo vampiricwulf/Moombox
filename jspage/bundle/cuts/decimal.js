@@ -1,6 +1,7 @@
-// decimal.js: exact decimals. jsdom uses them for the steps of <input
-// type=number> and its kin. Here those are ordinary numbers, rounded to 12 digits
-// so that 0.1 + 0.2 is still 0.3.
+// decimal.js: exact decimals. jsdom uses them for every <input> that has steps,
+// from numbers to dates. Here they are ordinary numbers, rounded to 12 digits so
+// that 0.1 + 0.2 is still 0.3. A longer number loses its last ones, and so does a
+// date and time with milliseconds.
 const num = (x) => (x instanceof Decimal ? x.n : Number(x));
 const tidy = (x) => Number(x.toPrecision(12));
 class Decimal {

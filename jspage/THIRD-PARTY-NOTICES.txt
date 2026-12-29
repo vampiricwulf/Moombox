@@ -1,5 +1,9 @@
-Third-party code in the scripts that Moombox runs for YouTube and in the engine
-that runs them. jspage/build.mjs writes this file.
+Third-party code in the two scripts that Moombox runs for YouTube, and in the
+engine that runs them, as far as that comes from modernc.org. jspage/build.mjs
+writes this file.
+
+The other Go modules of Moombox and of the engine are not in here. go.mod lists
+them, and the version of every one.
 
 The page, internal/jsassets/page.qbc.gz:
   @exodus/bytes 1.16.0
@@ -29,10 +33,10 @@ The solver, internal/jsassets/ejs.qbc.gz:
   meriyah 7.4.2
 
 The engine, QuickJS translated to Go:
-  modernc.org/libc v1.80.1
-  modernc.org/libquickjs v0.14.0
-  modernc.org/mathutil v1.7.1
-  modernc.org/memory v1.12.1
+  modernc.org/libc
+  modernc.org/libquickjs
+  modernc.org/mathutil
+  modernc.org/memory
 
 --------------------------------------------------------------------------------
 @exodus/bytes 1.16.0
@@ -862,7 +866,7 @@ Permission to use, copy, modify, and/or distribute this software for any purpose
 THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 --------------------------------------------------------------------------------
-modernc.org/libc v1.80.1
+modernc.org/libc
 --------------------------------------------------------------------------------
 
 Copyright (c) 2017 The Libc Authors. All rights reserved.
@@ -1200,7 +1204,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-modernc.org/libquickjs v0.14.0
+modernc.org/libquickjs
 --------------------------------------------------------------------------------
 
 Copyright (c) 2024 The libquickjs-go Authors. All rights reserved.
@@ -1255,7 +1259,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-modernc.org/mathutil v1.7.1
+modernc.org/mathutil
 --------------------------------------------------------------------------------
 
 Copyright (c) 2014 The mathutil Authors. All rights reserved.
@@ -1287,7 +1291,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-modernc.org/memory v1.12.1
+modernc.org/memory
 --------------------------------------------------------------------------------
 
 Copyright (c) 2017 The Memory Authors. All rights reserved.
