@@ -19,7 +19,7 @@
 
 ## Runtime
 
-- **Go version:** 1.27 (`toolchain go1.27.4`)
+- **Go version:** 1.27 (`toolchain go1.27.5`)
 - **Module path:** github.com/vampiricwulf/Moombox
 - **Database schema version:** 31
 - **Default port:** 774
