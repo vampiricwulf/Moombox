@@ -32,7 +32,7 @@ func TestTheCompiledFilesMatchTheirSources(t *testing.T) {
 	if info.Engine != jsengine.Version {
 		t.Errorf("the scripts are compiled for %s and the engine is %s: %s", info.Engine, jsengine.Version, rebuild)
 	}
-	version, err := os.ReadFile("../../bgutil-sidecar/vendor/ejs/VERSION")
+	version, err := os.ReadFile("../../" + ejsFolder + "/VERSION")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,14 +67,14 @@ func TestInputsHash(t *testing.T) {
 	const readme = "jspage/README.md" // nothing is made from it
 	file := func(text string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(text)} }
 	tree := fstest.MapFS{
-		"jspage/package.json":                   file("{}\n"),
-		"jspage/package-lock.json":              file("{}\n"),
-		"jspage/build.mjs":                      file("build()\n"),
-		"jspage/bundle/cuts.mjs":                file("one\ntwo\n"),
-		"jspage/bundle/cuts/a.js":               file("a"),
-		"bgutil-sidecar/vendor/ejs/VERSION":     file("1\n"),
-		"bgutil-sidecar/vendor/ejs/src/main.ts": file("main"),
-		readme:                                  file("# How\n"),
+		"jspage/package.json":      file("{}\n"),
+		"jspage/package-lock.json": file("{}\n"),
+		"jspage/build.mjs":         file("build()\n"),
+		"jspage/bundle/cuts.mjs":   file("one\ntwo\n"),
+		"jspage/bundle/cuts/a.js":  file("a"),
+		ejsFolder + "/VERSION":     file("1\n"),
+		ejsFolder + "/src/main.ts": file("main"),
+		readme:                     file("# How\n"),
 	}
 	hash := func(change func(fstest.MapFS)) string {
 		t.Helper()

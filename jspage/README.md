@@ -55,7 +55,7 @@ node_modules/jsdom/lib/api.js:2:19: ERROR: [plugin: replace] node:dns is a modul
 
 1. Open the file that the message names, and see what it does with the module.
 2. Add `bundle/stubs/dns.js` with the members that it uses. If the page never calls them, let them throw. If they run while jsdom loads, return something that lets it go on.
-3. If the file belongs to a package that the page has no use for, cut the package instead.
+3. If the file belongs to a package that the page has no use for, cut the package instead: with a small file in `bundle/cuts` that has the same exports, and a line in `bundle/cuts.mjs`.
 
 The build cannot see a new member of a module that has a stub already. It would be `undefined`, and fail only when a script gets that far. So compare what jsdom takes from Node before and after the update:
 
@@ -76,7 +76,7 @@ Four parts of jsdom's packages are replaced by the small files in `bundle/cuts`.
 | numbers | `decimal.js` | The steps of `<input type=number>` are ordinary numbers, rounded to 12 digits. | It has no such field. |
 | xml | `saxes`, `character-entities` | Every XML text counts as broken. | It is HTML, which has a parser of its own. |
 | domains | `tldts`, `tr46` | A cookie's domain is the last two labels of the host name, or three as in `example.co.uk`. A host name beyond ASCII is invalid. | Its address is `www.youtube.com`. |
-| encodings | the character tables in `@exodus/bytes` | Decoding Shift_JIS, EUC-JP, EUC-KR, Big5 or GB18030 throws. | It is UTF-8. |
+| encodings | the character tables in `@exodus/bytes` | Decoding GBK, GB18030, Big5, EUC-JP, ISO-2022-JP, Shift_JIS or EUC-KR throws. | It is UTF-8. |
 
 ## What the build must keep
 
