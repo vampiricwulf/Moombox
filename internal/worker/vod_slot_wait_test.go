@@ -71,7 +71,7 @@ func TestStaleVodExtractionAfterSlotWait(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w, db := testWorkerSetup(t)
 			w.orchestrator.SetFfmpegPath(ffmpegPath)
-			w.orchestrator.routedCipher = stubCipherSolver{}
+			w.orchestrator.solver = stubCipherSolver{}
 			_, outputDir := muxFixtureJob(t, w, db, "j-stale")
 			db.UpdateJobFields("j-stale", map[string]any{"status": database.StatusUpcoming})
 

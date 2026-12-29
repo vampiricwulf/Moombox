@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/vampiricwulf/Moombox/internal/bgutils"
 	"github.com/vampiricwulf/Moombox/internal/cipher"
@@ -128,7 +129,7 @@ func TestDownloadVodFallsBackToChallengeFreeFormats(t *testing.T) {
 			job, logs := reextractJob(t)
 			rec := &warnRecorder{captureLogger: logs}
 			job.Logger = rec
-			res, err := DownloadVod(context.Background(), job, info, tc.solver, nil, nil, nil)
+			res, err := DownloadVod(context.Background(), job, info, tc.solver, nil, nil)
 			if err != nil {
 				t.Fatalf("DownloadVod = %v, want the visionos copies", err)
 			}
@@ -169,7 +170,7 @@ func TestDownloadVodFallsBackToChallengeFreeFormats(t *testing.T) {
 		calls := fakeCookieless(t, visionosCopies(info), nil)
 		job, _ := reextractJob(t)
 		solver := &challengeSolver{sigErr: errors.New("context deadline exceeded")}
-		_, err := DownloadVod(context.Background(), job, info, solver, nil, nil, nil)
+		_, err := DownloadVod(context.Background(), job, info, solver, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "primary and alternate") || errors.Is(err, errChallengesUnsolvable) {
 			t.Errorf("DownloadVod = %v, want the re-selection's own failure, unmarked", err)
 		}
@@ -182,7 +183,7 @@ func TestDownloadVodFallsBackToChallengeFreeFormats(t *testing.T) {
 		calls := fakeCookieless(t, nil, errors.New("visionos 403"))
 		job, logs := reextractJob(t)
 		solver := &challengeSolver{sigErr: fmt.Errorf("%w: the sidecar is not running", cipher.ErrSidecarUnavailable)}
-		_, err := DownloadVod(context.Background(), job, tvChallengeInfo(true), solver, nil, nil, nil)
+		_, err := DownloadVod(context.Background(), job, tvChallengeInfo(true), solver, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "without solving the player JS") || !errors.Is(err, cipher.ErrSidecarUnavailable) {
 			t.Errorf("DownloadVod = %v, want the no-format error carrying the cause", err)
 		}
@@ -217,7 +218,7 @@ func TestDownloadVodFallsBackToChallengeFreeFormats(t *testing.T) {
 		info.Formats[1] = wc(info.Formats[1])
 		calls := fakeCookieless(t, append(visionosCopies(info)[:1], vrAudio), nil)
 		job, logs := reextractJob(t)
-		_, err := DownloadVod(context.Background(), job, info, &challengeSolver{n: sentinelOf}, nil, &bgutils.PotProvider{}, nil)
+		_, err := DownloadVod(context.Background(), job, info, &challengeSolver{n: sentinelOf}, &bgutils.PotProvider{}, nil)
 		if !errors.Is(err, errMissingPot) || !strings.Contains(err.Error(), "the audio stream has no copy usable without a GVS PO token") {
 			t.Fatalf("DownloadVod = %v, want the missing_pot failure naming the lost audio", err)
 		}
@@ -268,12 +269,10 @@ func TestSystemicResolveFailure(t *testing.T) {
 }
 
 // TestNoSolverWiredIsTheSidecarUnavailable: a signatureCipher format resolved
-// with no solver wired at all — neither the routed composite nor goja — fails
-// with cipher.ErrSidecarUnavailable wrapped, so it is the systemic failure it
-// is (no sidecar, and not even goja's port of ejs, the last solver asked) and
-// the setup falls back to the formats that need no player JS. It used to be
-// an untyped "requires sig but no solver wired", which the fallback could not
-// tell from one URL's own failure.
+// with no solver wired at all fails with cipher.ErrSidecarUnavailable wrapped,
+// so it is the systemic failure it is and the setup falls back to the formats
+// that need no player JS. It used to be an untyped "requires sig but no solver
+// wired", which the fallback could not tell from one URL's own failure.
 //
 // Mutants: either wrap reverted to the untyped error (its row).
 func TestNoSolverWiredIsTheSidecarUnavailable(t *testing.T) {
@@ -284,10 +283,10 @@ func TestNoSolverWiredIsTheSidecarUnavailable(t *testing.T) {
 		resolve func() (string, error)
 	}{
 		{"resolveFormatURL", func() (string, error) {
-			return resolveFormatURL(context.Background(), &signed, nil, nil, nPlayer, logs)
+			return resolveFormatURL(context.Background(), &signed, nil, nPlayer, logs)
 		}},
 		{"resolveFormatURLByItag", func() (string, error) {
-			return resolveFormatURLByItag(context.Background(), []youtube.Format{signed}, 299, nil, nil, nPlayer, logs)
+			return resolveFormatURLByItag(context.Background(), []youtube.Format{signed}, 299, nil, nPlayer, logs)
 		}},
 	} {
 		_, err := tc.resolve()
@@ -297,5 +296,162 @@ func TestNoSolverWiredIsTheSidecarUnavailable(t *testing.T) {
 		if !systemicResolveFailure(err, &signed, nPlayer) {
 			t.Errorf("%s: %v is not a systemic resolve failure", tc.name, err)
 		}
+	}
+}
+
+// errSolver is a cipher.Solver that fails everything it is asked with err(ctx).
+type errSolver func(ctx context.Context) error
+
+func (e errSolver) Sig(ctx context.Context, _, _ string) (string, error) { return "", e(ctx) }
+func (e errSolver) N(ctx context.Context, _, _ string) (string, error)   { return "", e(ctx) }
+func (e errSolver) Batch(ctx context.Context, _ string, _, _ []string) (map[string]string, map[string]string, error) {
+	return nil, nil, e(ctx)
+}
+
+// TestAWaitingWorkerChangesNoPath: a solve that ends because its caller's own
+// context has ended is not a failure that every format of the player shares
+// (systemicResolveFailure), whatever the solver says at that point. It has shown
+// nothing about the player, and a live capture leaves its path for good on such
+// a failure, so neither do the predicates that decide about a path take it for
+// one (setupFailedOnChallenges, liveSwitchWanted). That goes for a signature,
+// for an n in the query, and for one in the path, as manifests carry it.
+//
+// For a caller that still has time each of the cipher package's sentinels is
+// systemic, and so is an n that merely got no answer (cipher.ErrNUnsolved). A
+// signature that one request failed for a reason of its own is not.
+//
+// Mutants: cipher handing on ErrNUnsolved, or the solver's error, when the
+// caller's context has ended (the rows of a caller out of time); a sentinel
+// dropped from systemicResolveFailure (its rows of a caller with time).
+func TestAWaitingWorkerChangesNoPath(t *testing.T) {
+	format := func(ctx context.Context, f *youtube.Format, s cipher.Solver) error {
+		_, err := resolveFormatURL(ctx, f, s, nPlayer, nil)
+		return err
+	}
+	manifest := func(ctx context.Context, f *youtube.Format, s cipher.Solver) error {
+		_, err := cipher.RoutedDecryptNInURL(ctx, s, nPlayer, f.URL)
+		return err
+	}
+	ofItsOwn := errors.New("a failure of its own")
+	for _, tc := range []struct {
+		name  string
+		f     youtube.Format
+		isN   bool
+		solve func(context.Context, *youtube.Format, cipher.Solver) error
+	}{
+		{"a signature", youtube.Format{Itag: 299, URL: "https://x/videoplayback?itag=299", EncryptedSig: "ENCSIG", SigKey: "sig"}, false, format},
+		{"a query n", youtube.Format{Itag: 299, URL: "https://x/videoplayback?itag=299&n=" + nChal}, true, format},
+		{"a path n", youtube.Format{Itag: 299, URL: "https://x/videoplayback/itag/299/n/" + nChal + "/sq/1"}, true, manifest},
+	} {
+		info := &youtube.VideoInfo{StreamStatus: youtube.StreamLive, Formats: []youtube.Format{tc.f}}
+		for _, said := range []error{cipher.ErrSidecarUnavailable, cipher.ErrPlayerJSStale, cipher.ErrPlayerJSFetch, ofItsOwn} {
+			failure := fmt.Errorf("player cafef00d: %w", said)
+			t.Run(tc.name+"/"+said.Error(), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(t.Context(), credentialRefreshTimeout)
+					defer cancel()
+					err := tc.solve(ctx, &tc.f, errSolver(func(ctx context.Context) error {
+						<-ctx.Done()
+						return failure
+					}))
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Errorf("out of time: %v, want the context's own error", err)
+					}
+					if systemicResolveFailure(err, &tc.f, nPlayer) || setupFailedOnChallenges(err) || liveSwitchWanted(info, err, false) {
+						t.Errorf("out of time: %v reads as a player that cannot be solved", err)
+					}
+				})
+
+				err := tc.solve(t.Context(), &tc.f, errSolver(func(context.Context) error { return failure }))
+				if want := tc.isN || said != ofItsOwn; systemicResolveFailure(err, &tc.f, nPlayer) != want ||
+					setupFailedOnChallenges(err) != want || liveSwitchWanted(info, err, false) != want {
+					t.Errorf("with time left: systemic must be %v for %v", want, err)
+				}
+			})
+		}
+	}
+}
+
+// TestASetupOutOfTimeTriesNothingElse: a setup whose own context ends while a
+// URL is being solved ends there, with the context's error. No other format is
+// taken in the place of the one being solved: nothing was wrong with it, and the
+// one that stands in is what the whole recording is made of. A DASH setup does
+// not go on to a token and a manifest for a URL that was never solved, and an
+// HLS one asks no other client for a master.
+//
+// The formats that could stand in here need nothing solved, so a re-selection
+// would succeed.
+//
+// Mutants: the check of the context dropped from resolveVodURLs, for the video
+// or for the audio, or from resolveManifestlessStream (the free format is
+// taken); DownloadDash going on after a manifest URL that did not resolve (a
+// token is minted).
+func TestASetupOutOfTimeTriesNothingElse(t *testing.T) {
+	w, h, fps := 1280, 720, 30
+	video := youtube.Format{Itag: 302, URL: "https://r1.googlevideo.com/videoplayback?itag=302&n=" + nChal,
+		MimeType: `video/webm; codecs="vp9"`, Bitrate: 2_000_000, Width: &w, Height: &h, Fps: &fps, Source: "tv_auth"}
+	freeVideo := video
+	freeVideo.Itag, freeVideo.URL = 303, "https://r1.googlevideo.com/videoplayback?itag=303"
+	audio := youtube.Format{Itag: 251, URL: "https://r1.googlevideo.com/videoplayback?itag=251&n=" + nChal,
+		MimeType: `audio/webm; codecs="opus"`, Bitrate: 160_000, Source: "tv_auth"}
+	freeAudio := audio
+	freeAudio.Itag, freeAudio.URL = 140, "https://r1.googlevideo.com/videoplayback?itag=140"
+	pool := []youtube.Format{video, freeVideo, audio, freeAudio}
+
+	for _, tc := range []struct {
+		name  string
+		setup func(ctx context.Context, job *JobContext, solver cipher.Solver) (nothingElse bool, err error)
+	}{
+		{"a file's video", func(ctx context.Context, job *JobContext, solver cipher.Solver) (bool, error) {
+			res := &DownloadResult{HasVideo: true, VideoFormat: &video}
+			_, _, err := resolveVodURLs(ctx, job, res, pool, nil, nil, solver, nPlayer)
+			return res.VideoFormat.Itag == video.Itag, err
+		}},
+		{"a file's audio", func(ctx context.Context, job *JobContext, solver cipher.Solver) (bool, error) {
+			res := &DownloadResult{HasVideo: true, VideoFormat: &freeVideo, HasAudio: true, AudioFormat: &audio}
+			_, _, err := resolveVodURLs(ctx, job, res, pool, nil, nil, solver, nPlayer)
+			return res.AudioFormat.Itag == audio.Itag, err
+		}},
+		{"a manifest-free stream", func(ctx context.Context, job *JobContext, solver cipher.Solver) (bool, error) {
+			cands, _ := partitionManifestlessFormats(pool)
+			_, retry, err := resolveManifestlessStream(ctx, pool, cands, &cands[0], 0, 0, true, "", false, true, solver, nPlayer, map[int]bool{}, job.Logger)
+			return retry == nil, err
+		}},
+		{"a DASH manifest", func(ctx context.Context, job *JobContext, solver cipher.Solver) (bool, error) {
+			mints := fakeVodMint(t, "tok", nil)
+			_, err := DownloadDash(ctx, job, &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlayerURL: nPlayer, DashManifestSource: "web",
+				DashManifestURL: "http://127.0.0.1:1/api/manifest/dash/id/abc?n=" + nChal}, solver, nil, &bgutils.PotProvider{}, nil)
+			return mints.Load() == 0, err
+		}},
+		{"an HLS master", func(ctx context.Context, job *JobContext, solver cipher.Solver) (bool, error) {
+			orig, asked := fetchCookielessHls, false
+			fetchCookielessHls = func(*youtube.Service, context.Context, string) (string, string, error) {
+				asked = true
+				return "", "", errors.New("no master")
+			}
+			defer func() { fetchCookielessHls = orig }()
+			job.YT = youtube.NewService(nil, &discardLogger{})
+			_, err := DownloadHls(ctx, job, &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlayerURL: nPlayer, HlsManifestSource: "web",
+				HlsManifestURL: "http://127.0.0.1:1/api/manifest/hls_variant/n/" + nChal + "/file/index.m3u8"}, solver, nil, nil, nil)
+			return !asked, err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			asked := 0
+			job, _ := vodPotJob(t)
+			nothingElse, err := tc.setup(ctx, job, errSolver(func(context.Context) error {
+				asked++
+				cancel()
+				return errors.New("still waiting")
+			}))
+			if !errors.Is(err, context.Canceled) || setupFailedOnChallenges(err) || errors.Is(err, errMissingPot) {
+				t.Errorf("err = %v, want the context's own error", err)
+			}
+			if !nothingElse || asked != 1 {
+				t.Errorf("nothing else tried: %v, the solver asked %d times; want true after one question", nothingElse, asked)
+			}
+		})
 	}
 }

@@ -67,9 +67,9 @@ func TestLivePortVerify(t *testing.T) {
 	if !in.HasAnyAuthCookie() {
 		t.Fatal("that cookie file carries no YouTube auth cookie")
 	}
-	in.PlayerAPI.SetCipherSolver(goja)
+	in.PlayerAPI.SetPlayers(goja)
 	out := NewService(cookies.NewCookieJar(), log)
-	out.PlayerAPI.SetCipherSolver(goja)
+	out.PlayerAPI.SetPlayers(goja)
 
 	// report prints what a scenario sent and logged, then clears both.
 	report := func(t *testing.T) []portCall {
@@ -126,7 +126,7 @@ func TestLivePortVerify(t *testing.T) {
 				case <-ctx.Done():
 				}
 			}
-			u, err := cipher.ResolveFormatURL(ctx, routed, goja, f.SolverPlayerURL(info.PlayerURL), cipher.ResolveFormatRequest{
+			u, err := cipher.ResolveFormatURL(ctx, routed, f.SolverPlayerURL(info.PlayerURL), cipher.ResolveFormatRequest{
 				URL: f.URL, EncryptedSig: f.EncryptedSig, SigKey: f.SigKey,
 			})
 			if err != nil {

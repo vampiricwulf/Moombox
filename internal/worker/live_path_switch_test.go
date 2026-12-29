@@ -144,11 +144,11 @@ func TestLiveRefreshFailingOnTheChallengesSwitchesPathInANewPart(t *testing.T) {
 					t.Fatal(err)
 				}
 				o := w.orchestrator
-				o.routedCipher, o.cipherSolver, o.potProvider = failingSigSolver{}, nil, &bgutils.PotProvider{}
+				o.solver, o.potProvider = failingSigSolver{}, &bgutils.PotProvider{}
 				if tc.split {
 					gate := &gateSolver{}
 					gate.open.Store(true)
-					o.routedCipher = gate
+					o.solver = gate
 					o.notifier = splitSender{onSplit: func() { gate.open.Store(false) }}
 				}
 				o.SetFfmpegPath(filepath.Join(t.TempDir(), "no-ffmpeg"))
@@ -423,7 +423,7 @@ func TestNoJSCaptureRefreshesOnTheNoJSFormats(t *testing.T) {
 				ManifestlessDashStrategy = ms
 			}
 			before := len(ms.seen)
-			o := &DownloadOrchestrator{logger: discardLogger{}, routedCipher: failingSigSolver{}}
+			o := &DownloadOrchestrator{logger: discardLogger{}, solver: failingSigSolver{}}
 			if _, err := o.refreshDownload(context.Background(), job, info, false); err != nil && tc.wantVO {
 				t.Fatalf("refreshDownload = %v", err)
 			}

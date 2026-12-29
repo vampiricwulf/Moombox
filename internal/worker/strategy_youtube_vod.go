@@ -23,14 +23,10 @@ var errEmptyGvsToken = errors.New("PO token generator returned an empty token")
 // For YouTube VODs, format URLs point to complete files (not segmented).
 // Downloads video and audio streams as whole files via HTTP GET.
 //
-// routedSolver is the composite cipher.Solver used for sig + n
-// decryption on the chosen format URL(s). cipherSolver is the legacy
-// goja resolver used as the n-fallback path. Both are accepted (rather
-// than only routedSolver) so the wiring stays consistent with the
-// other YouTube strategies — the orchestrator passes whatever it has.
+// solver is used for sig + n decryption on the chosen format URL(s).
 // isOnline is the connectivity check the downloaders wait an outage out on,
 // as on the live strategies; nil disables the wait.
-func DownloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, routedSolver cipher.Solver, cipherSolver *cipher.GojaResolver, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
+func DownloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, solver cipher.Solver, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
 	// A run (downloadVod) that cannot record what it selected fails, before
 	// anything is built or written, with one of two causes that a run over
 	// other formats or another binding answers — each at most once, in
@@ -41,7 +37,7 @@ func DownloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	st := &vodDegrades{}
 	info, trusted := videoInfo, false
 	for {
-		res, err := downloadVod(ctx, job, info, st, routedSolver, cipherSolver, potProvider, isOnline)
+		res, err := downloadVod(ctx, job, info, st, solver, potProvider, isOnline)
 		if err == nil || ctx.Err() != nil {
 			return res, err
 		}
@@ -143,7 +139,7 @@ func (st *vodDegrades) gvsToken(ctx context.Context, p *bgutils.PotProvider, inf
 // (errChallengesUnsolvable) — the first selection's, or a missing_pot
 // degrade's — ends the run, for DownloadVod's challenge-free degrade to
 // answer.
-func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, st *vodDegrades, routedSolver cipher.Solver, cipherSolver *cipher.GojaResolver, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
+func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, st *vodDegrades, solver cipher.Solver, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
 	// formats is the list this run selects from: the extraction's, or the
 	// challenge-free degrade's once a run has failed on the player's JS
 	// challenges (st.formats) — the list a missing_pot degrade then merges
@@ -172,7 +168,7 @@ func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 		}
 		return nil, fmt.Errorf("no suitable formats found for VOD download")
 	}
-	videoResolved, audioResolved, err := resolveVodURLs(ctx, job, result, pool, nil, segmented, routedSolver, cipherSolver, videoInfo.PlayerURL)
+	videoResolved, audioResolved, err := resolveVodURLs(ctx, job, result, pool, nil, segmented, solver, videoInfo.PlayerURL)
 	if err != nil {
 		return nil, err
 	}
@@ -372,7 +368,7 @@ func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 			// it, and the run it makes degrades for the token again over the
 			// formats that need no player JS, on this run's mint and
 			// re-extract.
-			videoResolved, audioResolved, err = resolveVodURLs(ctx, job, result, pool, dropped, segmented, routedSolver, cipherSolver, videoInfo.PlayerURL)
+			videoResolved, audioResolved, err = resolveVodURLs(ctx, job, result, pool, dropped, segmented, solver, videoInfo.PlayerURL)
 			if err != nil {
 				return nil, err
 			}
@@ -455,7 +451,7 @@ func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 			SegmentWorkers:      job.Config.SegmentWorkers,
 			PoToken:             videoPoToken,
 			IsOnline:            isOnline,
-			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.VideoFormat, videoResolved, routedSolver, cipherSolver, vodRefreshMinter(potProvider), "VOD video"),
+			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.VideoFormat, videoResolved, solver, vodRefreshMinter(potProvider), "VOD video"),
 			Logger:              newScopedLogger(job.Logger, "jobID", job.Job.ID, "stream", "video"),
 		})
 	}
@@ -471,7 +467,7 @@ func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 			SegmentWorkers:      job.Config.SegmentWorkers,
 			PoToken:             audioPoToken,
 			IsOnline:            isOnline,
-			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.AudioFormat, audioResolved, routedSolver, cipherSolver, vodRefreshMinter(potProvider), "VOD audio"),
+			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.AudioFormat, audioResolved, solver, vodRefreshMinter(potProvider), "VOD audio"),
 			Logger:              newScopedLogger(job.Logger, "jobID", job.Job.ID, "stream", "audio"),
 		})
 	}
@@ -655,11 +651,13 @@ func selectVodFormats(job *JobContext, formats, dropped, segmented []youtube.For
 // the sidecar down or not configured, a player ejs cannot solve, an n no
 // solver answered, no player URL) is not re-selected around one itag at a
 // time — the alternate would fail alike — and comes back at once, marked
-// errChallengesUnsolvable, for DownloadVod's challenge-free fallback.
-func resolveVodURLs(ctx context.Context, job *JobContext, result *DownloadResult, pool, dropped, segmented []youtube.Format, routedSolver cipher.Solver, cipherSolver *cipher.GojaResolver, playerURL string) (videoResolved, audioResolved string, err error) {
+// errChallengesUnsolvable, for DownloadVod's challenge-free fallback. A failure
+// once ctx has ended comes back at once too, unmarked: it says nothing about the
+// format.
+func resolveVodURLs(ctx context.Context, job *JobContext, result *DownloadResult, pool, dropped, segmented []youtube.Format, solver cipher.Solver, playerURL string) (videoResolved, audioResolved string, err error) {
 	if result.HasVideo && result.VideoFormat != nil {
-		resolvedURL, err := resolveFormatURL(ctx, result.VideoFormat, routedSolver, cipherSolver, playerURL, job.Logger)
-		if systemicResolveFailure(err, result.VideoFormat, playerURL) {
+		resolvedURL, err := resolveFormatURL(ctx, result.VideoFormat, solver, playerURL, job.Logger)
+		if err != nil && (ctx.Err() != nil || systemicResolveFailure(err, result.VideoFormat, playerURL)) {
 			return "", "", fmt.Errorf("VOD: video URL resolve failed: %w", markChallengeFailure(err, result.VideoFormat, playerURL))
 		}
 		if err != nil {
@@ -669,7 +667,7 @@ func resolveVodURLs(ctx context.Context, job *JobContext, result *DownloadResult
 			if !alt.HasVideo || alt.VideoFormat == nil {
 				return "", "", fmt.Errorf("VOD: video URL resolve failed and no alternate format: %w", err)
 			}
-			resolvedURL, err = resolveFormatURL(ctx, alt.VideoFormat, routedSolver, cipherSolver, playerURL, job.Logger)
+			resolvedURL, err = resolveFormatURL(ctx, alt.VideoFormat, solver, playerURL, job.Logger)
 			if err != nil {
 				return "", "", fmt.Errorf("VOD: video URL resolve failed for primary and alternate: %w", markChallengeFailure(err, alt.VideoFormat, playerURL))
 			}
@@ -686,8 +684,8 @@ func resolveVodURLs(ctx context.Context, job *JobContext, result *DownloadResult
 		videoResolved = resolvedURL
 	}
 	if result.HasAudio && result.AudioFormat != nil {
-		resolvedURL, err := resolveFormatURL(ctx, result.AudioFormat, routedSolver, cipherSolver, playerURL, job.Logger)
-		if systemicResolveFailure(err, result.AudioFormat, playerURL) {
+		resolvedURL, err := resolveFormatURL(ctx, result.AudioFormat, solver, playerURL, job.Logger)
+		if err != nil && (ctx.Err() != nil || systemicResolveFailure(err, result.AudioFormat, playerURL)) {
 			return "", "", fmt.Errorf("VOD: audio URL resolve failed: %w", markChallengeFailure(err, result.AudioFormat, playerURL))
 		}
 		if err != nil {
@@ -697,7 +695,7 @@ func resolveVodURLs(ctx context.Context, job *JobContext, result *DownloadResult
 			if retry == nil {
 				return "", "", fmt.Errorf("VOD: audio URL resolve failed and no alternate format: %w", err)
 			}
-			resolvedURL, err = resolveFormatURL(ctx, retry, routedSolver, cipherSolver, playerURL, job.Logger)
+			resolvedURL, err = resolveFormatURL(ctx, retry, solver, playerURL, job.Logger)
 			if err != nil {
 				return "", "", fmt.Errorf("VOD: audio URL resolve failed for primary and alternate: %w", markChallengeFailure(err, retry, playerURL))
 			}

@@ -953,17 +953,15 @@ func (s *runState) initServices(logLevelOverride string) error {
 	// =========================================================================
 	// 8. Cipher solver
 	// =========================================================================
-	// gojaSolver is the in-process sig and n solver, a Go port of ejs run on
-	// goja (owner ruling RV-12), asked last.
+	// gojaSolver is two things: the keeper of the players' files, and the
+	// in-process sig and n solver, a Go port of ejs run on goja (owner ruling
+	// RV-12), asked last.
 	// sidecarSolver routes sig + n to the BotGuard sidecar via ejs; it's
 	// only constructed when the sidecar is healthy. compositeSolver
 	// applies the routing policy and is the one place that decides it (sig:
 	// sidecar, then the sig specs, then goja; n: sidecar, then goja; owner
-	// rulings RV-11 and RV-12). PlayerAPI continues to take *GojaResolver directly
-	// so its existing GetSolvers/GetSts call sites work unchanged; the
-	// composite is constructed for downstream callers that take the
-	// cipher.Solver interface (currently a placeholder until those
-	// call sites migrate).
+	// rulings RV-11 and RV-12). It is the one solver that the download worker
+	// is given.
 	//
 	// Failure to init the goja resolver is fatal: NewGojaResolver only errors
 	// on os.MkdirAll of %TEMP%/yt-cipher, and without cipher solving
@@ -981,11 +979,9 @@ func (s *runState) initServices(logLevelOverride string) error {
 	}
 	cipherSolver := cipher.NewCompositeSolver(sidecarCipher, gojaSolver)
 
-	// Wire the goja resolver for GetSts (signature timestamp lookup). The
-	// composite Solver does sig/n decryption on the worker side
-	// (RoutedCipherSolver below): sig and n flow through the sidecar's V8 ejs,
-	// and fall back to goja, last, if the sidecar cannot answer.
-	ytService.PlayerAPI.SetCipherSolver(gojaSolver)
+	// The PlayerAPI reads the signature timestamp out of the player's file and
+	// solves nothing: sig and n are the download worker's (Solver below).
+	ytService.PlayerAPI.SetPlayers(gojaSolver)
 	// While the sidecar is disabled or down the goja port of ejs (and the
 	// learned sig specs) still solve the challenges, so the ranking stays
 	// the healthy one (owner ruling RV-16). Only when no solver can answer
@@ -1084,13 +1080,13 @@ func (s *runState) initServices(logLevelOverride string) error {
 	// 11. Download worker
 	// =========================================================================
 	dlWorker := worker.NewDownloadWorker(db, ytService, cfg, log, &worker.DownloadWorkerDeps{
-		CipherSolver:       gojaSolver,
-		RoutedCipherSolver: cipherSolver,
-		PotProvider:        potProvider,
-		TwitchService:      twService,
-		Notifier:           notifyMgr,
-		Conn:               s.connMon,
-		TrimService:        trimSvc,
+		Solver:        cipherSolver,
+		Players:       gojaSolver,
+		PotProvider:   potProvider,
+		TwitchService: twService,
+		Notifier:      notifyMgr,
+		Conn:          s.connMon,
+		TrimService:   trimSvc,
 	})
 	s.dlWorker = dlWorker
 

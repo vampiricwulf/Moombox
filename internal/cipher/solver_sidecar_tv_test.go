@@ -403,12 +403,10 @@ func TestTVFetchRefusesANonPlayerID(t *testing.T) {
 
 // TestGojaAnswersTheSigAloneTheNStaysRouted: a signature the sidecar could
 // not answer is goja's to try, last, inside the composite. The n of the same
-// URL is still the sidecar's first: it used to go to goja with the
-// signature, in one gojaResolver.ResolveURL, without the sidecar having been
-// asked for it.
+// URL is still the sidecar's first.
 //
-// Mutant: the sig failure handing the whole URL back to
-// gojaResolver.ResolveURL (the URL carries goja's n).
+// Mutant: a signature that only goja answered sending the URL's n to goja too
+// (the URL carries goja's n).
 func TestGojaAnswersTheSigAloneTheNStaysRouted(t *testing.T) {
 	g, err := NewGojaResolver(t.TempDir(), &testLogger{})
 	if err != nil {
@@ -419,7 +417,7 @@ func TestGojaAnswersTheSigAloneTheNStaysRouted(t *testing.T) {
 		N:   func(s string) (string, error) { return "goja-n", nil },
 	})
 	routed := newCompositeSolverWith(&staticSolver{sigErr: ErrPlayerJSStale, n: map[string]string{"rawnvalue": "routed-n"}}, g)
-	res, err := RoutedResolveURL(context.Background(), routed, g, ResolveURLRequest{
+	res, err := RoutedResolveURL(context.Background(), routed, ResolveURLRequest{
 		PlayerURL:          nTestPlayerURL,
 		StreamURL:          "https://example.com/videoplayback?n=rawnvalue",
 		EncryptedSignature: "ABCDEF",

@@ -80,7 +80,6 @@ func TestLiveCurrentPlayerSolves(t *testing.T) {
 	}
 	// The regular family of that player, whatever variant the page is on:
 	// the id alone names its main and tv bodies below.
-	playerURL := cipher.PlayerURLForID(id)
 	t.Logf("player %s", id)
 
 	const sigIn = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_.0123456789ab"
@@ -142,19 +141,13 @@ func TestLiveCurrentPlayerSolves(t *testing.T) {
 	// not the other, and goja, a port of it, should do the same.
 	for _, c := range []struct {
 		name, main string
-		req        cipher.SignatureRequest
-		pick       func(*cipher.SignatureResponse) string
+		in         string
+		ask        func(ctx context.Context, playerID, challenge string) (string, error)
 	}{
-		{"signature", mainSig, cipher.SignatureRequest{EncryptedSignature: sigIn, PlayerURL: playerURL},
-			func(r *cipher.SignatureResponse) string { return r.DecryptedSignature }},
-		{"n", mainN, cipher.SignatureRequest{NParam: nIn, PlayerURL: playerURL},
-			func(r *cipher.SignatureResponse) string { return r.DecryptedNSig }},
+		{"signature", mainSig, sigIn, goja.Sig},
+		{"n", mainN, nIn, goja.N},
 	} {
-		res, err := goja.DecryptSignature(ctx, c.req)
-		got := ""
-		if err == nil && res != nil {
-			got = c.pick(res)
-		}
+		got, err := c.ask(ctx, id, c.in)
 		switch {
 		case c.main == "" && err != nil:
 			// ejs could not solve this challenge on the main body, and goja
@@ -224,7 +217,7 @@ func TestLiveFormatURLServes(t *testing.T) {
 			if f == nil {
 				continue
 			}
-			u, err := cipher.ResolveFormatURL(ctx, routed, goja, info.PlayerURL, cipher.ResolveFormatRequest{
+			u, err := cipher.ResolveFormatURL(ctx, routed, info.PlayerURL, cipher.ResolveFormatRequest{
 				URL: f.URL, EncryptedSig: f.EncryptedSig, SigKey: f.SigKey,
 			})
 			if err != nil {
@@ -249,7 +242,7 @@ func TestLiveFormatURLServes(t *testing.T) {
 
 	t.Run("anonymous", func(t *testing.T) {
 		svc := NewService(cookies.NewCookieJar(), noopLogger{})
-		svc.PlayerAPI.SetCipherSolver(goja)
+		svc.PlayerAPI.SetPlayers(goja)
 		info, err := svc.PlayerAPI.GetVideoInfoPublic(ctx, "aqz-KE-bpKQ")
 		if err != nil {
 			t.Fatalf("GetVideoInfoPublic: %.300v", err)
@@ -269,7 +262,7 @@ func TestLiveFormatURLServes(t *testing.T) {
 		if !svc.HasAnyAuthCookie() {
 			t.Fatal("that cookie file carries no YouTube auth cookie")
 		}
-		svc.PlayerAPI.SetCipherSolver(goja)
+		svc.PlayerAPI.SetPlayers(goja)
 		info, err := svc.PlayerAPI.GetVideoInfoAuthenticated(ctx, "aqz-KE-bpKQ")
 		if err != nil {
 			t.Fatalf("GetVideoInfoAuthenticated: %.300v", err)

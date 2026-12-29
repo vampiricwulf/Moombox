@@ -61,7 +61,7 @@ func TestBrokenPlayerIsEvictedOncePerWindow(t *testing.T) {
 
 	// A signature of the same player: the routed solver fails it at once,
 	// and goja (which has no sig function for it) is asked last.
-	_, err = RoutedResolveURL(ctx, c, goja, ResolveURLRequest{
+	_, err = RoutedResolveURL(ctx, c, ResolveURLRequest{
 		PlayerURL: nTestPlayerURL, StreamURL: "https://example.com/videoplayback", EncryptedSignature: "ABC",
 	})
 	if !errors.Is(err, ErrPlayerJSStale) || len(sc.calls) != 4 {
@@ -199,7 +199,7 @@ func TestGojaFallWarnsOnlyWhenTheSidecarWasAsked(t *testing.T) {
 
 	logs := captureSlog(t)
 	for range 2 {
-		if _, err := RoutedResolveURL(ctx, newCompositeSolverWith(nil, goja), goja, req); err != nil {
+		if _, err := RoutedResolveURL(ctx, newCompositeSolverWith(nil, goja), req); err != nil {
 			t.Fatalf("RoutedResolveURL with no sidecar: %v", err)
 		}
 	}
@@ -209,7 +209,7 @@ func TestGojaFallWarnsOnlyWhenTheSidecarWasAsked(t *testing.T) {
 
 	half := &staticSolver{sigErr: errors.New("sidecar: solveCipher: timed out"), n: map[string]string{"rawnvalue": "routed-n"}}
 	failing := newCompositeSolverWith(half, goja)
-	if _, err := RoutedResolveURL(ctx, failing, goja, req); err != nil {
+	if _, err := RoutedResolveURL(ctx, failing, req); err != nil {
 		t.Fatalf("RoutedResolveURL with a sidecar that timed out: %v", err)
 	}
 	if warns := warnLines(logs.String()); len(warns) != 0 {
@@ -217,7 +217,7 @@ func TestGojaFallWarnsOnlyWhenTheSidecarWasAsked(t *testing.T) {
 	}
 	half.sigErr = ErrPlayerJSStale
 	for range 2 {
-		if _, err := RoutedResolveURL(ctx, failing, goja, req); err != nil {
+		if _, err := RoutedResolveURL(ctx, failing, req); err != nil {
 			t.Fatalf("RoutedResolveURL with a failing sidecar: %v", err)
 		}
 	}

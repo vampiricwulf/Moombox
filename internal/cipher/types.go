@@ -82,19 +82,6 @@ func (s *Solvers) HasN() bool { return s != nil && s.N != nil }
 // HasSig reports whether a signature solver was extracted from the player.
 func (s *Solvers) HasSig() bool { return s != nil && s.Sig != nil }
 
-// SignatureRequest contains the inputs for signature decryption.
-type SignatureRequest struct {
-	EncryptedSignature string
-	NParam             string
-	PlayerURL          string
-}
-
-// SignatureResponse contains the decrypted signature and n-parameter.
-type SignatureResponse struct {
-	DecryptedSignature string
-	DecryptedNSig      string
-}
-
 // ResolveURLRequest contains the inputs for URL resolution.
 type ResolveURLRequest struct {
 	StreamURL          string

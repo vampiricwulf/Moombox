@@ -1329,8 +1329,8 @@ func finalizeVideoInfo(ctx context.Context, result, wpParsed *VideoInfo, formatP
 
 // extractSTS is the signatureTimestamp a player call carries for the player
 // ytcfg names: the one ytcfg states, else the one read out of that player's
-// JS. 0 when there is no player URL, or neither source has it (no cipher
-// solver, an extraction error).
+// JS. 0 when there is no player URL, or neither source has it (no players
+// set, an extraction error).
 //
 // yt-dlp's order (_extract_signature_timestamp): ytcfg's "STS" first, the
 // player only when ytcfg has none — which spares the extraction a ~3 MB
@@ -1358,10 +1358,10 @@ func (p *PlayerAPI) extractSTS(ctx context.Context, ytcfg *YtcfgData) int {
 		return ytcfg.STS
 	}
 	playerURL := ytcfg.PlayerURL
-	if p.cipherSolver == nil {
+	if p.players == nil {
 		return 0
 	}
-	stsStr, err := p.cipherSolver.GetSts(ctx, playerURL)
+	stsStr, err := p.players.GetSts(ctx, playerURL)
 	if err != nil || stsStr == "" {
 		return 0
 	}

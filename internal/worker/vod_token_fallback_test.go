@@ -127,7 +127,7 @@ func (r *fallbackRig) start(servedURL string, adEnd time.Time, exempt bool) {
 	served := youtube.Format{Itag: 137, URL: servedURL, ContentLength: "1000", Source: r.source, AvailableAt: adEnd}
 	r.info = &youtube.VideoInfo{StreamStatus: youtube.StreamVOD, PlaybackWaitExempt: exempt, PlayerURL: fallbackPlayer, Formats: []youtube.Format{served},
 		GvsBinding: "datasync-0123", GvsBindingKind: youtube.BindingDataSyncID}
-	r.refresh = vodURLRefresh(context.Background(), r.job, r.info, served, servedURL, stubCipherSolver{}, nil, r.minter, "VOD video")
+	r.refresh = vodURLRefresh(context.Background(), r.job, r.info, served, servedURL, stubCipherSolver{}, r.minter, "VOD video")
 }
 
 // checkBindings fails unless every mint so far was bound as every other GVS
@@ -440,7 +440,7 @@ func TestVodTokenFallbackSparesATokenRequiringStream(t *testing.T) {
 	servedURL := fallbackURL("web", 0, r.now.Add(5*time.Hour))
 	served := withLevel(youtube.Format{Itag: 137, URL: servedURL, ContentLength: "1000", Source: "watch_page"}, youtube.AuthLevelWatchPageAuth)
 	info := &youtube.VideoInfo{StreamStatus: youtube.StreamVOD, PlayerURL: fallbackPlayer, Formats: []youtube.Format{served}}
-	r.refresh = vodURLRefresh(context.Background(), r.job, info, served, servedURL, stubCipherSolver{}, nil, r.minter, "VOD video")
+	r.refresh = vodURLRefresh(context.Background(), r.job, info, served, servedURL, stubCipherSolver{}, r.minter, "VOD video")
 	r.expect(fallbackURL("web", 1, r.now.Add(6*time.Hour)), "tok1", 0, "watch_page")
 	if l := r.fallbackLines(); len(l) != 0 {
 		t.Errorf("a token-requiring stream ran the fallback: %v", l)
@@ -644,7 +644,7 @@ func TestVodTokenFallbackStepsWaitOutTheirOwnAd(t *testing.T) {
 		servedURL := fallbackURL("tv", 0, time.Now().Add(5*time.Hour))
 		served := withLevel(youtube.Format{Itag: 137, URL: servedURL, ContentLength: "1000", Source: "tv_auth"}, youtube.AuthLevelTVAuth)
 		info := &youtube.VideoInfo{StreamStatus: youtube.StreamVOD, PlayerURL: fallbackPlayer, Formats: []youtube.Format{served}}
-		refresh := vodURLRefresh(context.Background(), job, info, served, servedURL, stubCipherSolver{}, nil, minter, "VOD video")
+		refresh := vodURLRefresh(context.Background(), job, info, served, servedURL, stubCipherSolver{}, minter, "VOD video")
 		for i, step := range []struct {
 			dir string
 			ad  time.Duration
@@ -817,7 +817,7 @@ func TestVodTokenFallbackRescuesTheFieldCase(t *testing.T) {
 			job.YT = youtube.NewService(nil, &discardLogger{})
 			setup := srv.pool(0, base.Add(tc.setupLife-6*time.Hour))
 			info := &youtube.VideoInfo{PlayerURL: fallbackPlayer, StreamStatus: youtube.StreamVOD, Formats: setup}
-			res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, nil, func() bool { return true })
+			res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, func() bool { return true })
 			if err != nil {
 				t.Fatal(err)
 			}

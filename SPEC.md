@@ -65,7 +65,7 @@ Moombox follows a strict priority hierarchy for all design decisions. When two c
 
 ### Code Complexity
 
-Complexity is acceptable when the solution demands it — YouTube's cipher obfuscation, BotGuard's VM execution, and multi-client Innertube fallback chains are inherently complex. The goal is to match solution complexity to problem complexity, not to problem complexity. Complex logic is contained behind clean interfaces: the cipher solver exposes `DecryptSignature(url)` and `DecryptN(url)` whether the sidecar's ejs or the goja fallback's port of it answered.
+Complexity is acceptable when the solution demands it — YouTube's cipher obfuscation, BotGuard's VM execution, and multi-client Innertube fallback chains are inherently complex. The goal is to match solution complexity to problem complexity, not to problem complexity. Complex logic is contained behind clean interfaces: the download code asks one `cipher.Solver` for a signature or an n, whether the sidecar's ejs or the goja fallback's port of it answers.
 
 ### Platform Constraints
 

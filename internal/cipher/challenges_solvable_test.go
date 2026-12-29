@@ -127,13 +127,11 @@ func TestChallengesSolvableSeesARefusalGojaMadeItself(t *testing.T) {
 // unsolvable with the sidecar down (owner ruling RV-16), through every form
 // of the player's URL, while the compiled copy stays cached and still runs.
 // The mark is the predicate's alone (GetSolvers does not refuse the player),
-// a later good n ends it, ResolveURL's own goja n marks too, and a player
-// that answers well is never marked.
+// a later good n ends it, and a player that answers well is never marked.
 //
 // Mutants: noteNAnswer not marking (the predicate stays true after the failed
 // solve); the mark written to the refusal list GetSolvers reads (refusedErr
-// non-nil); a good n not clearing it; ResolveURL keeping its bare
-// checkNResult (the ResolveURL row).
+// non-nil); a good n not clearing it.
 func TestChallengesSolvableSeesGojaAnsweringNoN(t *testing.T) {
 	const bad, good = "ffff6666", "abcd7777"
 	g, err := NewGojaResolver(t.TempDir(), &testLogger{})
@@ -193,20 +191,5 @@ func TestChallengesSolvableSeesGojaAnsweringNoN(t *testing.T) {
 	}
 	if !c.ChallengesSolvable(forms[0]) {
 		t.Error("after a good n: ChallengesSolvable = false, want true")
-	}
-
-	// ResolveURL runs goja's n itself, and marks the same way.
-	const viaURL = "1234abcd"
-	g.cacheSolvers(CacheKey(playerURLForID(viaURL)), &Solvers{N: func(in string) (string, error) {
-		return "enhanced_except_y_" + in, nil
-	}})
-	if _, err := g.ResolveURL(ctx, ResolveURLRequest{
-		StreamURL: "https://rr1---sn-x.googlevideo.com/videoplayback?itag=18&n=qqqqqqqq",
-		PlayerURL: playerURLForID(viaURL),
-	}); !errors.Is(err, ErrNUnsolved) {
-		t.Fatalf("ResolveURL on a player whose n answers the sentinel: %v, want ErrNUnsolved", err)
-	}
-	if c.ChallengesSolvable(playerURLForID(viaURL)) {
-		t.Error("after ResolveURL got no n answer: ChallengesSolvable = true, want false")
 	}
 }

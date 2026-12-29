@@ -47,6 +47,10 @@ var errChallengesUnsolvable = errors.New("the player's JS challenges cannot be s
 //     of a player shares its n function.
 //   - no player URL: there is nothing to solve any challenge with.
 //
+// A caller whose own context ended while it waited for a solver gets none of
+// these but that context's error (cipher.RoutedResolveURL): it has run out of
+// time, and learned nothing about the player.
+//
 // A format that needs no player JS (youtube.Format.NeedsPlayerJS false)
 // cannot fail on any of these, so its failure is never systemic. yt-dlp
 // skips each format whose challenge has no answer before it records the

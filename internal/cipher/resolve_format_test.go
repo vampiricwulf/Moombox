@@ -66,7 +66,7 @@ func TestResolveFormatURL_SigCipherEntry(t *testing.T) {
 		},
 	}
 
-	got, err := ResolveFormatURL(context.Background(), routed, nil, testPlayerURLForFormat, ResolveFormatRequest{
+	got, err := ResolveFormatURL(context.Background(), routed, testPlayerURLForFormat, ResolveFormatRequest{
 		URL:          "https://r1---sn-test.googlevideo.com/videoplayback?expire=123&n=ENC_N&itag=137",
 		EncryptedSig: "ENC_SIG",
 		SigKey:       "signature",
@@ -102,7 +102,7 @@ func TestResolveFormatURL_DirectURL_OnlyDecryptsN(t *testing.T) {
 		},
 	}
 
-	got, err := ResolveFormatURL(context.Background(), routed, nil, testPlayerURLForFormat, ResolveFormatRequest{
+	got, err := ResolveFormatURL(context.Background(), routed, testPlayerURLForFormat, ResolveFormatRequest{
 		URL: "https://r1---sn-test.googlevideo.com/videoplayback?expire=123&n=ENC&itag=137",
 	})
 	if err != nil {
@@ -126,7 +126,7 @@ func TestResolveFormatURL_DefaultsSigKey(t *testing.T) {
 		NFn:   func(in string) (string, error) { return in, nil }, // pass-through
 	}
 
-	got, err := ResolveFormatURL(context.Background(), routed, nil, testPlayerURLForFormat, ResolveFormatRequest{
+	got, err := ResolveFormatURL(context.Background(), routed, testPlayerURLForFormat, ResolveFormatRequest{
 		URL:          "https://r1---sn-test.googlevideo.com/videoplayback?expire=123",
 		EncryptedSig: "ENC",
 		// SigKey omitted
@@ -142,11 +142,14 @@ func TestResolveFormatURL_DefaultsSigKey(t *testing.T) {
 
 // TestResolveFormatURL_EmptyURL — programmer-error guard.
 func TestResolveFormatURL_EmptyURL(t *testing.T) {
-	_, err := ResolveFormatURL(context.Background(), nil, nil, testPlayerURLForFormat, ResolveFormatRequest{})
+	_, err := ResolveFormatURL(context.Background(), nil, testPlayerURLForFormat, ResolveFormatRequest{})
 	if err == nil {
 		t.Fatal("expected error on empty URL")
 	}
 	if !strings.Contains(err.Error(), "empty URL") {
 		t.Errorf("error should mention empty URL; got: %v", err)
+	}
+	if res, err := RoutedResolveURL(context.Background(), nil, ResolveURLRequest{}); !errors.Is(err, ErrInputRequired) {
+		t.Errorf("RoutedResolveURL with no URL = %+v, %v; want ErrInputRequired", res, err)
 	}
 }

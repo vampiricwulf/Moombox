@@ -73,7 +73,7 @@ func TestAFallbackCaptureSwitchesBackOnce(t *testing.T) {
 				o := w.orchestrator
 				gate := &gateSolver{}
 				gate.open.Store(tc.solvable)
-				o.routedCipher, o.cipherSolver, o.potProvider = gate, nil, &bgutils.PotProvider{}
+				o.solver, o.potProvider = gate, &bgutils.PotProvider{}
 				o.SetFfmpegPath(filepath.Join(t.TempDir(), "no-ffmpeg"))
 				muxLogs := &captureLogger{}
 				o.logger = muxLogs

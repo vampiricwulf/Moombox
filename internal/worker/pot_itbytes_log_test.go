@@ -125,7 +125,7 @@ func TestVodURLRefreshLinesReportITBytesUnderTheFreshBinding(t *testing.T) {
 	job, logs := vodPotJob(t)
 	job.YT = youtube.NewService(nil, &discardLogger{})
 	st := newVodRefreshState(nil, youtube.Format{Itag: 137, URL: old, ContentLength: "1000", Source: "web_creator"}, old)
-	_, tok := refreshVodURL(context.Background(), job, player, st, stubCipherSolver{}, nil, minter, setupBinding, "VOD video")
+	_, tok := refreshVodURL(context.Background(), job, player, st, stubCipherSolver{}, minter, setupBinding, "VOD video")
 	if tok != framedToken(66, freshBinding) {
 		t.Fatalf("refreshVodURL handed out another token than the fresh session's")
 	}

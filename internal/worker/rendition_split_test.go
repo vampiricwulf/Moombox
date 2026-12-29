@@ -47,7 +47,7 @@ func TestRestartOfAnotherRenditionSplitsIntoANewPart(t *testing.T) {
 		o := w.orchestrator
 		gate := &gateSolver{}
 		gate.open.Store(true)
-		o.routedCipher, o.cipherSolver, o.potProvider = gate, nil, &bgutils.PotProvider{}
+		o.solver, o.potProvider = gate, &bgutils.PotProvider{}
 		o.SetFfmpegPath(filepath.Join(t.TempDir(), "no-ffmpeg"))
 		muxLogs := &captureLogger{}
 		o.logger = muxLogs
@@ -178,7 +178,7 @@ func TestARenditionRefusedPartClosedByTheSwitchBackKeepsItsOwnQuality(t *testing
 		o := w.orchestrator
 		gate := &gateSolver{}
 		gate.open.Store(true)
-		o.routedCipher, o.cipherSolver, o.potProvider = gate, nil, &bgutils.PotProvider{}
+		o.solver, o.potProvider = gate, &bgutils.PotProvider{}
 		o.SetFfmpegPath(ffmpegPath)
 		root := t.TempDir()
 		jobCtx := &JobContext{Job: job, DB: db, Config: &JobConfig{}, YT: youtube.NewService(nil, &discardLogger{}),

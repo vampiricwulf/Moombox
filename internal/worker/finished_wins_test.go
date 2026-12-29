@@ -601,7 +601,7 @@ func TestACancelInAQueueRunsFinishWindowEndsFinished(t *testing.T) {
 	ffmpegPath, _ := requireFFmpegTools(t)
 	w, db := testWorkerSetup(t)
 	w.orchestrator.SetFfmpegPath(ffmpegPath)
-	w.orchestrator.routedCipher = stubCipherSolver{}
+	w.orchestrator.solver = stubCipherSolver{}
 	rec := notificationtest.New()
 	w.notifier = rec
 	w.orchestrator.notifier = rec

@@ -23,13 +23,12 @@ import (
 // max_video_resolution config, and passes the selected variant's playlist URL
 // to the SegmentDownloader.
 //
-// routedSolver is the composite cipher.Solver (sidecar primary, goja fallback);
-// cipherSolver is the legacy *GojaResolver, asked directly only when
-// routedSolver is nil. They solve the `/n/`
-// challenge in the master URL before fetching — yt-dlp does the
-// same in extractor/youtube/_video.py:3684-3690. Without this, YouTube's CDN
-// returns HTTP 403 on every segment for streams whose master URL ships with
-// an encrypted n in its path (cb017549-family players).
+// solver answers the `/n/` challenge in the master URL before fetching —
+// yt-dlp does the same in extractor/youtube/_video.py:3684-3690. Without this,
+// YouTube's CDN returns HTTP 403 on every segment for streams whose master URL
+// ships with an encrypted n in its path (cb017549-family players). players is
+// used only by the OnCipherFailure hook, which drops what is kept of the
+// refused URL's player.
 //
 // So a master URL whose n no solver answers is not fetched, as yt-dlp uses
 // an HLS manifest only `if solved_n or not n_challenge` (_video.py:3692-3713,
@@ -38,7 +37,7 @@ import (
 // (cipher.ErrNUnsolved) only when there is none. It used to be fetched
 // anyway, behind a Warn that downloads "may be throttled" (audit G9). An
 // extraction that carries no master at all asks the same chain.
-func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, routedSolver cipher.Solver, cipherSolver *cipher.GojaResolver, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
+func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, solver cipher.Solver, players *cipher.GojaResolver, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
 	// The extraction's segment cadence, read before a cookieless chain's
 	// extraction may replace it below: that one can carry no adaptive
 	// formats (an HLS-only client), where this one does.
@@ -67,11 +66,11 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	// playlist fetch may succeed with the encrypted n (YouTube only enforces
 	// n on /videoplayback segment requests), but every segment returned by
 	// the variant playlist will then 403. Asked whatever the player URL and
-	// solvers: a master URL that carries no n (visionos's) comes back as it
+	// solver: a master URL that carries no n (visionos's) comes back as it
 	// is, and one with an n but no player or solver to answer it is as
-	// unsolved as one the solvers failed. Only a player URL and a solver used
+	// unsolved as one the solver failed. Only a player URL and a solver used
 	// to let this run; without either, the n went out as sent.
-	decrypted, err := cipher.RoutedDecryptNInURL(ctx, routedSolver, cipherSolver, videoInfo.HlsPlayerURL(), hlsURL)
+	decrypted, err := cipher.RoutedDecryptNInURL(ctx, solver, videoInfo.HlsPlayerURL(), hlsURL)
 	if err != nil {
 		// A master whose n no solver answers is passed over for the next
 		// client's, as yt-dlp passes it over (`if solved_n or not
@@ -209,13 +208,13 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 		// Installed whenever a solver is, whatever the extraction's
 		// PlayerURL, as the DASH hooks are: the POT and visitor-data halves
 		// need no player (audit G2).
-		if routedSolver != nil || cipherSolver != nil {
+		if solver != nil {
 			tag := "HLS"
 			if stream == "audio" {
 				tag = "HLS audio"
 			}
 			d.OnCipherFailure = func() string {
-				invalidate403Caches(job, videoInfo.HlsPlayerURL(), cipherSolver, potProvider, tag)
+				invalidate403Caches(job, videoInfo.HlsPlayerURL(), players, potProvider, tag)
 				return ""
 			}
 		}
