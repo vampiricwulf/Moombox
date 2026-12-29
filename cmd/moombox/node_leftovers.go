@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -64,8 +65,10 @@ var oldPlayerRe = regexp.MustCompile(`^([0-9a-f]{16}|[0-9a-f]{64})` +
 	`\.(js|meta\.json|sigspec\.json|preprocessed\.js|prepared-ejs-[0-9a-f]{7}-r[0-9]+\.js)` +
 	`(\.([0-9]+\.)?tmp)?$`)
 
-// removeOldPlayers deletes the players in the temporary folder, and the folders around them
-// if nothing else is in there.
+// removeOldPlayers deletes the players in the temporary folder. The two folders that they
+// were in stay: a second Moombox of an older version can still be running with the same
+// temporary folder, and it creates them only when it starts. Without them it could keep no
+// player.
 //
 // On Linux the temporary folder belongs to all users, and what lies there under the right
 // name can be somebody else's. So only files with the names above go, and nothing is
@@ -81,7 +84,14 @@ func removeOldPlayers(tempDir string) error {
 	}
 	defer root.Close()
 
-	const parent, dir = "yt-cipher", "yt-cipher/player_cache"
+	const dir = "yt-cipher/player_cache"
+	info, err := root.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() { // a pipe, for example, would block whoever opens it
+		return fmt.Errorf("%s is no folder", filepath.Join(tempDir, dir))
+	}
 	files, err := fs.ReadDir(root.FS(), dir)
 	if err != nil {
 		return err
@@ -91,15 +101,6 @@ func removeOldPlayers(tempDir string) error {
 			if err := root.Remove(dir + "/" + file.Name()); err != nil {
 				return err
 			}
-		}
-	}
-	for _, folder := range []string{dir, parent} {
-		err := root.Remove(folder)
-		if errors.Is(err, fs.ErrExist) { // it is not empty
-			return nil
-		}
-		if err != nil {
-			return err
 		}
 	}
 	return nil

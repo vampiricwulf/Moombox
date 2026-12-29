@@ -108,20 +108,23 @@ func makeUndeletable(t *testing.T, path string) {
 }
 
 // TestNodeLeftovers: the unpacked Node goes, and so do the players in the temporary folder.
-// Nothing else does, whatever lies beside or among them.
+// Nothing else does, whatever lies beside or among them, and neither do the two folders
+// that the players were in.
 //
 // Mutants: the cache folder "Moombox" deleted as a whole; the old players deleted while
 // they are in use, with their folder, or by a pattern that lets more or fewer names
 // through; the stamp not deleted first, or the rest deleted although it stays; the players
 // left alone after an error with Node, or the next player deleted after an error with one;
-// an error not logged, logged above Debug or once for each file; a folder that is missing,
-// or one that is not empty, taken for an error.
+// an error not logged, logged above Debug or once for each file; a folder that is missing
+// taken for an error.
 func TestNodeLeftovers(t *testing.T) {
 	const (
 		key = "0123456789abcdef"
 		// The player cache creates this when it is built. If it cannot, it goes on using
 		// the temporary folder.
 		newPlace = "cache/Moombox/players/player_cache/"
+		// An older version that is still running creates this only when it starts.
+		oldPlace = "temp/yt-cipher/player_cache/"
 	)
 	node := []string{
 		"cache/Moombox/sidecar/moombox-sidecar.exe",
@@ -134,7 +137,7 @@ func TestNodeLeftovers(t *testing.T) {
 	for _, key := range []string{key, strings.Repeat(key, 4)} {
 		for _, kind := range []string{"js", "meta.json", "sigspec.json", "preprocessed.js", "prepared-ejs-c47fb1b-r1.js"} {
 			for _, unfinished := range []string{"", ".tmp", ".1234567890.tmp"} {
-				players = append(players, "temp/yt-cipher/player_cache/"+key+"."+kind+unfinished)
+				players = append(players, oldPlace+key+"."+kind+unfinished)
 			}
 		}
 	}
@@ -163,10 +166,11 @@ func TestNodeLeftovers(t *testing.T) {
 				"cache/sidecar/version.txt",
 				"temp/moombox-trim-1/part.ts",
 				"temp/player_cache/" + key + ".js",
+				oldPlace,
 			},
 		},
 		"only Node is there":        {files: node, left: []string{"cache/Moombox/"}},
-		"only the players":          {files: append(slices.Clone(players), newPlace), left: []string{newPlace, "temp/"}},
+		"only the players":          {files: append(slices.Clone(players), newPlace), left: []string{newPlace, oldPlace}},
 		"nothing, not even folders": {},
 		"nothing is left, as at every later start": {
 			files: []string{newPlace + key + ".js", "temp/moombox-trim-1/part.ts"},
@@ -183,28 +187,33 @@ func TestNodeLeftovers(t *testing.T) {
 		},
 		"somebody else's files among the players": {
 			files: append(slices.Clone(players), newPlace,
-				"temp/yt-cipher/player_cache/"+key+".js.bak",
-				"temp/yt-cipher/player_cache/"+key+".json",
-				"temp/yt-cipher/player_cache/"+key+"0.js",
-				"temp/yt-cipher/player_cache/"+key[1:]+".js",
-				"temp/yt-cipher/player_cache/fedcba9876543210.js/a folder with a player's name",
-				"temp/yt-cipher/player_cache/my-"+key+".js",
-				"temp/yt-cipher/player_cache/notes.txt",
+				oldPlace+key+".js.bak",
+				oldPlace+key+".json",
+				oldPlace+key+"0.js",
+				oldPlace+key[1:]+".js",
+				oldPlace+"fedcba9876543210.js/a folder with a player's name",
+				oldPlace+"my-"+key+".js",
+				oldPlace+"notes.txt",
 			),
 			left: []string{
 				newPlace,
-				"temp/yt-cipher/player_cache/" + key + ".js.bak",
-				"temp/yt-cipher/player_cache/" + key + ".json",
-				"temp/yt-cipher/player_cache/" + key + "0.js",
-				"temp/yt-cipher/player_cache/" + key[1:] + ".js",
-				"temp/yt-cipher/player_cache/fedcba9876543210.js/a folder with a player's name",
-				"temp/yt-cipher/player_cache/my-" + key + ".js",
-				"temp/yt-cipher/player_cache/notes.txt",
+				oldPlace + key + ".js.bak",
+				oldPlace + key + ".json",
+				oldPlace + key + "0.js",
+				oldPlace + key[1:] + ".js",
+				oldPlace + "fedcba9876543210.js/a folder with a player's name",
+				oldPlace + "my-" + key + ".js",
+				oldPlace + "notes.txt",
 			},
 		},
 		"somebody else's file beside their folder": {
 			files: append(slices.Clone(players), newPlace, "temp/yt-cipher/"+key+".js"),
-			left:  []string{newPlace, "temp/yt-cipher/" + key + ".js"},
+			left:  []string{newPlace, "temp/yt-cipher/" + key + ".js", oldPlace},
+		},
+		"somebody else's file in place of their folder": {
+			files: []string{newPlace, strings.TrimSuffix(oldPlace, "/")},
+			left:  []string{newPlace, strings.TrimSuffix(oldPlace, "/")},
+			lines: 1,
 		},
 		// A version up to 2.10.4 that comes back takes what it finds under this stamp for
 		// complete.
@@ -217,14 +226,14 @@ func TestNodeLeftovers(t *testing.T) {
 		"another file of Node's cannot be deleted": {
 			files:       append(slices.Concat(node, players), newPlace),
 			undeletable: []string{"cache/Moombox/sidecar/node_modules/jsdom/package.json"},
-			left:        []string{"cache/Moombox/sidecar/node_modules/jsdom/package.json", newPlace, "temp/"},
+			left:        []string{"cache/Moombox/sidecar/node_modules/jsdom/package.json", newPlace, oldPlace},
 			lines:       1,
 		},
 		// Without its record, an older version would take the player's age from the file.
 		"a player cannot be deleted": {
-			files:       []string{newPlace, "temp/yt-cipher/player_cache/" + key + ".js", "temp/yt-cipher/player_cache/" + key + ".meta.json"},
-			undeletable: []string{"temp/yt-cipher/player_cache/" + key + ".js"},
-			left:        []string{newPlace, "temp/yt-cipher/player_cache/" + key + ".js", "temp/yt-cipher/player_cache/" + key + ".meta.json"},
+			files:       []string{newPlace, oldPlace + key + ".js", oldPlace + key + ".meta.json"},
+			undeletable: []string{oldPlace + key + ".js"},
+			left:        []string{newPlace, oldPlace + key + ".js", oldPlace + key + ".meta.json"},
 			lines:       1,
 		},
 	} {
@@ -271,7 +280,7 @@ func TestNodeLeftoversKnowThePlayerCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	removeNodeLeftovers(userCacheDir, log)
-	want := []string{"cache/Moombox/players/player_cache/", "temp/"}
+	want := []string{"cache/Moombox/players/player_cache/", "temp/yt-cipher/player_cache/"}
 	if got := filesBelow(t, root); !slices.Equal(got, want) || len(log.lines) != 0 {
 		t.Errorf("left are %q and not %q; logged %q", got, want, log.lines)
 	}
