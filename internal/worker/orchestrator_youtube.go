@@ -40,10 +40,12 @@ func stagingPreservedRefusal(err error) bool {
 // so a test can drive the loop's refresh branches — a path switch into a new
 // part, above all — without a network or a running engine: job.YT is the
 // concrete *youtube.Service, and a downloader fetches through the engine's
-// own client. Production never writes them.
+// own client. liveQualityProbe is the same for what the quality monitor asks.
+// Production never writes them.
 var (
 	liveVideoInfo      = (*youtube.Service).GetVideoInfo
 	runLiveDownloaders = (*DownloadOrchestrator).runDownloaders
+	liveQualityProbe   = (*DownloadOrchestrator).buildYouTubeProbeFn
 )
 
 // runLiveStreamDownload runs downloaders with stream-end verification loop (A2, B4).
@@ -195,7 +197,7 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 		// interruption signal on these — kept as one function so the two
 		// checks cannot drift apart.
 		requiresAuthProbe := isAuthWalledPlayability(videoInfo.PlayabilityError)
-		probeFn := o.buildYouTubeProbeFn(jobCtx, requiresAuthProbe)
+		probeFn := liveQualityProbe(o, jobCtx, requiresAuthProbe)
 		monitor = NewQualityMonitor(qualityMonitorInterval, currentQuality, probeFn, o.logger)
 		go monitor.Run(monitorCtx, qualityChangeCh)
 	}
@@ -709,6 +711,15 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 			// session's slice of it.
 			shortSegment := !partResumed && time.Since(time.Unix(segmentStartTime, 0)) < minSegmentDuration
 
+			// Ahead of the re-extraction, which can need a token itself: made
+			// before the report, that would come from what the refusal has used
+			// up, and go with the others. Not when the monitor saw the change,
+			// which is why the old link has nothing more, nor at one segment that
+			// stays refused, where the link is good.
+			if isQualityLost && !qualityChanged {
+				o.renewRefusedLink(jobCtx, result)
+			}
+
 			// Re-fetch manifest FIRST to determine if quality actually changed.
 			// This must happen before muxing so we can skip the split for same-quality.
 			freshInfo, err := qualityChangeInfo(ctx,
@@ -792,11 +803,6 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 			// file again, once per verify interval.
 			if isRenditionChanged {
 				currentQuality = o.stagedPartQuality(ctx, result)
-			}
-			// Not when the monitor saw the change, or at one segment that stays
-			// refused: the link was good then.
-			if isQualityLost {
-				o.renewRefusedLink(jobCtx, result)
 			}
 			stopped := result
 			if switchBack(freshInfo, backVideoSeq, backAudioSeq) {
@@ -1136,6 +1142,8 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 				curCtx.AudioStartSeq = result.AudioDownloader.CurrentSeq()
 			}
 			stoppedVideoSeq, stoppedAudioSeq := curCtx.VideoStartSeq, curCtx.AudioStartSeq
+			// Not before YouTube's answer above: the stream could have ended, and no
+			// link would follow.
 			o.renewRefusedLink(jobCtx, result)
 			if switchBack(freshInfo, stoppedVideoSeq, stoppedAudioSeq) {
 				// curCtx is the new part's now: the stopped part's context,
