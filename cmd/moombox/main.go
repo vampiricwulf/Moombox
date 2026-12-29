@@ -120,8 +120,8 @@ const (
 func main() {
 	// The script worker is this same program, started by Moombox with an argument
 	// that no user needs. It comes before everything else because it must do none
-	// of it: a worker reads no flags and no settings, takes no lock, opens no file
-	// and prints nothing but its messages.
+	// of it: a worker reads no flags and no settings, takes no lock, opens no file,
+	// and nothing but its messages goes to stdout.
 	if jsworker.Requested(os.Args) {
 		os.Exit(jsworker.Main(version, os.Args))
 	}

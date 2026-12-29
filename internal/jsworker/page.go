@@ -7,6 +7,7 @@
 package jsworker
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	_ "embed"
@@ -85,10 +86,13 @@ func (p *page) open(ctx context.Context) error {
 	return p.runUntil(ctx, `document.readyState==="complete"`)
 }
 
-// randomHex returns count random bytes for a script.
+// randomHex returns count random bytes for a script, up to the 65,536 that a page may
+// ask for at once. jsdom refuses more, but a script can lie to it about how many it
+// wants. Without a limit here that would be the end of the worker: these bytes are not
+// the engine's, and Go cannot recover from having no memory left.
 func randomHex(count string) string {
 	n, _ := strconv.Atoi(count)
-	bytes := make([]byte, max(n, 0))
+	bytes := make([]byte, min(max(n, 0), 65536))
 	rand.Read(bytes) // never fails
 	return hex.EncodeToString(bytes)
 }
@@ -107,24 +111,44 @@ func (p *page) botGuard(ctx context.Context, in wire.BotGuardIn, interpreter str
 	case p.ran:
 		return "", wire.NewError(wire.KindRequest, "BotGuard has already run on this page")
 	}
-	challenge, err := json.Marshal(map[string]any{
-		"interpreter": interpreter,
-		"globalName":  in.GlobalName,
-		"program":     in.Program,
-		"ytcfg":       in.Ytcfg,
-		"binding":     in.Binding,
-	})
-	if err != nil {
+	binding := cmp.Or(string(in.Binding), "null")
+	if !json.Valid(in.Ytcfg) || !json.Valid([]byte(binding)) {
 		return "", wire.NewError(wire.KindRequest, "ytcfg or the binding is not JSON")
 	}
 	p.ran = true
+	const doing = "starting BotGuard"
+	parts := map[string]string{
+		"interpreter": interpreter,
+		"globalName":  in.GlobalName,
+		"program":     in.Program,
+		"ytcfg":       string(in.Ytcfg),
+		"binding":     binding,
+	}
+	if err := p.engine.Define("__part", func(name string) string { return parts[name] }); err != nil {
+		p.close()
+		return "", failure(doing, err)
+	}
 	limit := wire.Limit(wire.OpBotGuard, "") / 2
-	handOver := fmt.Sprintf("%s.challenge=JSON.parse(%s)", driver, quote(string(challenge)))
-	if _, err := p.step(ctx, limit, "starting BotGuard", handOver, runJS); err != nil {
+	_, err := p.step(ctx, limit, doing, handOver, runJS)
+	clear(parts) // the engine keeps the function for as long as the page is open
+	if err != nil {
 		return "", err
 	}
 	return p.step(ctx, limit, "asking BotGuard", driver+".answer()")
 }
+
+// handOver gives run.js the challenge. Its parts come as they are. As a text in this
+// script, one of some megabytes would take Go fifty times as much.
+const handOver = `(function (part) {
+	delete globalThis.__part;
+	` + driver + `.challenge = {
+		interpreter: part("interpreter"),
+		globalName: part("globalName"),
+		program: part("program"),
+		ytcfg: JSON.parse(part("ytcfg")),
+		binding: JSON.parse(part("binding")),
+	};
+})(__part)`
 
 // token makes a token for binding with the integrity token that Google gave for
 // BotGuard's answer.
@@ -174,14 +198,16 @@ func (p *page) step(ctx context.Context, limit time.Duration, doing string, scri
 	return result, nil
 }
 
-// runUntil lets the page's scripts go on until the script over says true.
+// runUntil lets the page's scripts go on until the script over results in true. A
+// hostile page can have it result in anything, also in a text that fills the engine. So
+// Go asks for no more than true or false, or it would copy that text each time.
 func (p *page) runUntil(ctx context.Context, over string) error {
 	for {
 		idle, err := p.round(ctx)
 		if err != nil {
 			return err
 		}
-		if is, err := eval(ctx, p.engine, over); err != nil || is == "true" {
+		if is, err := eval(ctx, p.engine, over+"===true"); err != nil || is == "true" {
 			return err
 		}
 		if idle == forever {
@@ -205,7 +231,7 @@ func (p *page) round(ctx context.Context) (idle time.Duration, err error) {
 	if err := call(ctx, p.engine, p.engine.RunJobs); err != nil {
 		return 0, err
 	}
-	next, err := eval(ctx, p.engine, driver+".runTimers()")
+	next, err := eval(ctx, p.engine, driver+".runTimers()-0") // a number whatever it returns: see runUntil
 	if err != nil {
 		return 0, err
 	}

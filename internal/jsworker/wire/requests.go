@@ -33,9 +33,13 @@ import (
 //
 // The worker begins each request when it comes. Only those for the same page wait
 // for each other, and so do loading and solving. What else must not run side by
-// side is for Moombox to see to. page.close is answered at once: from then on the
-// number is good for nothing, and the page closes as soon as nothing runs on it. It
-// is no error to close a page that is not there.
+// side is for Moombox to see to.
+//
+// After any error but KindRequest, the page that the request was for is closed. Without
+// one it stays open for as long as the worker lives, so whoever has no more use for a
+// page has to close it. page.close is answered at once: from then on the number is good
+// for nothing, and the page closes as soon as nothing runs on it. It is no error to
+// close a page that is not there.
 const (
 	OpOpenPage  = "page.open"
 	OpBotGuard  = "page.botguard"
@@ -141,19 +145,23 @@ const maxText = 300
 // that an error mentions is that long.
 const secretLength = 32
 
+// maxRead is after how many bytes NewError stops at the next word. A script can throw
+// a hundred megabytes of which nothing ever gets into the line.
+const maxRead = 64 << 10
+
 // NewError makes one line of text and cuts it, because a script puts into its
 // error text what it likes, and as much as it likes. The text goes into the log, so
 // what could be a token, a challenge or visitor data becomes … before that.
 func NewError(kind, text string) *Error {
 	var line []rune
 	word := 0 // the length of the word that r ends, if a secret can look like it
-	for _, r := range text {
+	for i, r := range text {
 		if inSecrets(r) {
 			word++
 		} else {
 			word = 0
 		}
-		if word == 0 && len(line) >= maxText {
+		if word == 0 && (len(line) >= maxText || i > maxRead) {
 			break
 		}
 		switch {
