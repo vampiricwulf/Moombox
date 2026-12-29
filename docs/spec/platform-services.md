@@ -1394,7 +1394,7 @@ YouTube can refuse a link (HTTP 403) for its token, and mostly does not say so. 
 - by a setup whose own master playlist or manifest is refused (`reportRefusedLink`, `internal/worker/strategies.go`);
 - by the whole-file refresh (`refreshVodURL`), except for a link that has merely expired (`refusedForAge`). A report would cost all other jobs their tokens, and nothing is wrong with those.
 
-A wrong signature or `n` is refused in the same way. So all of them also tell the player files which player had a part in the link (`Players.LinkRefused`, `internal/cipher/solver.go`). The player stays, and is looked at more closely (§ Is It Still the Current Script? and § The Second Opinion).
+A wrong signature or `n` is refused in the same way. So all of them also tell the player files which player had a part in the link (`Players.LinkRefused`, `internal/cipher/players.go`). The player stays, and is looked at more closely (§ Is It Still the Current Script? and § The Second Opinion).
 
 What a report does to the tokens:
 
