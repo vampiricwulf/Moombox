@@ -47,6 +47,10 @@ func (e *routeError) Error() string {
 	return fmt.Sprintf("no integrity token by %s: %v", e.route, e.why)
 }
 
+// Unwrap lets others see whether the connection has failed, which is how a download tells an
+// outage from an answer (httpx.Plain).
+func (e *routeError) Unwrap() error { return e.why }
+
 // takeRoute makes r the current route, if it is not. It stays that until it gives no
 // integrity token itself, or a refused link puts it in doubt. The caller holds m.mu.
 func (m *Maker) takeRoute(r route) {

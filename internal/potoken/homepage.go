@@ -256,7 +256,8 @@ func (m *Maker) fetch(ctx context.Context, r request) ([]byte, error) {
 	}
 	failed := func(err error) error {
 		if ctx.Err() != nil {
-			return fmt.Errorf("no answer within %.2g s", r.time.Seconds())
+			// %.0w shows nothing. Without it, nobody would see that the connection has failed.
+			return fmt.Errorf("no answer within %.2g s%.0w", r.time.Seconds(), httpx.Plain(err))
 		}
 		return httpx.Plain(err)
 	}
