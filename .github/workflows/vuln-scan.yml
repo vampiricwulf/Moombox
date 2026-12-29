@@ -21,12 +21,12 @@ name: Vulnerability scan
 #     frontend test harness. Moderate and above fail; low is reported and
 #     passes. In jspage it reads the dependencies only, so a library that is
 #     bundled has to be listed there: under devDependencies the audit would
-#     not see it. esbuild stands there on purpose. It runs only when
-#     somebody builds the scripts, and a new one changes the compiled page,
-#     after which somebody has to check again that YouTube accepts its
-#     tokens. A finding can also be about a package that the build replaces,
-#     such as undici: jspage/THIRD-PARTY-NOTICES.txt lists what really is in
-#     the program.
+#     not see it. esbuild stands there on purpose. It makes the scripts and
+#     is not in them, so an advisory on it says nothing about the program,
+#     and a new one changes the compiled page, after which somebody has to
+#     check again that YouTube accepts its tokens. A finding can also be
+#     about a package that the build replaces, such as undici:
+#     jspage/THIRD-PARTY-NOTICES.txt lists what really is in the program.
 
 on:
   schedule:

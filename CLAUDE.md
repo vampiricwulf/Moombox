@@ -26,7 +26,7 @@ go vet ./...                                        # Static analysis
 ```bash
 bash .github/scripts/local-gate.sh            # --quick: what CI's lint job checks, no tests (about a minute)
 bash .github/scripts/local-gate.sh --full     # adds the node suites, go test ./... and a race run
-bash .github/scripts/new-worktree.sh <branch> # .worktrees/<branch> with the embed blobs, cipher fixtures and web/tests deps
+bash .github/scripts/new-worktree.sh <branch> # .worktrees/<branch> with the cipher fixtures and web/tests deps
 ```
 
 `local-gate.sh` runs on the tree you are in, prints one PASS/FAIL line per gate and exits non-zero on a failure. `--full` fails its frontend gate when `web/tests/node_modules` has no jsdom (`npm ci` in `web/tests`), since the DOM suites would otherwise skip and pass. Run one `--full` (or one `go test ./...`) at a time on a machine. On Windows every `go test` needs a `GOTMPDIR` outside `%TEMP%` (Defender quarantines test binaries built there) spelled with backslashes (tests that compare paths fail on a forward-slash temp root): from Git Bash, `export GOTMPDIR="$(cygpath -w <main checkout>/.superpowers/gotmp)"`. Both scripts set it when it is unset. `t.TempDir` directories land in `GOTMPDIR` too, beside the build directories, and a killed or crashed run leaves them there; nothing is deleted unless you run `local-gate.sh --prune-gotmp`, which removes those two kinds of directory only (while no go command is running in any worktree) and lists whatever else it found. Put your own scratch files in your session's scratch directory, never in `.superpowers/gotmp`. Node suites: `NO_COLOR=1`, and `npm test` in `web/tests` or `bgutil-sidecar`.
@@ -82,7 +82,7 @@ go build -o moombox.exe ./cmd/moombox
 
 CI runs steps 1+2 automatically (see `.github/workflows/release.yml`). For local builds, run them once after fresh checkout; subsequent `go build` calls reuse the embedded blobs. Re-run step 1 when the Node pin in `version.txt` moves, and step 2 whenever anything under `bgutil-sidecar/` changes — `version.txt` records the Node pin only. A stale `sidecar.tar.gz` is caught by `internal/bgutils/embed/embed_test.go`, which fails when the tarball's `src/`, manifests or ejs pin differ from the tree.
 
-A new worktree has none of the blobs (they are gitignored). Copy them from the main checkout's `internal/bgutils/embed/` first — every test then works and nothing is downloaded; `.github/scripts/new-worktree.sh` does this.
+A new worktree has none of the blobs (they are gitignored). Copy them from the main checkout's `internal/bgutils/embed/` first — every test then works and nothing is downloaded.
 
 To run without the sidecar, set `[bgutils] use_sidecar = false` in `config.toml`: only the goja path remains, whose DOM stand-in is too incomplete for BotGuard's program (no `iframe.contentWindow`, and randomised DOM probes it answers wrongly), so no PO tokens are minted; signatures and n are still solved, by the learned sig specs and goja's port of ejs. The embed blobs are still required at build time though — they're either present or the binary doesn't compile.
 

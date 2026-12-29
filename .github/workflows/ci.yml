@@ -16,7 +16,8 @@ name: CI
 #          modernc.org/libc pin check / the Dockerfile Go-version check /
 #          staticcheck for linux and windows / go build and the
 #          windows/amd64 and linux/arm64 cross-builds / the test-shard
-#          check. No Node, no FFmpeg.
+#          check / the check of the real player's switch. No Node, no
+#          FFmpeg.
 #   js     the two npm projects. jspage makes the compiled scripts that are
 #          committed in internal/jsassets: its `npm test`, then a build that
 #          has to give the committed files. web/tests is the frontend suite
@@ -36,9 +37,9 @@ name: CI
 #          `go list ./...` exactly once. Every shard installs FFmpeg (in the
 #          background while the rest of its setup runs), so
 #          muxer_concatcopy_test.go and probe_params_test.go run instead of
-#          skipping. The windows shards whose tests read a real YouTube
-#          player download it (fetch-cipher-fixture.sh); everywhere else
-#          those tests skip.
+#          skipping. The linux and windows shards whose tests read a real
+#          YouTube player download it (fetch-cipher-fixture.sh); under the
+#          race detector those tests skip.
 #
 # Caches. Each flavour (lint, linux, race, windows) keeps its own Go cache —
 # GOCACHE plus the module zips — keyed by flavour, Go version and go.sum.
@@ -272,6 +273,12 @@ jobs:
         # GOOS, with no package missing and none twice.
         run: bash .github/scripts/test-shard.sh --check
 
+      - name: Tests that read the real player check its switch
+        # By the switch's name the test job finds the shards that need the
+        # player. A test that names the player alone would skip there, and
+        # nothing would say so.
+        run: bash .github/scripts/fetch-cipher-fixture.sh --check
+
       # Saved only once the last compiling step has run, pass or fail: a
       # job that stopped earlier holds a part of the build, and that would
       # be the exact hit of every later run until go.sum or Go moves.
@@ -391,17 +398,17 @@ jobs:
         # fails unless they are the shards the script defines. The longest
         # shards come first, so they are the first to get a runner.
         include:
-          - { flavour: windows, shard: worker }
           - { flavour: race, shard: worker }
-          - { flavour: linux, shard: worker }
-          - { flavour: windows, shard: cookies }
-          - { flavour: windows, shard: engine }
-          - { flavour: windows, shard: web }
-          - { flavour: race, shard: web }
-          - { flavour: race, shard: engine }
-          - { flavour: windows, shard: rest }
           - { flavour: race, shard: rest }
+          - { flavour: windows, shard: worker }
+          - { flavour: windows, shard: rest }
           - { flavour: linux, shard: rest }
+          - { flavour: linux, shard: worker }
+          - { flavour: race, shard: web }
+          - { flavour: windows, shard: web }
+          - { flavour: windows, shard: engine }
+          - { flavour: windows, shard: cookies }
+          - { flavour: race, shard: engine }
     env:
       FLAVOUR: ${{ matrix.flavour }}
       SHARD: ${{ matrix.shard }}
@@ -470,9 +477,9 @@ jobs:
             go-${{ matrix.flavour }}-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
       - name: Hold off the Go cache's trim
-        # Before the first build: in a cache saved days ago every entry looks
-        # unused, and the first go command that builds would trim all that it
-        # did not use itself (see the script).
+        # Every job that restores a cache does this. Here the trim would do no
+        # harm, because nothing builds before `go test`; as soon as something
+        # did, it would (see the script).
         run: bash .github/scripts/go-cache-trim.sh hold "$(go env GOCACHE)"
 
       - name: Download Go modules
@@ -502,16 +509,18 @@ jobs:
         # TestEjsVectors for ejs; internal/jsassets:
         # TestEjsPreparesARealPlayer) read
         # internal/cipher/testdata/player_cb017549.js, which is YouTube's
-        # code and gitignored. They run with it only in the windows shards
-        # whose packages include one of these. The step finds the packages by
-        # the switch below, which every such test knows, and their shard as
-        # test-shard.sh says, so it keeps up with a test that is added and
-        # with a package that moves. The switch, which turns their
-        # skip into a failure, is set only once the download and its
+        # code and gitignored. They run with it in the linux and windows
+        # shards whose packages include one of these: on both systems, because
+        # the engine is translated for each of them separately. Under the race
+        # detector they skip in any case. The step finds the packages by the
+        # switch below, which every such test knows (lint checks that), and
+        # their shard as test-shard.sh says, so it keeps up with a test that
+        # is added and with a package that moves. The switch, which turns
+        # their skip into a failure, is set only once the download and its
         # pinned checksum pass: a failed download is a warning and the
         # tests skip, so a YouTube outage or a retired player URL never
         # turns the run red. Every other shard skips them.
-        if: matrix.flavour == 'windows'
+        if: matrix.flavour != 'race'
         timeout-minutes: 3
         continue-on-error: true
         run: |
@@ -519,7 +528,11 @@ jobs:
             echo "::warning title=Cipher fixture::could not list this shard's packages; the real-player cipher tests skip in this run"
             exit 0
           }
-          readers=$(git grep -l MOOMBOX_REQUIRE_CIPHER_FIXTURE -- '*_test.go' | sed 's|/[^/]*$||' | sort -u)
+          readers=$(git grep -l MOOMBOX_REQUIRE_CIPHER_FIXTURE -- '*_test.go' | sed 's|/[^/]*$||' | sort -u) || true
+          if [ -z "$readers" ]; then
+            echo "::warning title=Cipher fixture::no _test.go file names MOOMBOX_REQUIRE_CIPHER_FIXTURE, so this step cannot tell which shards need the player; the real-player cipher tests skip in this run"
+            exit 0
+          fi
           if ! grep -E "/($(paste -sd '|' - <<<"$readers"))\$" <<<"$pkgs"; then
             echo "this shard runs none of the packages whose tests read the player: $(paste -sd ' ' - <<<"$readers")"
             exit 0
@@ -559,7 +572,8 @@ jobs:
           if [ "$FLAVOUR" = race ]; then flags=(-count=1 -timeout=12m -race); fi
           # shellcheck disable=SC2086 # one import path per line, no spaces
           go test "${flags[@]}" $pkgs
-          # The tests of what only this tag compiles (lint vets it).
+          # The tests of what only this tag compiles (lint vets it). -run
+          # selects them by name, so each has to have Forced403 in its own.
           if grep -q '/internal/engine$' <<<"$pkgs"; then go test "${flags[@]}" -tags forced403 -run Forced403 ./internal/engine/; fi
 
       # Each flavour's rest shard saves the Go cache all of its shards

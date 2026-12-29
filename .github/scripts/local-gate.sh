@@ -8,12 +8,14 @@
 # `go mod tidy -diff`, go vet and go build for linux/amd64, windows/amd64 and
 # linux/arm64, go vet of what only the build tag forced403 compiles, the
 # modernc.org/libc pin, the Dockerfile's Go version, staticcheck for linux and
-# windows (skipped when it is not installed), `test-shard.sh --check` and
-# `bash -n` over .github/scripts.
+# windows (skipped when it is not installed), `test-shard.sh --check`,
+# `fetch-cipher-fixture.sh --check` and `bash -n` over .github/scripts.
 #
-# --full adds the frontend node suite, jspage's `npm test` (skipped when
-# jspage/node_modules is absent), `go test -count=1 ./...` and a race run
-# over the packages with the most goroutines. The frontend gate fails when
+# --full adds the frontend node suite, jspage's `npm test` and its build, which
+# has to give the files that are there (both skipped when jspage/node_modules
+# is absent), `go test -count=1 ./...`, the tests that only the build tag
+# forced403 compiles, and a race run over the packages with the most
+# goroutines. The frontend gate fails when
 # web/tests/node_modules has no jsdom (run `npm ci` in web/tests): without it
 # the DOM suites skip and the suite would pass with most of its tests unrun.
 # Without internal/cipher/testdata/player_cb017549.js (gitignored: copy it
@@ -220,6 +222,20 @@ node_jspage() (
 	npm test
 )
 
+# jspage_build: the build changes nothing, as in ci.yml's js job. There the
+# checkout is clean and `git diff --exit-code` is enough; here something may be
+# uncommitted, so what counts is that the diff stays the same. When the gate
+# fails, the files that the build has written are the ones to commit.
+jspage_build() {
+	local before
+	before=$(git diff internal/jsassets jspage) || return 1
+	(cd jspage && node build.mjs) || return 1
+	if [ "$(git diff internal/jsassets jspage)" != "$before" ]; then
+		echo "the build has changed files in internal/jsassets or jspage: see git diff, and commit them"
+		return 1
+	fi
+}
+
 gate "gofmt" gofmt_clean
 gate "go mod tidy -diff" go mod tidy -diff
 gate "go vet (linux/amd64)" on linux amd64 go vet ./...
@@ -238,6 +254,7 @@ gate "go build (linux/amd64)" on_nocgo linux amd64 go build ./...
 gate "go build (windows/amd64)" on_nocgo windows amd64 go build ./...
 gate "go build (linux/arm64)" on_nocgo linux arm64 go build ./...
 gate "test shards cover every package" bash .github/scripts/test-shard.sh --check
+gate "tests check the real player's switch" bash .github/scripts/fetch-cipher-fixture.sh --check
 gate "bash -n .github/scripts" scripts_parse
 
 if [ "$mode" = full ]; then
@@ -249,13 +266,16 @@ if [ "$mode" = full ]; then
 	fi
 	if [ -d jspage/node_modules ]; then
 		gate "jspage npm test" node_jspage
+		gate "jspage build gives the committed files" jspage_build
 	else
 		skip "jspage npm test" "no jspage/node_modules: npm ci --ignore-scripts there"
+		skip "jspage build gives the committed files" "the same"
 	fi
 	if [ ! -f internal/cipher/testdata/player_cb017549.js ]; then
 		skip "real-player cipher tests" "no internal/cipher/testdata/player_cb017549.js: bash .github/scripts/fetch-cipher-fixture.sh"
 	fi
 	gate "go test ./..." go test -count=1 -timeout 900s ./...
+	gate "go test (the build tag forced403)" go test -count=1 -tags forced403 -run Forced403 ./internal/engine/
 	gate "go test -race (worker, web, tui, monitor, database, cmd)" go test -count=1 -race -timeout 900s \
 		./internal/worker/ ./internal/web/... ./internal/tui/ ./internal/monitor/ ./internal/database/ ./cmd/moombox/
 fi

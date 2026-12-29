@@ -49,9 +49,11 @@ permissions:
 # The release job is a single ubuntu-latest job that does everything:
 #
 #   1. Checkout + setup Go
-#   2. go-winres setup — generates Windows .syso resources from
+#   2. Check that the compiled scripts in internal/jsassets, which every
+#      binary embeds, fit the sources and the script engine of this commit.
+#   3. go-winres setup — generates Windows .syso resources from
 #      bash + jq + go-winres (which works on any host OS).
-#   3. Cross-compile all 3 binaries SEQUENTIALLY, each in its own
+#   4. Cross-compile all 3 binaries SEQUENTIALLY, each in its own
 #      named step (Win amd64, Linux amd64, Linux arm64). Earlier
 #      attempt at 3-way parallel saved only ~8s on a 4-vCPU runner
 #      because each build was already CPU-saturating, and introduced
@@ -59,10 +61,10 @@ permissions:
 #      parallel build raced on module cache and re-downloaded every
 #      dep 3x). Per-step naming gives per-binary timing in the
 #      Actions UI and easier failure attribution.
-#   4. Sign all 3 binaries sequentially, each in its own named step.
-#   5. Write the release manifest (version, tag, each platform's asset
+#   5. Sign all 3 binaries sequentially, each in its own named step.
+#   6. Write the release manifest (version, tag, each platform's asset
 #      name and SHA-256) and sign it with the same key.
-#   6. Single softprops/action-gh-release@v3 call publishes the
+#   7. Single softprops/action-gh-release@v3 call publishes the
 #      release with body + all 8 assets in one shot. In a dry run the
 #      same call uploads to a draft release that is then deleted.
 #
@@ -164,6 +166,30 @@ jobs:
             echo "RELEASE_DRAFT=$RELEASE_DRAFT"
             echo "LDFLAGS=-s -w -X main.version=$VERSION -X main.commit=$COMMIT"
           } >> "$GITHUB_ENV"
+
+      - name: Check the compiled scripts
+        # The binaries ship page.qbc.gz and ejs.qbc.gz from internal/jsassets
+        # as they were committed, and the script engine runs compiled code
+        # without checking it. If an update of jsdom, ejs or the engine was
+        # committed without new files, that would show first at the people
+        # who install the release. ci.yml has these tests too, but nothing
+        # here waits for it. They need no Node: one compares the files with
+        # the record of what they were made from, and the record with the
+        # sources and the engine's version as this commit has them; the other
+        # compares that version with the engine that is linked in.
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          out=$(go test -count=1 -v -run '^(TestTheCompiledFilesMatchTheirSources|TestVersionIsTheEngineLinkedIn)$' ./internal/jsassets/ ./internal/jsengine/) || {
+            echo "$out"
+            exit 1
+          }
+          echo "$out"
+          # go test also passes when no test has the name.
+          if [ "$(grep -c '^--- PASS: ' <<<"$out")" -ne 2 ]; then
+            echo "expected both tests to run"
+            exit 1
+          fi
 
       - name: Generate Windows resources
         # go-winres works on any host OS — it produces a Windows .syso
