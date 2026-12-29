@@ -619,7 +619,9 @@ nothing.
 section, or a key under the wrong section) leaves its setting on the default. `loadFromFile` keeps the
 struct decode's list of undecoded keys, `unknownKeysIn` (`internal/config/config.go`) drops the ones in
 `legacyKeys` (what `migrateOldFormat` reads, keys dropped from the struct without a migration, and the
-retired keys above), and the rest go in `UnknownOnLoad` (`internal/config/types.go`). Boot logs one Warn
+retired keys above), and the rest go in `UnknownOnLoad` (`internal/config/types.go`). The dropped and the
+retired keys are known in any letter case, as the struct decode matched them; what the migration reads is
+known by its exact name only, because in another spelling it has no effect. Boot logs one Warn
 per key; an unknown section is named once, without its keys. Nothing else changes: the file still loads,
 and the next save leaves the key out.
 

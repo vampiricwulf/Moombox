@@ -120,6 +120,57 @@ func TestARetiredKeyThatNobodyChangedIsPassedOver(t *testing.T) {
 	}
 }
 
+// The struct decode matches names in any letter case, so a key that it once took
+// worked in every spelling. It is retired in every spelling too: passed over when
+// nobody has changed it, named when somebody has, and never called unknown. The
+// name is the one that the documentation has.
+//
+// Mutants: the section, or the key, compared as spelt in retiredKeysIn (a changed
+// one goes unnamed); legacyKeys looked up as spelt (all of them are unknown); only
+// the first spelling looked at (the row with three).
+func TestRetiredKeysAreKnownInAnyLetterCase(t *testing.T) {
+	for _, tc := range []struct {
+		name, body       string
+		ignored, unknown []string
+	}{
+		{"untouched", "[BgUtils]\nUse_Sidecar = true\n\n[Memory]\nSidecar_Soft_Limit_MB = 200\nSIDECAR_HARD_LIMIT_MB = 512\n", nil, nil},
+		{"changed", "[BGUTILS]\nuse_sidecar = false\n\n[memory]\nSidecar_Soft_Limit_MB = 300\n", []string{"bgutils.use_sidecar", "memory.sidecar_soft_limit_mb"}, nil},
+		{"changed in one of three spellings", "[BGUTILS]\nuse_sidecar = true\n\n[BgUtils]\nuse_sidecar = false\n\n[bgutils]\nuse_sidecar = true\n", []string{"bgutils.use_sidecar"}, nil},
+		{"an empty section", "[BgUtils]\n", nil, nil},
+		{"a key dropped without a word", "[Downloader]\nPot_Provider_URL = \"http://127.0.0.1:4416\"\n", nil, nil},
+		{"a mistake in an old section", "[BgUtils]\nUse_Sidcar = false\n", nil, []string{"BgUtils.Use_Sidcar"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := loadBody(t, tc.body)
+			if !slices.Equal(cfg.IgnoredOnLoad, tc.ignored) {
+				t.Errorf("IgnoredOnLoad = %q, want %q", cfg.IgnoredOnLoad, tc.ignored)
+			}
+			if !slices.Equal(cfg.UnknownOnLoad, tc.unknown) {
+				t.Errorf("UnknownOnLoad = %q, want %q", cfg.UnknownOnLoad, tc.unknown)
+			}
+		})
+	}
+}
+
+// The default of a retired key can have been a list. TOML decodes one to a []any,
+// which == cannot compare: it would panic at every start.
+//
+// Mutants: the values compared with == (the panic); every list taken for the
+// default (the second row).
+func TestARetiredKeyWhoseDefaultWasAList(t *testing.T) {
+	was := retiredKeys
+	t.Cleanup(func() { retiredKeys = was })
+	retiredKeys = map[string][]retiredKey{"connectivity": {{"targets", []any{[]any{"a:443", "b:443"}}}}}
+	for body, want := range map[string][]string{
+		"[connectivity]\ntargets = [\"a:443\", \"b:443\"]\n": nil,
+		"[connectivity]\ntargets = [\"a:443\"]\n":            {"connectivity.targets"},
+	} {
+		if got := loadBody(t, body).IgnoredOnLoad; !slices.Equal(got, want) {
+			t.Errorf("%sIgnoredOnLoad = %q, want %q", body, got, want)
+		}
+	}
+}
+
 // The Docker image wrote an empty [bgutils] into every config.toml that it
 // seeded. The operator has set nothing there, so nothing is said about it. A
 // key in it that never existed is still a mistake and is named.

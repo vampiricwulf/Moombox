@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -399,23 +400,44 @@ type retiredKey struct {
 	written []any
 }
 
+// changed reports whether v is none of the values that Moombox itself wrote. One
+// of them can be a list, which == cannot compare.
+func (k retiredKey) changed(v any) bool {
+	return !slices.ContainsFunc(k.written, func(own any) bool { return reflect.DeepEqual(own, v) })
+}
+
 // retiredKeysIn returns the retiredKeys present in raw as "section.key",
 // sorted by section then in retiredKeys order, without those that hold a value
 // Moombox itself wrote.
 func retiredKeysIn(raw map[string]any) []string {
 	var found []string
 	for _, section := range slices.Sorted(maps.Keys(retiredKeys)) {
-		table, ok := raw[section].(map[string]any)
-		if !ok {
-			continue
-		}
 		for _, key := range retiredKeys[section] {
-			if v, ok := table[key.name]; ok && !slices.Contains(key.written, v) {
+			if slices.ContainsFunc(valuesIn(raw, section, key.name), key.changed) {
 				found = append(found, section+"."+key.name)
 			}
 		}
 	}
 	return found
+}
+
+// valuesIn returns what raw holds as section.name, however the file spells the
+// two: the struct decode matches names in any letter case, so [BgUtils] worked as
+// well as [bgutils], and both could stand in one file.
+func valuesIn(raw map[string]any, section, name string) []any {
+	var values []any
+	for s, table := range raw {
+		if !strings.EqualFold(s, section) {
+			continue
+		}
+		keys, _ := table.(map[string]any)
+		for k, v := range keys {
+			if strings.EqualFold(k, name) {
+				values = append(values, v)
+			}
+		}
+	}
+	return values
 }
 
 // legacyKeys are the keys an older build wrote to config.toml that the struct
@@ -426,6 +448,11 @@ func retiredKeysIn(raw map[string]any) []string {
 // never "unknown". A key migrateOldFormat starts reading, and a key removed
 // from the struct after a release carried it, must be added here;
 // TestLegacyKeysAreNotReportedUnknown holds every one of them.
+//
+// The value says whether the key is known in any letter case. One that the struct
+// once took is, because the decode matches names like that. migrateOldFormat reads
+// its keys by their exact name: one in another letter case has no effect, and that
+// has to be said.
 var legacyKeys = func() map[string]bool {
 	keys := map[string]bool{}
 	for _, k := range []string{
@@ -436,8 +463,12 @@ var legacyKeys = func() map[string]bool {
 		"tasklist", "tasklist.hide_finished_age_days",
 		"downloader.output_directory", "downloader.staging_directory", "downloader.ffmpeg_path", "downloader.cookie_file",
 		"auto_cookies", "auto_cookies.enabled", "auto_cookies.browser_profile_dir", "auto_cookies.refresh_interval", "auto_cookies.platforms",
-		// Dropped from the struct, no migration: nothing reads them. bgutils
-		// is the section itself, which older Docker images seeded empty.
+	} {
+		keys[k] = false
+	}
+	// Dropped from the struct, no migration: nothing reads them. bgutils is the
+	// section itself, which older Docker images seeded empty.
+	for _, k := range []string{
 		"monitors.max_feed_items", "channels.max_feed_items",
 		"downloader.pot_provider_url", "downloader.segment_retry_delay_cap", "downloader.segment_live_check_retries",
 		"notifications.tags", "bgutils",
@@ -452,6 +483,12 @@ var legacyKeys = func() map[string]bool {
 	return keys
 }()
 
+// isLegacyKey reports whether name, spelt as the file has it, is one of legacyKeys.
+func isLegacyKey(name string) bool {
+	_, exact := legacyKeys[name]
+	return exact || legacyKeys[strings.ToLower(name)]
+}
+
 // unknownKeysIn returns the keys of a config file that nothing reads: the ones
 // the struct decode left undecoded (a misspelt key or section, a key under the
 // wrong section), less legacyKeys. Each is named once, in file order, and an
@@ -464,7 +501,7 @@ func unknownKeysIn(undecoded []toml.Key) []string {
 next:
 	for _, key := range undecoded {
 		name := key.String()
-		if legacyKeys[name] || seen[name] {
+		if isLegacyKey(name) || seen[name] {
 			continue
 		}
 		for i := 1; i < len(key); i++ {
