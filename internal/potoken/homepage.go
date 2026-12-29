@@ -121,14 +121,14 @@ func (m *Maker) noHomepage() error { return fmt.Errorf("%w: %w", errNoHomepage, 
 
 // addNoHomepage adds to the error of a mint why the last load has failed, if it has and the
 // error does not say so yet. The mint has gone on with old data then, and that can be the
-// reason.
+// reason. It comes first, because who shows the error may cut off the end.
 func (m *Maker) addNoHomepage(err error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.loadErr == nil || errors.Is(err, errNoHomepage) {
 		return err
 	}
-	return fmt.Errorf("%w; %w", err, m.noHomepage())
+	return fmt.Errorf("%w; %w", m.noHomepage(), err)
 }
 
 // mayLoad reports whether the homepage can be asked for again. The caller holds m.mu.

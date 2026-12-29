@@ -575,7 +575,10 @@ func TestAMintThatFailsWithOldData(t *testing.T) {
 				w.host.takes["open"] = time.Second // so the load is over before anything else goes wrong
 				c.set(w)
 				err := w.wantNoToken(t, "without a homepage", true)
-				for _, part := range append(c.says, "YouTube's homepage could not be read: ") {
+				if !strings.HasPrefix(err.Error(), "YouTube's homepage could not be read: ") {
+					t.Errorf("the error is %q, want the homepage first: the end can be cut off", err)
+				}
+				for _, part := range append(c.says, "homepage could not be read") {
 					if strings.Count(err.Error(), part) != 1 {
 						t.Errorf("the error is %q, want %q in it, once", err, part)
 					}
