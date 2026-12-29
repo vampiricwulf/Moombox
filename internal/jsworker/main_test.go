@@ -127,7 +127,7 @@ func (c *client) receive(messages *bufio.Reader) {
 		delete(c.waiting, m.ID)
 		c.mu.Unlock()
 		if answer == nil {
-			c.t.Errorf("an answer to request %d, which waits for none: %.200v", m.ID, m)
+			c.t.Errorf("an answer to request %d, which waits for none: %s", m.ID, show(m))
 			continue
 		}
 		answer <- m
@@ -195,8 +195,13 @@ func (c *client) mustFail(what string, answer <-chan wire.Message, kind string) 
 		c.t.Fatalf("%s gives no answer", what)
 	}
 	if m.Err == nil || m.Err.Kind != kind || m.Body != nil || m.Files != nil {
-		c.t.Errorf("%s gives %.200v (error: %v), want an error of kind %s and nothing else", what, m, m.Err, kind)
+		c.t.Errorf("%s gives %s, want an error of kind %s and nothing else", what, show(m), kind)
 	}
+}
+
+// show describes an answer for a test that did not want it.
+func show(m wire.Message) string {
+	return fmt.Sprintf("the body %.80q, %d attachments and the error %v", m.Body, len(m.Files), m.Err)
 }
 
 // bodyOf returns what is in an answer.
@@ -261,16 +266,17 @@ func TestAWorkerMakesTokens(t *testing.T) {
 		done(JSON.stringify([program, args[0], window.yt.config_.text.length]))`)
 	answer := c.ask(wire.OpBotGuard, in, []byte(script), in.Ytcfg)
 	if want := `["P",{"e":"x"},1048576]`; answer.Body != nil || len(answer.Files) != 1 || string(answer.Files[0]) != want {
-		t.Errorf("BotGuard's answer is %.200v, want the attachment %s", answer, want)
+		t.Errorf("BotGuard's answer is %s, want the attachment %s", show(answer), want)
 	}
 	for _, binding := range []string{"vid", "another ü"} {
 		token := bodyOf[string](t, c.mustWork("a token", c.token(page, binding)))
 		wantBytes(t, "the binding "+binding, token, nil, binding)
 	}
 	c.mustFail("a token on the page where BotGuard has not run", c.token(other, "vid"), wire.KindRequest)
+	c.mustWork("BotGuard there after that", c.botGuard(other, echo)) // nothing was tried before
 
 	if answer := c.ask(wire.OpClosePage, page); answer.Body != nil || answer.Files != nil {
-		t.Errorf("closing the page gives %v, want nothing", answer)
+		t.Errorf("closing the page gives %s, want nothing", show(answer))
 	}
 	c.mustFail("a token on the closed page", c.token(page, "vid"), wire.KindNotLoaded)
 	c.ask(wire.OpClosePage, page) // is no error
@@ -285,10 +291,10 @@ func TestAWorkerSolves(t *testing.T) {
 	for _, by := range []string{wire.ByPort, wire.ByEjs} {
 		player := c.ask(wire.OpPrepare, wire.PrepareIn{By: by}, []byte(synthPlayer))
 		if player.Body != nil || len(player.Files) != 1 {
-			t.Fatalf("%s gives %.200v, want one attachment", by, player)
+			t.Fatalf("%s gives %s, want one attachment", by, show(player))
 		}
 		if answer := c.ask(wire.OpLoad, wire.LoadIn{Player: by}, player.Files[0]); answer.Body != nil || answer.Files != nil {
-			t.Errorf("loading gives %v, want nothing", answer)
+			t.Errorf("loading gives %s, want nothing", show(answer))
 		}
 		in := wire.SolveIn{Player: by, Sigs: []string{"abcd"}, Ns: []string{"abcdef", "<&>\u2028"}}
 		want := wire.SolveOut{
@@ -423,6 +429,72 @@ func TestEightTokensAtOnce(t *testing.T) {
 	}
 }
 
+// barePage returns a page without jsdom, which would be too slow under the race
+// detector. Its tokens are the binding, as text.
+func barePage(t *testing.T) *page {
+	t.Helper()
+	e, err := newEngine(16 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const script = `globalThis[Symbol.for("mb")] = {
+		runTimers: () => Infinity,
+		token(integrityToken, binding) { this.over = true; this.result = () => binding; },
+	}`
+	if _, err := eval(within(t, time.Minute), e, script); err != nil {
+		t.Fatal(err)
+	}
+	return &page{engine: e, ran: true}
+}
+
+// Pages come and go here while others are in use. All other tests with a page skip
+// under the race detector, so this is what it sees of the pages' locks.
+func TestManyPagesAtOnce(t *testing.T) {
+	c := newClient(t)
+	type request struct {
+		page    int
+		binding string
+		answer  <-chan wire.Message
+	}
+	var tokens []request
+	var closings []<-chan wire.Message
+	var bare []*page // made before, because on Windows two engines wait for each other
+	for range 8 {
+		bare = append(bare, barePage(t))
+	}
+	var pages []int
+	for _, p := range bare {
+		number := c.worker.keep(p)
+		pages = append(pages, number)
+		if got := bodyOf[string](t, c.mustWork("a token", c.token(number, "first"))); got != "first" {
+			t.Errorf("page %d gives %q, want its token", number, got)
+		}
+		ask := func(binding string) {
+			tokens = append(tokens, request{number, binding, c.token(number, binding)})
+		}
+		ask("before a")
+		ask("before b")
+		closings = append(closings, c.send(wire.OpClosePage, number))
+		ask("after")
+	}
+	for _, r := range tokens {
+		m, ok := wait(r.answer)
+		switch {
+		case !ok:
+			t.Fatalf("page %d gives no answer", r.page)
+		case m.Err != nil && m.Err.Kind == wire.KindNotLoaded: // the page closed first
+		case m.Err != nil || bodyOf[string](t, m) != r.binding:
+			t.Errorf("page %d gives %s for %q, want its token", r.page, show(m), r.binding)
+		}
+	}
+	for _, closing := range closings {
+		c.mustWork("closing", closing)
+	}
+	for _, number := range pages {
+		c.wantClosed(number)
+	}
+}
+
 func TestEightSolvesAtOnce(t *testing.T) {
 	c := newClient(t)
 	c.load("player", "_result.n = (challenge) => { const start = Date.now(); while (Date.now() - start < 5); return challenge + '_n'; }")
@@ -458,19 +530,44 @@ func TestMessagesGoOutWhole(t *testing.T) {
 	}
 	for _, answer := range answers {
 		if m := c.mustWork("preparing", answer); len(m.Files) != 1 || len(m.Files[0]) == 0 {
-			t.Errorf("the answer is %.200v, want an attachment", m)
+			t.Errorf("the answer is %s, want an attachment", show(m))
 		}
 	}
+}
+
+// wantClosed checks that a page is closed, and that the worker does not keep it.
+func (c *client) wantClosed(page int) {
+	c.t.Helper()
+	c.worker.pagesMu.Lock()
+	kept := c.worker.pages[page] != nil
+	c.worker.pagesMu.Unlock()
+	if kept {
+		c.t.Errorf("the worker still has page %d", page)
+	}
+	c.mustFail("a token on a closed page", c.token(page, "vid"), wire.KindNotLoaded)
 }
 
 func TestAPageThatFailedIsForgotten(t *testing.T) {
 	c := newClient(t)
 	page := c.openPage()
 	c.mustFail("a script that throws", c.botGuard(page, "throw 'no'"), wire.KindScript)
-	if n := len(c.worker.pages); n != 0 {
-		t.Errorf("the worker still has %d pages, want none", n)
+	c.wantClosed(page)
+}
+
+// To its caller such a page has failed like any other, so nobody would ever close it.
+func TestAPageThatGivesTooMuchIsForgotten(t *testing.T) {
+	c := newClient(t)
+	page := c.openPage()
+	c.mustFail("an answer of BotGuard's that is too large", c.botGuard(page, answering("args[2].push(function(){});done('x'.repeat((32<<20)+1))")), wire.KindScript)
+	c.wantClosed(page)
+
+	page = c.openPage()
+	c.mustWork("BotGuard", c.botGuard(page, makingTokens("return function(b){return new Uint8Array(+new TextDecoder().decode(b))}")))
+	if token := bodyOf[string](t, c.mustWork("the longest token", c.token(page, "7500"))); len(token) != 10000 {
+		t.Errorf("the longest token has %d characters, want 10000", len(token))
 	}
-	c.mustFail("a token after that", c.token(page, "vid"), wire.KindNotLoaded)
+	c.mustFail("one that is longer", c.token(page, "7501"), wire.KindScript)
+	c.wantClosed(page)
 }
 
 // Whoever closes a page has no use for it any more, and does not wait for what still
@@ -500,13 +597,13 @@ func TestClosingAPageThatIsBusy(t *testing.T) {
 	select {
 	case <-begun:
 	case m := <-busy:
-		t.Fatalf("BotGuard gives %v (error: %v) before it may", m, m.Err)
+		t.Fatalf("BotGuard gives %s before it may", show(m))
 	}
 	c.ask(wire.OpClosePage, page)
 	c.mustFail("a token after that", c.token(page, "vid"), wire.KindNotLoaded)
 	close(goOn)
 	if m := c.mustWork("BotGuard", busy); len(m.Files) != 1 || string(m.Files[0]) != "answer" {
-		t.Errorf("BotGuard gives %v, want its answer", m)
+		t.Errorf("BotGuard gives %s, want its answer", show(m))
 	}
 	closed := false
 	for end := time.Now().Add(30 * time.Second); !closed && time.Now().Before(end); time.Sleep(time.Millisecond) {
@@ -550,10 +647,7 @@ func TestAPageThatPanicsIsForgotten(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.mustFail("a script that panics", c.botGuard(page, "fail()"), wire.KindScript)
-	if n := len(c.worker.pages); n != 0 {
-		t.Errorf("the worker still has %d pages, want none", n)
-	}
-	c.mustFail("a token after that", c.token(page, "vid"), wire.KindNotLoaded)
+	c.wantClosed(page)
 }
 
 // Without an answer the caller would wait for the request's whole limit, and Moombox
@@ -569,18 +663,21 @@ func TestAnAnswerThatIsTooLarge(t *testing.T) {
 	c.mustWork("some that are not", c.solve("player", ns[:3]...))
 
 	page := c.openPage()
-	c.mustWork("BotGuard", c.botGuard(page, makingTokens("return function(b){return new Uint8Array(b.length<<20)}")))
-	c.mustFail("a token that is too large", c.token(page, "x"), wire.KindScript)
+	c.mustWork("BotGuard", c.botGuard(page, makingTokens("return function(){return new Uint8Array(16<<20)}")))
+	took := allocated(func() { c.mustFail("a token of 21 MB", c.token(page, "vid"), wire.KindScript) })
+	if took > 42<<20 {
+		t.Errorf("a token of 21 MB took %d MB outside the engine, want it refused before it is copied again", took>>20)
+	}
+}
+
+// allocated returns how many bytes Go allocates while f runs, whether it keeps them or
+// not.
+func allocated(f func()) uint64 {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	c.mustFail("one of 21 MB", c.token(page, strings.Repeat("x", 16)), wire.KindScript) // the page is still there
+	f()
 	runtime.ReadMemStats(&after)
-	if took := (after.TotalAlloc - before.TotalAlloc) >> 20; took > 42 {
-		t.Errorf("a token of 21 MB took %d MB outside the engine, want it refused before it is copied again", took)
-	}
-
-	page = c.openPage()
-	c.mustFail("an answer of BotGuard's that is too large", c.botGuard(page, answering("args[2].push(function(){});done('x'.repeat((32<<20)+1))")), wire.KindScript)
+	return after.TotalAlloc - before.TotalAlloc
 }
 
 // Every error of the worker's is one from wire. Another would still be an answer.
@@ -663,11 +760,21 @@ func TestAttachmentsAreDroppedBeforeThat(t *testing.T) {
 		}
 		runtime.KeepAlive(code)
 
-		page := c.openPage()
-		script := answering(fmt.Sprintf("args[2].push(function(){});done('x'.repeat(%d))", size))
+		page, other := c.openPage(), c.openPage()
+		script := echo + "//" + strings.Repeat("x", size)
 		runtime.GC()
 		before = inUse()
-		answer := c.mustWork("BotGuard", c.botGuard(page, script))
+		c.mustWork("BotGuard", c.botGuard(page, script))
+		synctest.Wait()
+		if more := inUse() - before; more > size/2 { // the page is still open
+			t.Errorf("%d MB more are in use after an interpreter of %d MB", more>>20, size>>20)
+		}
+		runtime.KeepAlive(script)
+
+		script = answering(fmt.Sprintf("args[2].push(function(){});done('x'.repeat(%d))", size))
+		runtime.GC()
+		before = inUse()
+		answer := c.mustWork("BotGuard", c.botGuard(other, script))
 		synctest.Wait()
 		if more := inUse() - before; more > size*3/2 { // the client has the answer too
 			t.Errorf("%d MB more are in use after an answer of %d MB", more>>20, size>>20)

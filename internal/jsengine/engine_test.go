@@ -541,6 +541,28 @@ func TestAJobThatFails(t *testing.T) {
 	}
 }
 
+// The text of an exception can fill the engine, and Go would hold a copy of each.
+func TestOnlyTheFirstFailureOfManyJobsIsRead(t *testing.T) {
+	const size, jobs = 4 * mb, 50
+	e := open(t, 64*mb)
+	eval(t, e, "var ran=0,text='x'.repeat("+strconv.Itoa(size)+"),gone=new FinalizationRegistry(function(first){ran++;throw first||text});"+
+		"for(var i=0;i<"+strconv.Itoa(jobs)+";i++)gone.register({},i?'':'the first');"+
+		"for(var a=[];a.length<200000;)a.push({})") // until the engine collects
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	err := e.RunJobs()
+	runtime.ReadMemStats(&after)
+	if err == nil || err.Error() != "the first" {
+		t.Errorf("RunJobs gave %.80q, want the first error", err)
+	}
+	if got := eval(t, e, "ran"); got != strconv.Itoa(jobs) {
+		t.Errorf("%s jobs ran, want %d", got, jobs)
+	}
+	if took := after.TotalAlloc - before.TotalAlloc; took > size {
+		t.Errorf("RunJobs took %d MB for the texts of the other exceptions", took>>20)
+	}
+}
+
 func TestTheLimitStopsPromiseJobs(t *testing.T) {
 	for _, src := range []string{
 		"Promise.resolve().then(function(){for(;;){}})",       // the promise takes the interruption for a rejection

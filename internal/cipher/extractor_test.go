@@ -4,9 +4,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/dop251/goja/ast"
 	"github.com/dop251/goja/parser"
 )
 
@@ -268,6 +270,112 @@ func TestWalkVisitsInESTreeOrder(t *testing.T) {
 		if got := findArgs(prog.Body, "B", 4); strings.Join(got, ",") != "1,5" {
 			t.Errorf("findArgs over %q = %v, want [1 5]", src, got)
 		}
+	}
+}
+
+// TestWalkLeavesOutWhatIsTooDeep: a sum is a tree as deep as it is long, and
+// the parser's limit for nesting does not count that. A walk to the bottom of
+// one with some millions of terms would need more stack than Go allows, which
+// ends the process. What stands beside such a tree is still visited.
+//
+// Mutant: walkDown without its depth check (it visits all of the sum).
+func TestWalkLeavesOutWhatIsTooDeep(t *testing.T) {
+	const terms = 2 * maxDepth
+	prog, err := parser.ParseFile(nil, "", "f("+strings.Repeat("a+", terms)+"a, beside)", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	visited, beside := 0, false
+	walkNodes(prog.Body[0], func(n ast.Node) bool {
+		visited++
+		id, ok := n.(*ast.Identifier)
+		beside = beside || ok && id.Name == "beside"
+		return true
+	})
+	if visited > 3*maxDepth || !beside {
+		t.Errorf("the walk visits %d nodes, and what is beside the sum: %v; want %d at most, and true", visited, beside, 3*maxDepth)
+	}
+}
+
+// TestHelperKeyOfALongName: a player can call a name of any length, and the
+// cost must not grow with the square of it.
+//
+// Mutant: the name put together anew for each part (400 MB for this one).
+func TestHelperKeyOfALongName(t *testing.T) {
+	const parts = 20_000
+	prog, err := parser.ParseFile(nil, "", "a"+strings.Repeat(".b[c]", parts/2), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	name, ok := helperKey(prog.Body[0].(*ast.ExpressionStatement).Expression)
+	runtime.ReadMemStats(&after)
+	if want := "a" + strings.Repeat(".b.c", parts/2); !ok || name != want {
+		t.Errorf("helperKey gives %.40q... with %d characters, %v, want %.40q... with %d", name, len(name), ok, want, len(want))
+	}
+	if took := (after.TotalAlloc - before.TotalAlloc) >> 20; took > 10 {
+		t.Errorf("helperKey took %d MB for a name of %d KB", took, len(name)>>10)
+	}
+}
+
+// TestPreprocessPlayerRefusesWhatWouldTakeTooMuch: the output holds a solver
+// of 1.5 KB for each function that looks like the URL builder, and for one of
+// the string-pool kind the whole player is searched, also when no solver
+// comes of it. A player full of them would take a hundred times its size, or
+// hours. And the parser keeps an error for each byte that is no text.
+//
+// Mutants: maxBuilders not looked at by preprocessPlayer, or not by extract
+// (which can find all of them in one statement); one of the two kinds not
+// counted; the UTF-8 check dropped (the error is the parser's then).
+func TestPreprocessPlayerRefusesWhatWouldTakeTooMuch(t *testing.T) {
+	const builder = `x=function(a){a.b("alr","yes")};`
+	const noSolver = `x=function(k,a){a=new U(a,!0);a[P[k^5]](P[k^6],P[k^7])}`
+	if _, st, err := preprocessPlayer(synthPlayer(strings.Repeat(builder, maxBuilders))); err != nil || st.solvers != maxBuilders {
+		t.Errorf("%d builders give %d solvers, %v, want one for each", maxBuilders, st.solvers, err)
+	}
+	for name, c := range map[string]struct{ src, want string }{
+		"too many builders":              {synthPlayer(strings.Repeat(builder, maxBuilders+1)), "look like"},
+		"too many that give no solver":   {synthPlayer(strings.Repeat(noSolver+";", maxBuilders+1) + builderAlr), "look like"},
+		"some bytes that are not a text": {"\xff" + synthPlayer(builderAlr), "the player is not UTF-8"},
+	} {
+		_, _, err := preprocessPlayer(c.src)
+		if !errors.Is(err, ErrExtractorMismatch) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want ErrExtractorMismatch and %q", name, err, c.want)
+		}
+	}
+	prog, err := parser.ParseFile(nil, "", "var "+strings.Repeat(noSolver+",", 2*maxBuilders)+"y", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := new(ejsPort)
+	p.extract(prog.Body[0], []int32{1, 3, 1}, prog.Body)
+	if p.builders != maxBuilders+1 {
+		t.Errorf("extract looks at %d builders in one statement, want no more than %d", p.builders, maxBuilders+1)
+	}
+}
+
+// TestPreprocessPlayerReadsNoFile: the last line of a script can name its
+// source map, and goja's parser reads that file, whichever it is. The script
+// worker must open none, and a player must not choose one.
+//
+// Mutant: ParseFile without parser.WithDisableSourceMaps (it takes the 16 MB
+// of the file).
+func TestPreprocessPlayerReadsNoFile(t *testing.T) {
+	const size = 16 << 20
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("player.map", make([]byte, size), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, _, err := preprocessPlayer(synthPlayer(builderAlr) + "//# sourceMappingURL=player.map")
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Errorf("a player that names a source map: %v", err)
+	}
+	if took := after.TotalAlloc - before.TotalAlloc; took > size/2 {
+		t.Errorf("preparing it took %d MB, want less than the file has", took>>20)
 	}
 }
 
