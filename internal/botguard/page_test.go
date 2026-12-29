@@ -121,6 +121,31 @@ func jsonText(text string) string {
 	return string(quoted)
 }
 
+// BotGuard answers for the program and the challenge that it is given. If one of them was
+// altered on the way, nothing would say so: YouTube would only refuse the tokens. These
+// texts look like code that a converter from JS to JSON rewrites.
+func TestTextOnAPageStaysAsItIs(t *testing.T) {
+	for _, text := range []string{
+		"Array(1)", "new Array(1)", "new Map([[1,2]])", "new Map([1])", `new Date("x")`, "new Foo(bar)",
+		`parseInt(" 12 ")`, `(function(a){return a})("x")`,
+		"a // b", "/* c */", "`x` ${y}", "it's", `a "quote"`, `back\slash`, "void 0", "!0", "a,]", "ü€😀",
+	} {
+		name := jsonText(text)
+		payload := "{" + name + ":" + name + `,"challenge":` + name + `,"bgChallenge":` + strings.Replace(genuine, `"AA})BB"`, name, 1) + "}"
+		for form, r := range map[string]string{"text": quoted(payload), "text in double quotes": jsonText(payload), "an object": payload} {
+			page := []byte(setting(settings) + "<script>window.ytAtN({" + name + ":" + name + ",'R':" + r + ",});</script>")
+			got, err := ParsePage(page)
+			if err != nil || got.Program != text || got.Challenge != text {
+				t.Errorf("%q, R is %s: the program is %q and the challenge %q, %v", text, form, got.Program, got.Challenge, err)
+			}
+			var back struct{ Program string }
+			if canonical, reason := ChallengeFromPage(page); json.Unmarshal([]byte(canonical), &back) != nil || back.Program != text {
+				t.Errorf("%q, R is %s: ChallengeFromPage has the program %q, %s", text, form, back.Program, reason)
+			}
+		}
+	}
+}
+
 // What only some uses of a page need, it can lack.
 func TestAPageThatLacksSomething(t *testing.T) {
 	want := Page{Program: "AA})BB", GlobalName: "trayride", InterpreterURL: "https://www.google.com/js/th/abc.js"}
@@ -142,7 +167,8 @@ func TestAPageWithoutAChallenge(t *testing.T) {
 	for name, c := range map[string]struct{ call, reason string }{
 		"no call":                   {`<script>var x = 1;</script>`, atnNoCall},
 		"a call that never ends":    {`<script>window.ytAtN({R: "unclosed`, atnUnbalanced},
-		"a call with a broken Map":  {`<script>window.ytAtN({R: new Map([1])});</script>`, atnJSConvert},
+		"a call with a broken Map":  {"<script>window.ytAtN({R: `${new Map([1])}`});</script>", atnJSConvert},
+		"a call with code in it":    {`<script>window.ytAtN({R: new Map([["bgChallenge", 1]])});</script>`, atnOuterParse},
 		"no value for R":            {`<script>window.ytAtN({R: });</script>`, atnOuterParse},
 		"no R":                      {`<script>window.ytAtN({Q: "{}"});</script>`, atnNoRKey},
 		"R is no JSON":              {`<script>window.ytAtN({R: "not json"});</script>`, atnRParse},

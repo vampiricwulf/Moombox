@@ -190,9 +190,11 @@ func readAttestation(html []byte) (found attestation, reason string) {
 // whose "R" key holds a JSON string, or the object itself on some pages; inside that are
 // the two challenges.
 func readCall(obj []byte) (attestation, string) {
-	// One small copy: the ytAtN literal is kilobytes, and utils.JSToJSON
-	// parses a string.
-	jsonStr, err := utils.JSToJSON(string(obj), nil, false)
+	// One small copy: the ytAtN literal is kilobytes, and the converter takes a
+	// string. It must not be utils.JSToJSON, which rewrites text that looks like
+	// code: BotGuard has to get its program and the challenge as YouTube wrote
+	// them.
+	jsonStr, err := utils.JSLiteralToJSON(string(obj), nil, false)
 	if err != nil {
 		return attestation{}, atnJSConvert
 	}

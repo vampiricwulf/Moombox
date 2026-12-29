@@ -104,7 +104,19 @@ func JSToJSON(code string, vars map[string]string, strict bool) (string, error) 
 		code = jsParseIntRe.ReplaceAllString(code, `$1`)
 		code = jsIIFERe.ReplaceAllString(code, `$1`)
 	}
+	return JSLiteralToJSON(code, vars, strict)
+}
 
+// JSLiteralToJSON converts a JavaScript object literal into strict JSON as
+// JSToJSON does, but without what that does first: it turns Array(...),
+// new Map(...), new Date(...), any other constructor call, parseInt(...) and a
+// function called in place into JSON, and it does so all over the raw text,
+// strings included. Out of the text 'Array(1)' comes "[1]". Here each string is
+// one token and comes out as it is, but for the escapes that yt-dlp does not
+// know either: \v, \0 and octal ones lose their backslash. So this is for a
+// caller to whom an altered text is worse than an error, and who expects a plain
+// literal: a call outside of a string does not become JSON.
+func JSLiteralToJSON(code string, vars map[string]string, strict bool) (string, error) {
 	var sb strings.Builder
 	last := 0
 	for _, loc := range jsMainRe.FindAllStringIndex(code, -1) {

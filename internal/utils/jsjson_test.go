@@ -3,6 +3,7 @@ package utils
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -191,5 +192,39 @@ func TestJSToJSONStrict(t *testing.T) {
 	}
 	if !reflect.DeepEqual(mustJSON(t, got), mustJSON(t, `{"k": 123}`)) {
 		t.Errorf("got %s", got)
+	}
+}
+
+// TestJSLiteralToJSONLeavesTextAlone: a string comes out as it is, as a key
+// and as a value and in either kind of quotes, also when it holds what
+// JSToJSON rewrites: that goes over the raw text and so into strings.
+//
+// Mutant: any of JSToJSON's six passes run first.
+func TestJSLiteralToJSONLeavesTextAlone(t *testing.T) {
+	for _, text := range []string{
+		"Array(1)", "new Array(1)", "new Map([[1,2]])", "new Map([1])", `new Date("x")`, "new Foo(bar)",
+		`parseInt(" 12 ")`, `(function(a){return a})("x")`,
+		"a // b", "/* c */", "`x` ${y}", "it's", `a "quote"`, `back\slash`, "void 0", "!0", "0x10:", "a,]", "ü€😀",
+	} {
+		for _, quote := range []string{"'", `"`} {
+			quoted := quote + strings.NewReplacer(`\`, `\\`, quote, `\`+quote).Replace(text) + quote
+			code := "{" + quoted + ": " + quoted + ", k: [" + quoted + ",],}"
+			got, err := JSLiteralToJSON(code, nil, false)
+			if err != nil {
+				t.Errorf("%s: %v", code, err)
+				continue
+			}
+			var back any
+			want := map[string]any{text: text, "k": []any{text}}
+			if json.Unmarshal([]byte(got), &back) != nil || !reflect.DeepEqual(back, want) {
+				t.Errorf("%s became %s", code, got)
+			}
+		}
+	}
+	// Outside of a string it is no literal, and nothing makes one of it.
+	for _, code := range []string{"{a: Array(1)}", "{a: new Map([[1,2]])}", "{a: new Foo(1)}", `{a: parseInt(" 12 ")}`} {
+		if got, err := JSLiteralToJSON(code, nil, false); err != nil || json.Valid([]byte(got)) {
+			t.Errorf("%s became %s, %v", code, got, err)
+		}
 	}
 }
