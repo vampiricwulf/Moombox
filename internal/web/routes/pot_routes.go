@@ -79,12 +79,10 @@ func PotRoutes(r chi.Router, deps *PotRoutesDeps) {
 			return
 		}
 
-		cbLabel := ""
-		if body.ContentBinding != "" {
-			cbLabel = " (binding=" + body.ContentBinding + ")"
-		}
 		if deps.Logger != nil {
-			deps.Logger.Info("[PotProvider] POT requested" + cbLabel)
+			// The length only: for a signed-out session the binding is its
+			// visitor data.
+			deps.Logger.Info("[PotProvider] POT requested", "bindingLength", len(body.ContentBinding))
 		}
 
 		poToken, actualBinding, err := deps.PotProvider.GeneratePoTokenSession(req.Context(), body.ContentBinding, body.BypassCache)
