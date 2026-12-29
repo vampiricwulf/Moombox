@@ -23,7 +23,12 @@ import (
 // TestMain runs the package's tests through treeguard.Run, which fails the
 // run when they leave a file in this directory. An engine that is still open at
 // the end fails it too: the worker would never get its memory back.
+//
+// Started the way Moombox starts a worker, the test program is a real one.
 func TestMain(m *testing.M) {
+	if Requested(os.Args) {
+		os.Exit(Main("9.9.9", os.Args))
+	}
 	openEngines := watchEngines()
 	code := treeguard.Run(m)
 	if open := openEngines(); len(open) > 0 {
@@ -177,8 +182,8 @@ func TestPreparingFails(t *testing.T) {
 	wantKind(t, "nobody", err, wire.KindRequest)
 }
 
-// Moombox takes 10 MB of a player at most. The port needs up to eighty times what it
-// gets, so more than that must not reach it.
+// Moombox takes 10 MB of a player at most. The port can need more than a hundred times
+// what it gets, so more than that must not reach it.
 func TestAPlayerThatIsTooLargeIsNotPrepared(t *testing.T) {
 	js := synthPlayer + strings.Repeat(" ", 10<<20-len(synthPlayer))
 	if _, err := preparePlayer(t.Context(), wire.ByPort, js); err != nil {

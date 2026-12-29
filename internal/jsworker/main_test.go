@@ -3,12 +3,14 @@ package jsworker
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -781,6 +783,112 @@ func TestAttachmentsAreDroppedBeforeThat(t *testing.T) {
 		}
 		runtime.KeepAlive(answer)
 	})
+}
+
+func TestTheWorkerEndsWhenItTakesTooMuchMemory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const limit = 100 << 20
+		stderr := redirect(t, &os.Stderr)
+		looks := []uint64{0, limit, limit + 1}
+		taken := func() (now uint64) {
+			now, looks = looks[0], looks[1:]
+			return now
+		}
+		var ended []int
+		start := time.Now()
+		watchMemory(t.Context(), limit, taken, func(exitCode int) { ended = append(ended, exitCode) })
+		if took := time.Since(start); !slices.Equal(ended, []int{2}) || took != 300*time.Millisecond {
+			t.Errorf("the worker ended with %d after %v, want 2 at the third look, after 300 ms", ended, took)
+		}
+		wantReason(t, stderr())
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		watchMemory(ctx, limit, func() uint64 { return limit }, func(int) { t.Error("the worker ended below its limit") })
+	})
+}
+
+// wantReason checks what a worker says that ends itself. Moombox takes a line that
+// begins like this for the reason.
+func wantReason(t *testing.T, stderr string) {
+	t.Helper()
+	if !strings.HasPrefix(stderr, "fatal error: ") || strings.Count(stderr, "\n") != 1 {
+		t.Errorf("stderr has %q, want one line that begins with fatal error", stderr)
+	}
+}
+
+// The engines have limits of their own, so only what Go takes counts.
+func TestWhatTheWorkerCountsAsItsMemory(t *testing.T) {
+	const size = 64 << 20
+	debug.FreeOSMemory() // or Go would first use what it has and does not need
+	before := goMemory()
+	more := func() int { return (int(goMemory()) - int(before)) >> 20 }
+
+	func() {
+		held := make([]byte, size)
+		if more := more(); more < 60 {
+			t.Errorf("with 64 MB in Go the worker counts %d MB more", more)
+		}
+		runtime.KeepAlive(held)
+	}()
+	debug.FreeOSMemory()
+	if more := more(); more > 8 {
+		t.Errorf("when Go has given them back, it still counts %d MB more", more)
+	}
+
+	e, err := newEngine(2 * size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if _, err := eval(within(t, time.Minute), e, "var held = new ArrayBuffer(64 << 20); held.byteLength"); err != nil {
+		t.Fatal(err)
+	}
+	if more := more(); more > 8 {
+		t.Errorf("with 64 MB in an engine it counts %d MB more", more)
+	}
+}
+
+// 10 KB are enough: the port's parser keeps an error for each label and each of the same
+// name around it. If nothing ended this worker, it would take 1 GB and then go on.
+func TestAWorkerThatTakesTooMuchMemoryEndsItself(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector takes several times as much")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], wire.Arg, wire.Protocol) // see TestMain
+	cmd.Dir = t.TempDir()
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	messages := bufio.NewReader(out)
+	if m, err := wire.Read(messages); err != nil || m.Hello == nil {
+		t.Errorf("the worker begins with %s, %v, want Hello", show(m), err)
+	}
+	labels := wire.Message{ID: 1, Op: wire.OpPrepare, Body: json.RawMessage(`{"By":"port"}`), Files: [][]byte{[]byte(strings.Repeat("a:", 5000))}}
+	if err := wire.Write(in, labels); err != nil {
+		t.Error(err)
+	}
+	if m, err := wire.Read(messages); err != io.EOF {
+		t.Errorf("the worker answers with %s, %v, want it to end", show(m), err)
+	}
+	in.Close() // not before: that ends it as well
+	cmd.Wait()
+	if code := cmd.ProcessState.ExitCode(); code != 2 {
+		t.Errorf("the worker ended with %v, want exit code 2", cmd.ProcessState)
+	}
+	wantReason(t, stderr.String())
 }
 
 func TestTheWorkerEndsWithItsInput(t *testing.T) {

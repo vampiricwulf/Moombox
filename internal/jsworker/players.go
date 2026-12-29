@@ -19,7 +19,7 @@ import (
 const ejsMemory = 256 << 20
 
 // maxPlayer is how large a player can be. Moombox reads no more of one either. The port
-// is Go, so no engine limits what it takes, and that can be eighty times the player.
+// can need more than a hundred times that, and no engine limits it: see watchMemory.
 const maxPlayer = 10 << 20
 
 // preparePlayer turns a player as YouTube sends it into code for players.load.
