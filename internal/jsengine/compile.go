@@ -27,7 +27,8 @@ const compileMemory = 128 << 20
 //
 // It always uses an engine of its own. What to leave out holds for everything
 // an engine compiles from then on, scripts that arrive later included, and
-// Google's BotGuard script reads its own text.
+// Google's BotGuard script reads its own text. No script runs there, so Compile
+// takes no turn.
 func Compile(src string, strip Strip) ([]byte, error) {
 	e, err := New(compileMemory)
 	if err != nil {
@@ -67,6 +68,14 @@ func (e *Engine) RunCompiled(r io.Reader, size int) error {
 		if err != nil {
 			return err
 		}
+		if !e.takeTurn() {
+			e.free(code)
+			return ErrStopped
+		}
+		defer e.giveTurn()
+		if isException(code) {
+			return e.exception()
+		}
 		result := lib.XJS_EvalFunction(e.tls, e.context, code) // frees code
 		if isException(result) {
 			return e.exception()
@@ -77,7 +86,8 @@ func (e *Engine) RunCompiled(r io.Reader, size int) error {
 }
 
 // load reads compiled code by way of one buffer outside Go's heap. The code
-// runs without it: the page alone is 4.7 MB.
+// runs without it: the page alone is 4.7 MB. What the engine cannot load comes
+// back as an exception.
 func (e *Engine) load(r io.Reader, size int) (lib.TJSValue, error) {
 	p := libc.Xmalloc(e.tls, lib.Tsize_t(size))
 	if p == 0 {
@@ -87,9 +97,5 @@ func (e *Engine) load(r io.Reader, size int) (lib.TJSValue, error) {
 	if _, err := io.ReadFull(r, unsafe.Slice(at[byte](p), size)); err != nil {
 		return lib.TJSValue{}, fmt.Errorf("reading compiled code: %w", err)
 	}
-	code := lib.XJS_ReadObject(e.tls, e.context, p, lib.Tsize_t(size), lib.MJS_READ_OBJ_BYTECODE)
-	if isException(code) {
-		return code, e.exception()
-	}
-	return code, nil
+	return lib.XJS_ReadObject(e.tls, e.context, p, lib.Tsize_t(size), lib.MJS_READ_OBJ_BYTECODE), nil
 }

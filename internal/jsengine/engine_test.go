@@ -12,8 +12,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 	"weak"
+
+	"modernc.org/libc"
+	lib "modernc.org/libquickjs"
 
 	"github.com/vampiricwulf/Moombox/internal/treeguard"
 )
@@ -145,17 +149,38 @@ func (s stopper) Read(p []byte) (int, error) {
 	return s.Reader.Read(p)
 }
 
-// The engine asks whether to go on at its first step and then every 10,000: this
-// code is over before it asks again.
-func TestStopDuringAShortCall(t *testing.T) {
-	code, err := Compile("1", StripAll)
+func TestStopBeforeTheScriptStarts(t *testing.T) {
+	code, err := Compile("globalThis.ran=1", StripAll)
 	if err != nil {
 		t.Fatal(err)
 	}
+	synctest.Test(t, func(t *testing.T) {
+		e, other := takingTurns(t)
+		eval(t, e, "0") // a new engine asks whether to go on at its very first step
+		for range 20 {  // the free turn or the Stop: chance decides which one it sees first
+			if err := e.RunCompiled(stopper{bytes.NewReader(code), e}, len(code)); err != ErrStopped {
+				t.Fatalf("RunCompiled gave %v, want ErrStopped", err)
+			}
+			if got := eval(t, other, "1"); got != "1" { // a turn that is still taken is a deadlock
+				t.Fatalf("another engine gave %q, want 1", got)
+			}
+		}
+		if got := eval(t, e, "typeof ran"); got != "undefined" {
+			t.Error("a stopped call ran its script")
+		}
+	})
+}
+
+// The engine asks whether to go on at its first step and then every 10,000. A
+// Stop can come right after it asked, and the script end before it asks again.
+func TestStopTooLateForTheScript(t *testing.T) {
 	e := open(t, 64*mb)
-	eval(t, e, "0")
-	if err := e.RunCompiled(stopper{bytes.NewReader(code), e}, len(code)); err != ErrStopped {
-		t.Errorf("RunCompiled gave %v, want ErrStopped", err)
+	lib.XJS_SetInterruptHandler(e.tls, e.runtime, e.callback(func(*libc.TLS, uintptr, uintptr) int32 {
+		e.Stop()
+		return 0 // go on
+	}), 0)
+	if got, err := e.Eval("1"); err != ErrStopped {
+		t.Errorf("Eval gave %q, %v, want ErrStopped", got, err)
 	}
 }
 
@@ -183,6 +208,15 @@ func TestTheMemoryLimit(t *testing.T) {
 	}
 	if _, err := e.Eval("null.x"); err == nil || err == ErrMemory {
 		t.Errorf("a later mistake gave %v, want an error other than ErrMemory", err)
+	}
+	// What the engine still has free is enough for some functions.
+	full := open(t, 0)
+	var err error
+	for i := 0; err == nil && i < 10_000; i++ {
+		err = full.Define("f"+strconv.Itoa(i), func(string) string { return "" })
+	}
+	if err != ErrMemory {
+		t.Errorf("defining functions without memory gave %v, want ErrMemory", err)
 	}
 }
 
@@ -442,6 +476,14 @@ func TestCompiledCodeThatFails(t *testing.T) {
 	}
 	if err := run("["+strings.Repeat("'0123456789abcdef',", 50_000)+"]", mb/2, 0); err != ErrMemory {
 		t.Errorf("code larger than the memory limit gave %v, want ErrMemory", err)
+	}
+	code, err := Compile("1", StripAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code[0]++ // the version of the format
+	if err := open(t, 64*mb).RunCompiled(bytes.NewReader(code), len(code)); err == nil || !strings.Contains(err.Error(), "version") {
+		t.Errorf("code in another format gave %v, want an error that names the version", err)
 	}
 }
 

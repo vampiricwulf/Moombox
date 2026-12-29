@@ -6,13 +6,13 @@
 // cross over follow modernc.org/quickjs v0.27.0 (Copyright 2024 The quickjs-go
 // Authors, BSD-3-Clause), the general wrapper around the same engine.
 //
-// Engines are independent of each other, with one exception: on Windows
-// modernc.org/libc converts local dates in one buffer for the whole process,
-// so two engines that do it at the same moment both get wrong ones.
+// Engines are independent of each other, but on Windows only one at a time runs
+// script: see New.
 package jsengine
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -47,13 +47,17 @@ const (
 
 // Engine is one QuickJS engine with one global object. One goroutine may use
 // it at a time; only Stop may come from another. A function given to Define
-// runs in the middle of a call and may use nothing of the engine but Stop.
+// runs in the middle of a call and may use nothing of the engine but Stop. Nor
+// may it run script in another engine, which could wait forever for the turn
+// that this one has.
 type Engine struct {
 	tls     *libc.TLS
 	runtime uintptr // *lib.TJSRuntime
 	context uintptr // *lib.TJSContext
 
 	state     atomic.Int32
+	stop      chan struct{} // gets one value from the Stop that ends a call
+	turn      chan struct{} // full while an engine runs script; nil: this one takes no turns
 	limit     time.Duration
 	callbacks []any // see callback
 
@@ -65,8 +69,13 @@ type Engine struct {
 }
 
 // New returns an engine whose scripts can hold up to memoryLimit bytes.
+//
+// On Windows the engines that New makes take turns: Eval, RunCompiled and
+// RunJobs wait while another engine is in one of them, because two that convert
+// local dates at the same moment get wrong ones. An engine waits for the call in
+// progress only, also when the other has a series of them to make.
 func New(memoryLimit int) (*Engine, error) {
-	e := &Engine{tls: libc.NewTLS()}
+	e := &Engine{tls: libc.NewTLS(), turn: turn, stop: make(chan struct{}, 1)}
 	if e.runtime = lib.XJS_NewRuntime(e.tls); e.runtime != 0 {
 		if e.context = lib.XJS_NewContext(e.tls, e.runtime); e.context == 0 {
 			lib.XJS_FreeRuntime(e.tls, e.runtime)
@@ -82,6 +91,22 @@ func New(memoryLimit int) (*Engine, error) {
 	return e, nil
 }
 
+// NewWithoutDates makes an engine whose scripts have no Date. It takes no turns
+// (see New), so a script that runs for many seconds does not hold up another
+// engine.
+func NewWithoutDates(memoryLimit int) (*Engine, error) {
+	e, err := New(memoryLimit)
+	if err != nil {
+		return nil, err
+	}
+	e.turn = nil
+	if _, err := e.Eval("'use strict';delete globalThis.Date"); err != nil {
+		e.Close()
+		return nil, err
+	}
+	return e, nil
+}
+
 // Close frees the engine's memory. Later calls fail.
 func (e *Engine) Close() {
 	if !e.state.CompareAndSwap(idle, closed) {
@@ -93,18 +118,27 @@ func (e *Engine) Close() {
 	e.callbacks = nil
 }
 
-// SetLimit bounds the time of every later call. 0 means no limit.
+// SetLimit bounds the time for which every later call runs script. Waiting for a
+// turn does not count. 0 means no limit.
 func (e *Engine) SetLimit(d time.Duration) { e.limit = d }
 
-// Stop ends the call in progress with ErrStopped. Between two calls it does
-// nothing: it never reaches the next one.
-func (e *Engine) Stop() { e.state.CompareAndSwap(running, stopping) }
+// Stop ends the call in progress with ErrStopped, also while it waits for its
+// turn. Between two calls it does nothing: it never reaches the next one.
+func (e *Engine) Stop() {
+	if e.state.CompareAndSwap(running, stopping) {
+		e.stop <- struct{}{} // there is room: run takes it out before the next call
+	}
+}
 
 // Eval runs src as a script and returns String(result). When the script throws,
 // the error reads as String of what it threw.
 func (e *Engine) Eval(src string) (string, error) {
 	var out string
 	err := e.run(func() error {
+		if !e.takeTurn() {
+			return ErrStopped
+		}
+		defer e.giveTurn()
 		result, err := e.script(src, lib.MJS_EVAL_TYPE_GLOBAL)
 		if err != nil {
 			return err
@@ -128,6 +162,10 @@ func (e *Engine) Eval(src string) (string, error) {
 // error is returned.
 func (e *Engine) RunJobs() error {
 	return e.run(func() (first error) {
+		if !e.takeTurn() {
+			return ErrStopped
+		}
+		defer e.giveTurn()
 		for lib.XJS_IsJobPending(e.tls, e.runtime) != 0 && !e.mustEnd() {
 			if lib.XJS_ExecutePendingJob(e.tls, e.runtime, 0) < 0 {
 				if err := e.exception(); first == nil {
@@ -152,37 +190,43 @@ func (e *Engine) Define(name string, fn func(arg string) string) error {
 		})
 		// The length of 1 makes the engine supply an argument that is missing.
 		function := lib.XJS_NewCFunction2(e.tls, e.context, host, cname, 1, lib.EJS_CFUNC_generic, 0)
-		if isException(function) {
-			return e.exception()
+		defined := !isException(function)
+		if defined {
+			global := lib.XJS_GetGlobalObject(e.tls, e.context)
+			// This takes function over, even when it fails.
+			defined = lib.XJS_DefinePropertyValueStr(e.tls, e.context, global, cname, function,
+				lib.MJS_PROP_WRITABLE|lib.MJS_PROP_CONFIGURABLE|lib.MJS_PROP_THROW) >= 0
+			e.free(global)
 		}
-		global := lib.XJS_GetGlobalObject(e.tls, e.context)
-		// This takes function over, even when it fails.
-		done := lib.XJS_DefinePropertyValueStr(e.tls, e.context, global, cname, function,
-			lib.MJS_PROP_WRITABLE|lib.MJS_PROP_CONFIGURABLE|lib.MJS_PROP_THROW)
-		e.free(global)
-		if done < 0 {
-			return e.exception()
+		if defined {
+			return nil
 		}
-		return nil
+		// Reading the exception could run script, and this call has no turn.
+		e.free(lib.XJS_GetException(e.tls, e.context))
+		if e.refused {
+			return ErrMemory
+		}
+		return fmt.Errorf("the global object does not take the function %s", name)
 	})
 }
 
-// run makes one call into the engine, with a limit of its own, and says how it
-// ended. What ended a script does not always come out as its exception: a
-// promise takes any exception for a rejection, and the script goes on.
+// run makes one call into the engine and says how it ended. What ended a script
+// does not always come out as its exception: a promise takes any exception for
+// a rejection, and the script goes on.
 func (e *Engine) run(call func() error) error {
 	if !e.state.CompareAndSwap(idle, running) {
 		return errUnusable
 	}
 	e.deadline, e.cut, e.refused, e.panicked = time.Time{}, false, false, nil
-	if e.limit != 0 {
-		e.deadline = time.Now().Add(e.limit)
-	}
 	// If call does not return, a panic or runtime.Goexit has come up through
 	// the engine and taken frames away that its memory still points to. Running
 	// it again, or freeing that memory, could write there. So it is lost.
 	after := closed
-	defer func() { e.state.Store(after) }()
+	defer func() {
+		if e.state.Swap(after) == stopping {
+			<-e.stop
+		}
+	}()
 	err := call()
 	after = idle
 	if e.panicked != nil {
@@ -192,6 +236,33 @@ func (e *Engine) run(call func() error) error {
 		return ErrStopped
 	}
 	return err
+}
+
+// takeTurn waits until this engine may run script, and starts the time limit.
+// It returns false when Stop ends the call first.
+func (e *Engine) takeTurn() bool {
+	if e.turn != nil {
+		select {
+		case e.turn <- struct{}{}:
+		case <-e.stop:
+			e.stop <- struct{}{} // run takes it out
+			return false
+		}
+	}
+	if e.state.Load() == stopping {
+		e.giveTurn()
+		return false
+	}
+	if e.limit != 0 {
+		e.deadline = time.Now().Add(e.limit)
+	}
+	return true
+}
+
+func (e *Engine) giveTurn() {
+	if e.turn != nil {
+		<-e.turn
+	}
 }
 
 // mustEnd reports whether the call in progress has to end now. Once true, it
@@ -274,7 +345,8 @@ func (e *Engine) script(src string, flags int32) (lib.TJSValue, error) {
 }
 
 // exception takes the exception that waits in the engine and returns it as an
-// error.
+// error. Its text can come from script, so the caller needs a turn if this
+// engine has run any.
 func (e *Engine) exception() error {
 	thrown := lib.XJS_GetException(e.tls, e.context)
 	text, ok := e.text(thrown)
