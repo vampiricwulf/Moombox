@@ -2,6 +2,7 @@ package cipher
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,18 +13,55 @@ import (
 	"github.com/dop251/goja/parser"
 )
 
-// TestEjsPortPinMatchesVendoredEjs: the port names the ejs it mirrors, and
-// that must be the ejs the sidecar runs. Bumping the vendored ejs without
-// bringing the port in line (and checking it with TestEjsPortVectors in
-// internal/jsworker) fails here.
+// TestEjsPortPinMatchesVendoredEjs: the port names the ejs it mirrors, and that is
+// the one that Moombox ships, unless a note says why it is not (checkEjsPin).
 func TestEjsPortPinMatchesVendoredEjs(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "bgutil-sidecar", "vendor", "ejs", "VERSION"))
+	vendored, err := os.ReadFile(filepath.Join("..", "..", "bgutil-sidecar", "vendor", "ejs", "VERSION"))
 	if err != nil {
 		t.Fatalf("read the vendored ejs pin: %v", err)
 	}
-	if got := strings.TrimSpace(string(b)); got != ejsPortVersion {
-		t.Errorf("bgutil-sidecar/vendor/ejs/VERSION is %s, the Go port mirrors %s: port the ejs change (internal/cipher/extractor.go), run TestEjsPortVectors (internal/jsworker), then move ejsPortVersion",
-			got, ejsPortVersion)
+	note, err := os.ReadFile("ejs_ahead.txt")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("read the note about it: %v", err)
+	}
+	if err := checkEjsPin(string(vendored), ejsPortVersion, string(note)); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCheckEjsPin(t *testing.T) {
+	const (
+		port   = "1111111111111111111111111111111111111111"
+		newer  = "2222222222222222222222222222222222222222"
+		reason = "YouTube has a new kind of player, and upstream solves it"
+	)
+	for _, c := range []struct {
+		name, vendored, note string
+		want                 []string // what the error has to say, nil for no error
+	}{
+		{"the port has followed", port, "", nil},
+		{"it has not", newer, "", []string{newer, port, "extractor.go", "ejs_ahead.txt"}},
+		{"it has not, and a note says why", newer, newer + "\n" + reason, nil},
+		{"with the line ends of Windows", newer + "\r\n", newer + "\r\n\r\n" + reason + "\r\n", nil},
+		{"the note is about another ejs", newer, port + "\n" + reason, []string{newer, "ejs_ahead.txt", "first line"}},
+		{"the note does not name it in full", newer, newer[:7] + "\n" + reason, []string{newer, "ejs_ahead.txt", "first line"}},
+		{"the note does not begin with it", newer, "\n" + newer + "\n" + reason, []string{newer, "ejs_ahead.txt", "first line"}},
+		{"the note gives no reason", newer, newer + "\n \n", []string{"ejs_ahead.txt", "why"}},
+		{"the note is left over", port, port + "\n" + reason, []string{"delete", "ejs_ahead.txt"}},
+		{"the note is left over from the one before", port, newer + "\n" + reason, []string{"delete", "ejs_ahead.txt"}},
+		{"nobody knows what is vendored", "\n", "\n" + reason, []string{"VERSION"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := checkEjsPin(c.vendored, port, c.note)
+			if (err != nil) != (c.want != nil) {
+				t.Fatalf("checkEjsPin = %v, want an error: %v", err, c.want != nil)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the error reads %q, want it to say %q", err, want)
+				}
+			}
+		})
 	}
 }
 
