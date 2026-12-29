@@ -1,6 +1,6 @@
 // Package wire is what Moombox and its script worker say to each other: the
-// requests, how they fail, and how long they may take. The worker is a copy of
-// Moombox, so both sides use this one package.
+// messages, the requests in them, how these fail, and how long they may take. The
+// worker is a copy of Moombox, so both sides use this one package.
 //
 // It must not import anything of Moombox. Then every package that asks something of
 // the worker can import it, also one that the worker itself is made of.
@@ -16,7 +16,26 @@ import (
 	"unicode"
 )
 
-// What the worker can be asked for.
+// What the worker can be asked for, as the Op of a request. This is what travels
+// with it, in the Body or, where it says file, in Files:
+//
+//	                request                              answer
+//	page.open       nothing                              the page's number, from 1
+//	page.botguard   BotGuardIn;                          file: BotGuard's answer
+//	                files: the interpreter, then ytcfg
+//	page.token      TokenIn                              the token, a string
+//	page.close      the page's number                    nothing
+//	player.prepare  PrepareIn; file: the player          file: the compiled player
+//	player.load     LoadIn; file: the compiled player    nothing
+//	player.solve    SolveIn                              SolveOut
+//
+// A request with anything else in it fails with KindRequest.
+//
+// The worker begins each request when it comes. Only those for the same page wait
+// for each other, and so do loading and solving. What else must not run side by
+// side is for Moombox to see to. page.close is answered at once: from then on the
+// number is good for nothing, and the page closes as soon as nothing runs on it. It
+// is no error to close a page that is not there.
 const (
 	OpOpenPage  = "page.open"
 	OpBotGuard  = "page.botguard"
@@ -59,10 +78,14 @@ func Limit(op, by string) time.Duration {
 // Google's script, comes as an attachment, and the answer goes as one.
 type BotGuardIn struct {
 	Page       int
-	Ytcfg      json.RawMessage // what YouTube's page has as yt.config_
 	Program    string          // the challenge, which the interpreter runs
 	GlobalName string          // the global variable that the interpreter makes
 	Binding    json.RawMessage // goes into the answer; without one: nothing, or null
+
+	// Ytcfg is what YouTube's page has as yt.config_. It is JSON, but an attachment
+	// too: with 0.7 MB it would soon outgrow a line. So the sender has to attach
+	// it, and the worker puts it back here.
+	Ytcfg json.RawMessage `json:"-"`
 }
 
 // TokenIn asks for a token. BotGuard must have answered on that page.

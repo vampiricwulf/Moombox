@@ -188,19 +188,21 @@ func TestAnAnswerThatIsNone(t *testing.T) {
 		`""`,
 		`5`,
 		`null`,
+		`"x".repeat(10001)`,              // several together would take more memory than the engine may
 		`"enhanced_except_" + challenge`, // what a player's own catch makes of an exception
 	} {
 		load(t, p, "n", "_result.n = (challenge) => "+answer)
 		got, err := solveN(t.Context(), p, "n", "abcdef")
 		wantKind(t, "an n that gives "+answer, err, wire.KindScript)
 		if got != "" {
-			t.Errorf("an n that gives %s: the answer is %q, want none", answer, got)
+			t.Errorf("an n that gives %s: the answer is %.80q, want none", answer, got)
 		}
 	}
 	for _, answer := range []string{
 		`""`,
 		`5`,
 		`null`,
+		`"x".repeat(10001)`,
 		`challenge`, // what comes out of a player that does nothing with it
 	} {
 		load(t, p, "sig", "_result.sig = (challenge) => "+answer)

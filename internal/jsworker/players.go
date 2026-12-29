@@ -188,10 +188,12 @@ func (l *player) solve(ctx context.Context, in wire.SolveIn) (wire.SolveOut, err
 }
 
 // answer has one solver answer one challenge. What it returns is looked at in the
-// script, because the engine would turn everything into text.
+// script, because the engine would turn everything into text. A real answer has one or
+// two hundred characters at most. One with millions is not only wrong: a few of them,
+// or one as JSON, take a gigabyte outside the engine, where its limit does not count.
 func (l *player) answer(ctx context.Context, solver, challenge string) (string, error) {
 	return eval(ctx, l.engine, fmt.Sprintf(`(function (answer) {
-		if (typeof answer !== "string" || answer === "") throw "the player's function for %[1]s gave no answer";
+		if (typeof answer !== "string" || answer === "" || answer.length > 10000) throw "the player's function for %[1]s gave no answer";
 		return answer;
 	})(__solvers.%[1]s(%[2]s))`, solver, quote(challenge)))
 }

@@ -32,9 +32,9 @@ var surviveBrokenPipesOnce sync.Once
 // handler is all the runtime checks before sparing the process, and
 // os/signal drops what a full channel cannot take.
 //
-// Safe to call more than once; New calls it, and main calls it first thing,
-// for the launcher and the startup banner that write before any Logger
-// exists.
+// Safe to call more than once; New calls it, and main calls it before
+// Moombox writes anything, for the launcher and the startup banner that write
+// before any Logger exists.
 func SurviveBrokenPipes() {
 	surviveBrokenPipesOnce.Do(func() {
 		signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
