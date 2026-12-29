@@ -151,8 +151,8 @@ func (p *solverPlayer) turn(w solveWay, tried map[string]bool) (*loadedPlayer, *
 }
 
 // stayWith makes a way the one with which solves begin. It has answered what those before
-// it could not. The other script is as if there had never been anything for it, and its
-// file has to go, too: stayWith returns which one that is.
+// it could not. The other script has no player any more, and its file has to go, too:
+// stayWith returns which one that is.
 func (p *solverPlayer) stayWith(w solveWay) (other string) {
 	other = VariantTV
 	if w.variant() == VariantTV {
