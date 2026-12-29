@@ -113,13 +113,13 @@ A page or player number is only good for the worker that gave it out.
 2. Run BotGuard, exchange its answer for an integrity token, make the token.
 3. Keep page and integrity token for further bindings, until the worker exits, the integrity token's lifetime ends, a refused link clears it, or a token call fails.
 
-**Homepage data** is the anonymous homepage's `ytcfg`, BotGuard program, interpreter script, page challenge and player address, held in memory only and never logged **(call)**. It is used for 2 h. After a refused link it is loaded again at the next mint, but never more than once a minute. If a load fails, the last data is used whatever its age, but only for `GenerateIT`: the page challenge that `att/log` needs may expire after about two hours. When YouTube answers the homepage with a captcha or a rate limit, it is not asked again for 10 min. `att/get` is dropped.
+**Homepage data** is the anonymous homepage's `ytcfg`, BotGuard program, interpreter script, page challenge and player address, held in memory only and never logged **(call)**. It is used for 2 h. After a refused link it is loaded again at the next mint, but never more than once a minute. If a load fails, the last data is used whatever its age, for `att/log` only while it is less than 2 h old: the page challenge that this route needs may expire after about two hours. When YouTube answers the homepage with a captcha or a rate limit, it is not asked again for 10 min. `att/get` is dropped.
 
 **Identity.** Homepage, interpreter, `GenerateIT` and `att/log` are all requested with bgutils-js's neutral User-Agent and through Moombox's proxy. Only the homepage request carries cookies, the two the sidecar sends today (language and consent). A test checks that these requests carry the neutral name and not the web client's.
 
 **Interpreter rule.** The check that decides which script may be fetched and run is ported whole: eight exact hosts, a static `.js` path, no redirects, a rebuilt challenge. Inline script was accepted only from `att/get`, so that exception goes. There is one copy of the host list, in a package that both `internal/youtube` and the token maker can import.
 
-**Routes (call).** `GenerateIT` first. `att/log` takes over for a mint when `GenerateIT` answers with an error or without a token, and also when a fresh token is asked for after a refused link within 10 min of the last mint. So Moombox keeps working if YouTube closes either route. Each route needs its own BotGuard run, because `att/log` binds the answer to the page's challenge.
+**Routes (call).** `GenerateIT` first. The other route takes over when the current one answers with an error or without a token, and when a link is refused within 10 min of the last token; it then stays until it is refused itself. Refusals within 30 s of its first token do not count, because they are about older tokens. So Moombox keeps working if YouTube closes either route. Each route needs its own BotGuard run, because `att/log` binds the answer to the page's challenge.
 
 ### Signatures and `n`
 
