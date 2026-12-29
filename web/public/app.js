@@ -115,6 +115,9 @@ export class MoomboxApp {
     // youtubeHelper field of the newest status answer (_applyAuthStatus).
     // null = the server has no opinion.
     this.youtubeHelper = null;
+    // One-shot timer for the check time that the helper's warning names
+    // (_armHelperCheck).
+    this._helperCheckTimer = null;
     // The backlog scheduler's holds (owner ruling R-D3): /api/status, the
     // initial_state snapshot and each admission_holds frame. null until read.
     this.admissionHolds = null;
@@ -1173,6 +1176,7 @@ export class MoomboxApp {
     // checks again by itself and there is nothing for the operator to click.
     const helperAlert = youtubeHelperAlert({ youtubeHelper: this.youtubeHelper });
     if (helperAlert) warningItems.push(helperAlert);
+    this._armHelperCheck(helperAlert?.checkAt ?? null);
 
     if (warningsEl) {
       warningsEl.textContent = "";
@@ -1293,6 +1297,25 @@ export class MoomboxApp {
     if (refreshBtn) {
       refreshBtn.style.display = (ytActive || twActive) ? "" : "none";
     }
+  }
+
+  /**
+   * Draw the status bar again once the check time that the YouTube helper's
+   * warning names has passed; `ms` is null when it names none. A check that is
+   * due waits while Moombox is offline or on a rate-limit hold, and no frame
+   * says so: without the timer the page would go on naming the old time.
+   * Armed on every draw, so it always belongs to the text on screen.
+   */
+  _armHelperCheck(ms) {
+    clearTimeout(this._helperCheckTimer);
+    this._helperCheckTimer = null;
+    if (ms === null) return;
+    // +1 ms: a time is named while now < ms, so the draw lands just past it.
+    // Capped at setTimeout's 2^31-1 ms limit; an early fire arms again.
+    this._helperCheckTimer = setTimeout(() => {
+      this._helperCheckTimer = null;
+      this.updateStatusBar();
+    }, Math.min(ms - Date.now() + 1, 2 ** 31 - 1));
   }
 
   /**

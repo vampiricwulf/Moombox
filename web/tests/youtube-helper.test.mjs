@@ -41,6 +41,8 @@ const failing = (reason, minutes) => ({
   since: new Date(harness.NOW - 120000).toISOString(),
   nextCheck: new Date(harness.NOW + minutes * 60000).toISOString(),
 });
+/** A state that has failed once: it has a reason and a next check, but is no warning yet. */
+const failedOnce = (reason, minutes) => ({ ...failing(reason, minutes), failing: false });
 /** The clock time `minutes` after the harness's now, as the dashboard words one. */
 const clock = (minutes) => formatAttemptTime(harness.NOW + minutes * 60000, harness.NOW);
 
@@ -64,11 +66,12 @@ const SOME_SUFFER = "Some YouTube downloads, such as members-only and age-restri
 const MOST_SUFFER = "Most YouTube downloads may fail or use lower quality until this clears.";
 
 // Mutants: the labels or sentences of two warnings swapped; one reason given
-// for two that differ, or the same one twice; the later of two checks named.
+// for two that differ, or the same one twice; the later of two checks named;
+// the reason or the check of a state that does not fail given as well.
 test("each warning says what suffers, why, and when Moombox checks again", { skip }, async () => {
   const { show } = await openDashboard();
 
-  assert.deepEqual(await show({ youtubeHelper: { tokens: failing("no answer", 5), signatures: WELL } }), [
+  assert.deepEqual(await show({ youtubeHelper: { tokens: failing("no answer", 5), signatures: failedOnce("no solver answers", 1) } }), [
     ["YouTube tokens failing", [SOME_SUFFER, "Reason: no answer", `Moombox checks again at ${clock(5)}.`]],
   ]);
   assert.deepEqual(await show({ youtubeHelper: { tokens: WELL, signatures: failing("no solver answers for player 0004de42", 5) } }), [
@@ -98,6 +101,31 @@ test("a warning without a reason or a time ahead says what it can", { skip }, as
   ]);
 });
 
+// A check that is due waits while Moombox is offline or on a rate-limit hold,
+// and no frame says so: an open page has to see for itself that the time it
+// names has passed.
+// Mutants: no timer, so that the time stays on the page for good; one that is
+// armed for the first of two checks only.
+test("a time that passes on the open page is not named any longer", { skip }, async () => {
+  const { h, show } = await openDashboard();
+  const lastLine = () => h.el("status-warnings").firstElementChild.title.split("\n").at(-1);
+  const frozenNow = Date.now;
+  let now = harness.NOW;
+  const wait = (seconds) => { now += seconds * 1000; h.advance(seconds * 1000); };
+  Date.now = () => now;
+  try {
+    await show({ youtubeHelper: { tokens: failing("no answer", 5), signatures: failing("no solver answers", 30) } });
+    wait(4 * 60);
+    assert.equal(lastLine(), `Moombox checks again at ${clock(5)}.`);
+    wait(61);
+    assert.equal(lastLine(), `Moombox checks again at ${clock(30)}.`, "the first of the two times has passed");
+    wait(25 * 60);
+    assert.equal(lastLine(), "Moombox checks again by itself.", "both times have passed");
+  } finally {
+    Date.now = frozenNow;
+  }
+});
+
 // A reason is an error's text, made from what YouTube and its scripts answer.
 // Mutants: the item built with innerHTML; the reason escaped on its way into
 // a property, which would show the escapes.
@@ -121,7 +149,7 @@ test("the warning comes and goes with the status, on the same open page", { skip
   const icon = h.el("status-warnings-icon");
   const down = { youtubeHelper: { tokens: failing("no answer", 5), signatures: WELL } };
 
-  assert.deepEqual(await labels({ youtubeHelper: { tokens: WELL, signatures: WELL } }), []);
+  assert.deepEqual(await labels({ youtubeHelper: { tokens: failedOnce("no answer", 1), signatures: WELL } }), []);
 
   assert.deepEqual(await labels(down), ["YouTube tokens failing"]);
   assert.ok(icon.classList.contains("active"), "the collapsed icon does not stand for the warning");

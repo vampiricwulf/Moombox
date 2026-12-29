@@ -1,8 +1,8 @@
-// The status_changed frame (owner ruling R2-D1). Cookie badges, the re-login
-// warning and the YouTube helper's were drawn only from the status read at
-// page load or on a WebSocket reconnect, so a tab left open for days kept
-// showing them as they were then. The server now sends a frame with no
-// payload when any of them changes, and the tab reads GET /api/status again.
+// The status_changed frame (owner ruling R2-D1). The cookie badges, the
+// re-login warning and the YouTube helper's are only ever drawn from a status
+// that the tab has read. The frame, which carries no payload, says that one of
+// them has changed; the tab answers by reading GET /api/status again, so that
+// one left open for days does not go on showing what it read at page load.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 

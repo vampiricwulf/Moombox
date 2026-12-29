@@ -349,11 +349,12 @@ func (m *StatusBarModel) SetBackfillStatus(chID, name, tab string, pages int, st
 //
 // The PUBLIC fields are in the key rather than behind an invalidate() call,
 // and so are the two package-internal ones: ShowChordHint and SelectedCount
-// are assigned directly by app_layout.go on every frame, and offline and
-// helperWarning by app_update.go and app.go. There is no setter to invalidate
-// from, and an input that is IN the key re-renders naturally — no writer
-// anywhere can forget to call anything. TestStatusBarCacheKeyCoversEveryInput
-// is the pin that says the list below is complete.
+// are assigned directly by app_layout.go on every frame, offline by
+// app_update.go and app.go, and helperWarning by app.go. There is no setter
+// to invalidate from, and an input that is IN the key re-renders naturally —
+// no writer anywhere can forget to call anything.
+// TestStatusBarCacheKeyCoversEveryInput is the pin that says the list below is
+// complete.
 //
 // diskUsedPct is compared with ==, like every other field. A NaN would never
 // compare equal to itself and would cost one full render per frame — the safe

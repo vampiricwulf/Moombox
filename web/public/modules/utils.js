@@ -1379,13 +1379,14 @@ const YOUTUBE_HELPER_WARNINGS = Object.freeze({
  * reason, and when Moombox checks again. With both failing that is each
  * reason, once if they are the same, and the earlier check. A check that is
  * due but has to wait (offline, a rate-limit hold) leaves a time behind that
- * has passed, so only a time ahead is given.
+ * has passed, so only a time ahead is given. checkAt is the time given, in
+ * ms: once it has passed the text is out of date. null when none is given.
  *
  * A reason is an error's text and comes from outside: insert the hover text as
  * text, never as markup.
  * @param {object|null|undefined} status what GET /api/status answers
  * @param {number} [nowMs]
- * @returns {{label: string, title: string}|null}
+ * @returns {{label: string, title: string, checkAt: number|null}|null}
  */
 export function youtubeHelperAlert(status, nowMs = Date.now()) {
   const warning = youtubeHelperWarning(status);
@@ -1402,10 +1403,11 @@ export function youtubeHelperAlert(status, nowMs = Date.now()) {
     if (reasons[i]) lines.push(`${name}: ${reasons[i]}`);
   });
   const checks = failing.map((state) => Date.parse(state.nextCheck || "")).filter((ms) => ms > nowMs);
-  lines.push(checks.length
-    ? `Moombox checks again at ${formatAttemptTime(Math.min(...checks), nowMs)}.`
+  const checkAt = checks.length ? Math.min(...checks) : null;
+  lines.push(checkAt
+    ? `Moombox checks again at ${formatAttemptTime(checkAt, nowMs)}.`
     : "Moombox checks again by itself.");
-  return { label, title: lines.join("\n") };
+  return { label, title: lines.join("\n"), checkAt };
 }
 
 // ── Channel removal ──────────────────────────────────────────────────────────

@@ -274,6 +274,39 @@ test("an action-less warning stays a plain span, and its keys are left alone", {
   assert.equal(spans[0].getAttribute("role"), "button");
 });
 
+// The reason and the time of the helper's warning are read by pointing at it,
+// so a hand or an underline there invites a click that does nothing. The
+// harness's page has no stylesheet; this test gives it the app's own. jsdom
+// has no pointer, so a :hover rule counts for what its selector matches.
+//
+// MUTANT: the hand cursor, or the underline on hover, for every
+// .status-warning, or for none.
+test("only a warning with an action looks clickable", { skip }, async () => {
+  const h = await booted({
+    autoCookieReloginRequired: { youtube: true, twitch: false },
+    youtubeHelper: HELPER_FAILING,
+  });
+  const style = h.document.createElement("style");
+  style.textContent = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public", "moombox.css"),
+    "utf8",
+  );
+  h.document.head.append(style);
+  const underlines = [...style.sheet.cssRules]
+    .filter((r) => r.selectorText?.includes(":hover") && r.style.getPropertyValue("text-decoration") === "underline")
+    .map((r) => r.selectorText.replaceAll(":hover", ""));
+
+  const looks = warningSpans(h).map((el) => ({
+    label: el.textContent,
+    hand: h.window.getComputedStyle(el).cursor === "pointer",
+    underlined: underlines.some((selector) => el.matches(selector)),
+  }));
+  assert.deepEqual(looks, [
+    { label: "YT: Re-login", hand: true, underlined: true },
+    { label: "YouTube tokens failing", hand: false, underlined: false },
+  ]);
+});
+
 // ── R2: every control has an accessible name ───────────────────────────────
 
 // MUTANT: drop the aria-label sync on either glyph-only control — a screen
