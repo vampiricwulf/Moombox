@@ -1983,7 +1983,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 **JS-less Ranking**
 
-- The one production wire of `PlayerAPI.SetJSChallengeSolvable`: `TestJSLessRankingIsWiredToTheCompositeSolver`, `cmd/moombox/jsless_wiring_callsite_test.go`.
+- The one production wire of `PlayerAPI.SetJSChallengeSolvable`: `TestJSLessRankingIsWiredToTheSolver`, `cmd/moombox/jsless_wiring_callsite_test.go`.
 - “While no solver can answer the player's JS…”: `TestChallengesSolvable` and `TestChallengesSolvableSeesGojaAnsweringNoN`, `internal/cipher/challenges_solvable_test.go`; `TestJSLessIsDecidedOnTheExtractionsPlayer`, `internal/youtube/challenge_free_test.go`
 - “While the challenges can be solved, and with no…”: `TestJSLessExtractionRanksVisionOSFirst`, `TestCookielessFormatsRankJSLessly`, `internal/youtube/challenge_free_test.go`; `TestExecuteWithChatWarnsOfAJSLessExtraction`, `internal/worker/challenge_free_live_test.go`
 

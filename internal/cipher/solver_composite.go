@@ -857,6 +857,12 @@ func (c *compositeSolver) learnSigSpecs(ctx context.Context, sc Solver, playerID
 	}
 }
 
+// Batch is only there for the interface, and nobody calls it. It goes with the
+// composite, which is the one that solves several challenges at once.
+func (s *WorkerSolver) Batch(context.Context, string, []string, []string) (map[string]string, map[string]string, error) {
+	return nil, nil, errors.New("cipher: the worker solver answers one challenge at a time")
+}
+
 // Compile-time checks: compositeSolver satisfies cipher.Solver and the
 // swappable variant the BotGuard sidecar supervisor installs restarts through.
 var _ Solver = (*compositeSolver)(nil)
