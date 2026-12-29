@@ -79,8 +79,8 @@ func TestAColdPlayerFetchCutMidBodyIsTriedAgain(t *testing.T) {
 					if !errors.Is(err, ErrPlayerJSFetch) {
 						t.Errorf("Fetch = %v, want ErrPlayerJSFetch once every body broke off", err)
 					}
-					if cached, _ := pc.Get(playerURL); cached != "" {
-						t.Errorf("a broken body was cached: %q", cached)
+					if fileExists(pc.FilePath(playerURL)) {
+						t.Errorf("a broken body was cached: %q", mustRead(t, pc.FilePath(playerURL)))
 					}
 				} else if err != nil || js != ct.body {
 					t.Errorf("Fetch = %q, %v; want the whole player from the second GET", js, err)
@@ -120,7 +120,7 @@ func TestAPlayerFetchCutMidBodyServesTheCachedCopy(t *testing.T) {
 	if got := ct.gets.Load(); got != 1 {
 		t.Errorf("GETs = %d, want 1: a cached copy is served, not retried", got)
 	}
-	if onDisk, _ := pc.Get(playerURL); onDisk != cachedJS {
+	if onDisk := string(mustRead(t, pc.FilePath(playerURL))); onDisk != cachedJS {
 		t.Errorf("cache now holds %q, want the copy cached earlier", onDisk)
 	}
 }

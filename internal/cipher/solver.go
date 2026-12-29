@@ -141,12 +141,11 @@ func (s *GojaResolver) refuses(playerURL string) bool {
 	return ok && resolverNow().Before(until)
 }
 
-// unrefuse ends the player's refusal: a fetch found a body other than the
-// cached one (FetchResult.Replaced), so the failure on the old one says
-// nothing about it. A cold fetch does not count, and InvalidateSolver does
-// not call it: a per-job 403 invalidates a player whose body may well be the
-// same, and a timed-out compile lifted that way costs the slot up to
-// compileTimeout again (owner ruling R3-9).
+// unrefuse ends the player's refusal: it has a body other than the one before
+// (bodyChanged), so the failure on the old one says nothing about it.
+// InvalidateSolver does not call it: a per-job 403 invalidates a player whose
+// body may well be the same, and a timed-out compile lifted that way costs the
+// slot up to compileTimeout again (owner ruling R3-9).
 func (s *GojaResolver) unrefuse(key string) {
 	s.timedOutMu.Lock()
 	defer s.timedOutMu.Unlock()
@@ -215,6 +214,7 @@ func NewGojaResolver(cacheDir string, logger interface {
 		solverData:  make(map[string]*Solvers),
 		logger:      logger,
 	}
+	pc.onChange = s.bodyChanged
 
 	// Auto-evict expired player cache entries on startup
 	if err := pc.Evict(); err != nil {
@@ -334,18 +334,7 @@ func (s *GojaResolver) compileSolver(ctx context.Context, playerURL, playerID st
 		// wrap with a different verb to avoid "fetch player JS: fetch player JS: ..."
 		return nil, fmt.Errorf("compile solver for %s: %w", playerID, err)
 	}
-	// Fetch already removed the prepared copy on changed=true; we
-	// only need to drop in-memory solverData here. compileSolver is normally
-	// called when solverData has no entry, so this is mostly defensive against
-	// future call sites and against the path where Fetch coincidentally
-	// rotates the JS while compileSolver is racing in.
 	playerJS := fr.JS
-	if fr.Changed {
-		s.dropSolverData(CacheKey(playerURL))
-	}
-	if fr.Replaced {
-		s.unrefuse(CacheKey(playerURL))
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -695,25 +684,21 @@ func (s *GojaResolver) Batch(ctx context.Context, playerID string, sigs, ns []st
 // solver.
 //
 // When Fetch detects a content change (proactive revalidation, Stage 1)
-// the in-memory compiled solver for this player is dropped too — without
-// that, the goja fallback path would happily keep serving the old solver
-// against fresh JS from YouTube and produce 403s at the CDN.
+// the in-memory compiled solver for this player is dropped too (bodyChanged) —
+// without that, the goja fallback path would happily keep serving the old
+// solver against fresh JS from YouTube and produce 403s at the CDN.
 func (s *GojaResolver) PlayerJS(playerID string) (string, error) {
-	playerURL := playerURLForID(playerID)
-	fr, err := s.playerCache.FetchDetail(context.Background(), playerURL)
-	if err != nil {
-		return "", err
-	}
-	if fr.Changed {
-		s.dropSolverData(CacheKey(playerURL))
-	}
-	// Only a body that replaced a cached one ends a refusal: the cold fetch
-	// after InvalidateSolver or RemovePlayerJS (a job's 403, the sidecar's
-	// stale-JS recovery) reports Changed for what may be the same body.
-	if fr.Replaced {
-		s.unrefuse(CacheKey(playerURL))
-	}
-	return fr.JS, nil
+	body, err := s.PlayerBody(context.Background(), playerID, VariantMain)
+	return body.JS, err
+}
+
+// bodyChanged is the player cache's onChange: it drops what is in memory of a
+// player's old body. The timestamp is not among it, because it knows which body
+// it is from (StsCache).
+func (s *GojaResolver) bodyChanged(now PlayerBody) {
+	key := CacheKey(now.URL)
+	s.dropSolverData(key)
+	s.unrefuse(key)
 }
 
 // RemovePlayerJS satisfies cipher.PlayerSource. Drops every cache layer
@@ -728,9 +713,9 @@ func (s *GojaResolver) RemovePlayerJS(playerID string) error {
 
 // dropSolverData evicts the compiled solver entry for a given cache key
 // without touching disk caches (Fetch owns its own files). Called when
-// the underlying player JS is known to have rotated — see compileSolver
-// and PlayerJS. Mirrors the in-memory portion of InvalidateSolver but
-// without the disk-side Remove (which Fetch has already handled
+// the underlying player JS is known to have rotated — see bodyChanged.
+// Mirrors the in-memory portion of InvalidateSolver but without the
+// disk-side Remove (which Fetch has already handled
 // surgically: only the preprocessed sidecar, not the freshly-written
 // raw JS we still want).
 func (s *GojaResolver) dropSolverData(key string) {

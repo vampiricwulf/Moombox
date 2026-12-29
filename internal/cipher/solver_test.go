@@ -126,8 +126,7 @@ func TestInvalidateSolver(t *testing.T) {
 	}
 
 	// Verify disk cache has the file
-	cached, err := s.playerCache.Get(playerURL)
-	if err != nil || cached == "" {
+	if !fileExists(s.playerCache.FilePath(playerURL)) {
 		t.Fatal("expected cached player JS")
 	}
 
@@ -154,11 +153,7 @@ func TestInvalidateSolver(t *testing.T) {
 	}
 
 	// Verify disk cache is cleared
-	cached, err = s.playerCache.Get(playerURL)
-	if err != nil {
-		t.Fatalf("Get after invalidate: %v", err)
-	}
-	if cached != "" {
+	if fileExists(s.playerCache.FilePath(playerURL)) {
 		t.Error("expected disk cache evicted")
 	}
 }
