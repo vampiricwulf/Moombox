@@ -48,12 +48,12 @@ func (e *routeError) Error() string {
 }
 
 // nextRoute returns the route whose turn it is: GenerateIT, but after a refused link the
-// other one than the last time.
+// one that LinkRefused has chosen.
 func (m *Maker) nextRoute(d *homepage) route {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if other := m.lastRoute.other(); m.refused > 0 && m.canTake(other, d) {
-		return other
+	if m.refused > 0 && m.canTake(m.instead, d) {
+		return m.instead
 	}
 	return generateIT
 }

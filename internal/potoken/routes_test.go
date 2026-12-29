@@ -220,6 +220,20 @@ func TestWhoseTurnItIs(t *testing.T) {
 			fresh(t, w, "after it", "att/log")
 			fresh(t, w, "after that", "GenerateIT")
 		},
+		"a refusal while the other route is at work": func(t *testing.T, w *world) {
+			// What was refused came by GenerateIT, like the token before, so that is still in doubt.
+			fresh(t, w, "at first", "GenerateIT")
+			w.maker.LinkRefused()
+			w.host.takes["run"] = 2 * time.Second
+			w.web.did = nil
+			done := beside(t, func() { w.wantToken(t, "the mint", "video", true) })
+			time.Sleep(time.Second)
+			w.maker.LinkRefused()
+			<-done
+			w.wantWeb(t, "the mint", "att/log")
+			fresh(t, w, "after it", "att/log")
+			fresh(t, w, "after that", "GenerateIT")
+		},
 		"a page that is lost after the answer": func(t *testing.T, w *world) {
 			fresh(t, w, "at first", "GenerateIT")
 			w.maker.LinkRefused()

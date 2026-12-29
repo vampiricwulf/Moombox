@@ -63,12 +63,14 @@ type Maker struct {
 
 	minter    *minter   // nil if there is none
 	gen       int       // how often others had it let go: Drop and LinkRefused
+	runs      int       // how many BotGuard runs have begun
 	handedOut time.Time // when the last token was made
 	lastRoute route     // by which the last integrity token came
 	refused   int       // the gen of a refused link after which the route has yet to change; 0 for none
+	instead   route     // the route to take after that link
 
 	data      *homepage     // what the maker knows of the homepage; nil until a load has gone well
-	usedUp    bool          // a link was refused since the data came
+	usedUp    bool          // since the data came, a link was refused, or a mint has failed with it
 	loading   chan struct{} // closed when the load under way is over; nil if there is none
 	loadBegan time.Time     // the last load
 	loadErr   error         // what the last load failed with; nil if it went well
@@ -83,6 +85,7 @@ type minter struct {
 	made           time.Time
 	life           time.Duration // of the integrity token
 	gen            int           // Maker.gen at the beginning of the mint that made it
+	run            int           // the number of its BotGuard run, from 1
 }
 
 // New returns a Maker. It asks for nothing before somebody needs something. Of client it
@@ -103,31 +106,54 @@ func New(host ScriptHost, client *http.Client, logger interface {
 }
 
 // Mint makes a token that is good for binding, a video or a visitor. It uses the minter
-// that is held, unless fresh asks for a new BotGuard run.
+// that is held. If fresh is set, the token comes from a BotGuard run that began after the
+// call, which can be one that another caller has brought about while this one waited.
 //
 // If ctx has ended, the error is that of ctx. errors.Is finds jshost.ErrUnavailable and
 // jshost.ErrClosed. A time limit of the maker's own never looks like the end of a context.
 func (m *Maker) Mint(ctx context.Context, binding string, fresh bool) (string, error) {
+	after := 0 // any run will do
+	if fresh {
+		m.mu.Lock()
+		after = m.runs
+		m.mu.Unlock()
+	}
 	if err := m.takeTurn(ctx); err != nil {
 		return "", err
 	}
 	defer func() { <-m.turn }()
+	token, err := m.mint(ctx, binding, after)
+	if err != nil && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	return token, err
+}
 
+// mint is what Mint does when it is its turn. The token has to come from a BotGuard run with
+// a higher number than after.
+func (m *Maker) mint(ctx context.Context, binding string, after int) (string, error) {
 	m.mu.Lock()
 	from := source{gen: m.gen}
 	m.mu.Unlock()
+
+	// The worker leaves when it has nothing to do. So the page of the minter is gone more
+	// often than not, and that it fails says nothing about the next one.
+	if mt := m.held(after); mt != nil {
+		token, err := m.makeToken(ctx, mt, binding)
+		if !pageFailed(err) {
+			return token, err
+		}
+		m.logger.Debug("[POT] the page that was held is of no use any more", "err", err)
+	}
 
 	// Two things are worth another page, each of them once: a page that was of no use, and
 	// a route that gave no integrity token. So a mint opens three pages at most.
 	lost := false
 	var noRoute error // how the first route has failed
 	for {
-		token, err := m.attempt(ctx, binding, fresh, &from)
-		if err == nil {
-			return token, nil
-		}
-		if ctx.Err() != nil {
-			return "", ctx.Err()
+		token, err := m.attempt(ctx, binding, &from)
+		if err == nil || ctx.Err() != nil {
+			return token, err
 		}
 		no, _ := errors.AsType[*routeError](err)
 		switch {
@@ -135,9 +161,13 @@ func (m *Maker) Mint(ctx context.Context, binding string, fresh bool) (string, e
 			lost = true
 		case no != nil && noRoute == nil && m.canTake(no.route.other(), from.data):
 			noRoute, from.route = err, no.route.other()
-		case noRoute != nil:
-			return "", fmt.Errorf("%w; %w", noRoute, err)
 		default:
+			if dataInDoubt(err) {
+				m.useUp(from.data)
+			}
+			if noRoute != nil {
+				err = fmt.Errorf("%w; %w", noRoute, err)
+			}
 			return "", err
 		}
 		m.logger.Debug("[POT] starting over on a new page", "err", err)
@@ -151,6 +181,23 @@ func isLost(err error) bool {
 		return e.Kind == wire.KindNotLoaded || e.Kind == wire.KindScript
 	}
 	return errors.Is(err, jshost.ErrGone)
+}
+
+// pageFailed reports whether there is an error about the page: it is gone, or something on
+// it has failed.
+func pageFailed(err error) bool {
+	_, ok := errors.AsType[*wire.Error](err)
+	return ok || errors.Is(err, jshost.ErrGone)
+}
+
+// dataInDoubt reports whether err may be the fault of the homepage: BotGuard could not cope
+// with the challenge on it, or no route gave an integrity token for the answer.
+func dataInDoubt(err error) bool {
+	if e, ok := errors.AsType[*wire.Error](err); ok {
+		return e.Kind != wire.KindNotLoaded // which only says that the page is gone
+	}
+	_, ok := errors.AsType[*routeError](err)
+	return ok
 }
 
 // takeTurn waits until no other mint is at work. Callers get their turn in the order in
@@ -208,15 +255,17 @@ type source struct {
 	route route     // the one to take; "" for the one whose turn it is
 }
 
-// attempt makes a token with the minter that is held, or with a new one.
-func (m *Maker) attempt(ctx context.Context, binding string, fresh bool, from *source) (string, error) {
-	mt := m.held()
-	if fresh || mt == nil {
-		var err error
-		if mt, err = m.newMinter(ctx, from); err != nil {
-			return "", err
-		}
+// attempt makes a token with a new minter.
+func (m *Maker) attempt(ctx context.Context, binding string, from *source) (string, error) {
+	mt, err := m.newMinter(ctx, from)
+	if err != nil {
+		return "", err
 	}
+	return m.makeToken(ctx, mt, binding)
+}
+
+// makeToken makes a token with a minter, and holds the minter for the next one if it can.
+func (m *Maker) makeToken(ctx context.Context, mt *minter, binding string) (string, error) {
 	token, err := m.host.MakeToken(ctx, mt.page, mt.integrityToken, binding)
 
 	m.mu.Lock()
@@ -239,12 +288,12 @@ func (m *Maker) attempt(ctx context.Context, binding string, fresh bool, from *s
 	return token, nil
 }
 
-// held returns the minter that is held, or nil if there is none or its integrity token is
-// not good any more.
-func (m *Maker) held() *minter {
+// held returns the minter that is held. It is nil if there is none, if its integrity token
+// is not good any more, or if its BotGuard run has no higher number than after.
+func (m *Maker) held(after int) *minter {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.minter == nil || m.age(m.minter.made) >= m.minter.life {
+	if m.minter == nil || m.age(m.minter.made) >= m.minter.life || m.minter.run <= after {
 		return nil
 	}
 	return m.minter
@@ -280,6 +329,10 @@ func (m *Maker) newMinter(ctx context.Context, from *source) (mt *minter, err er
 		r = m.nextRoute(d)
 	}
 
+	m.mu.Lock()
+	m.runs++
+	run := m.runs
+	m.mu.Unlock()
 	began = time.Now()
 	in := wire.BotGuardIn{Program: d.Program, GlobalName: d.GlobalName, Binding: r.binding(d), Ytcfg: d.Ytcfg}
 	answer, err := m.host.BotGuard(ctx, page, in, d.interpreter)
@@ -303,7 +356,7 @@ func (m *Maker) newMinter(ctx context.Context, from *source) (mt *minter, err er
 	if m.refused <= from.gen { // a later refusal is for the next one
 		m.refused = 0
 	}
-	return &minter{page, integrityToken, m.now(), life, from.gen}, nil
+	return &minter{page, integrityToken, m.now(), life, from.gen, run}, nil
 }
 
 // openPage opens a page when that of the minter is closed. Two at once would take 60 MB
@@ -341,7 +394,11 @@ func (m *Maker) Drop() {
 // LinkRefused tells the maker that YouTube has refused a link. What its token was made from
 // counts as used up: the minter goes, as with Drop, and the homepage is loaded again for the
 // next one. If a token was made a short time ago (refusedSoon), the next integrity token
-// comes by the other route.
+// comes by the other route than the last one so far.
+//
+// The route is chosen here, and not when that integrity token is made. Many links can be
+// refused in the same moment, and the first of them gets its new token by the other route.
+// The rest must not go back to the old one because of that.
 func (m *Maker) LinkRefused() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -349,13 +406,13 @@ func (m *Maker) LinkRefused() {
 	m.letGo()
 	m.usedUp = true
 	if m.age(m.handedOut) <= refusedSoon {
-		m.refused = m.gen
+		m.refused, m.instead = m.gen, m.lastRoute.other()
 	}
 }
 
 // HoldsMinter reports whether the next token needs no new BotGuard run, as far as the maker
 // knows. The worker may have left, and the page with it; the next mint finds that out.
-func (m *Maker) HoldsMinter() bool { return m.held() != nil }
+func (m *Maker) HoldsMinter() bool { return m.held(0) != nil }
 
 // CanStart reports whether script workers can be started, as the host's CanStart does.
 func (m *Maker) CanStart() bool { return m.host.CanStart() }

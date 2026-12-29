@@ -103,6 +103,15 @@ func (m *Maker) awaitHomepage(ctx context.Context, loading <-chan struct{}) (*ho
 	return m.data, nil
 }
 
+// useUp has the homepage loaded again for the next minter, if d is still the last data.
+func (m *Maker) useUp(d *homepage) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.data.loaded.Equal(d.loaded) {
+		m.usedUp = true
+	}
+}
+
 // noHomepage is the error when there is no data. The caller holds m.mu.
 func (m *Maker) noHomepage() error {
 	return fmt.Errorf("YouTube's homepage could not be read: %w", m.loadErr)

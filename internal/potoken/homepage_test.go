@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/httpx/httpxtest"
+	"github.com/vampiricwulf/Moombox/internal/jshost"
+	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
 )
 
 // fakeWeb is YouTube and Google, as far as the maker asks them for something. It knows
@@ -616,6 +618,100 @@ func TestALoadIsShared(t *testing.T) {
 			<-first
 			w.wantWeb(t, "both", "homepage", "interpreter", "GenerateIT")
 		},
+	})
+}
+
+// When a mint fails for good, and the challenge of the homepage may be the reason, the next
+// one gets another homepage. Otherwise a bad one would cost all tokens for two hours.
+func TestAHomepageThatMayBeToBlame(t *testing.T) {
+	noFunction := wire.NewError(wire.KindScript, "no token function")
+	tooLong := wire.NewError(wire.KindTime, "asking BotGuard did not finish")
+	notOpen := wire.NewError(wire.KindNotLoaded, "the page is not open")
+	noAnswer := func(web *fakeWeb) { web.instead["GenerateIT"] = status(500) }
+	for name, c := range map[string]struct {
+		fails   map[string]error
+		web     func(web *fakeWeb) // nil: it answers
+		limit   time.Duration      // of the caller; 0: none
+		blamed  bool
+		succeed bool
+	}{
+		"BotGuard gives no function, twice":  {fails: map[string]error{"run 1.1": noFunction, "run 1.2": noFunction}, blamed: true},
+		"BotGuard takes too long":            {fails: map[string]error{"run 1.1": tooLong}, blamed: true},
+		"the function gives no token, twice": {fails: map[string]error{"token 1.1": noFunction, "token 1.2": noFunction}, blamed: true},
+		"the token takes too much memory":    {fails: map[string]error{"token 1.1": wire.NewError(wire.KindMemory, "too much memory")}, blamed: true},
+		"neither route gives a token":        {web: func(web *fakeWeb) { web.noRoute(status(500)) }, blamed: true},
+		"one route fails, and then BotGuard": {fails: map[string]error{"run 1.2": tooLong}, web: noAnswer, blamed: true},
+		"the only route gives none": {web: func(web *fakeWeb) {
+			web.homepage = func(n int) string { return strings.Replace(homepageWith(n, "a"), `"challenge"`, `"other"`, 1) }
+			noAnswer(web)
+		}, blamed: true},
+
+		"the second attempt works":             {fails: map[string]error{"run 1.1": noFunction}, succeed: true},
+		"the other route works":                {web: noAnswer, succeed: true},
+		"the worker ends, twice":               {fails: map[string]error{"run 1.1": errWorkerGone, "run 2.1": errWorkerGone}},
+		"the page is closed, twice":            {fails: map[string]error{"run 1.1": notOpen, "run 1.2": notOpen}},
+		"one route fails, and then the worker": {fails: map[string]error{"run 1.2": errWorkerGone, "run 2.1": errWorkerGone}, web: noAnswer},
+		"the page does not open":               {fails: map[string]error{"open 1.1": noFunction}},
+		"no worker can be started":             {fails: map[string]error{"open 1.1": fmt.Errorf("%w: exit status 1", jshost.ErrUnavailable)}},
+		"Moombox closes":                       {fails: map[string]error{"run 1.1": jshost.ErrClosed}},
+		"the caller leaves":                    {limit: 500 * time.Millisecond}, // while BotGuard runs
+	} {
+		t.Run(name, func(t *testing.T) {
+			inWorld(t, func(t *testing.T, w *world) {
+				if c.fails != nil {
+					w.host.fails = c.fails
+				}
+				if c.web != nil {
+					c.web(w.web)
+				}
+				start := time.Now()
+				ctx, cancel := t.Context(), context.CancelFunc(func() {})
+				if c.limit > 0 {
+					ctx, cancel = context.WithTimeout(ctx, c.limit)
+				}
+				defer cancel()
+				if _, err := w.maker.Mint(ctx, "video", false); (err == nil) != c.succeed {
+					t.Errorf("Mint gives %v, want success: %v", err, c.succeed)
+				}
+				w.settle(time.Second)
+				w.host.fails = map[string]error{}
+				clear(w.web.instead)
+
+				w.wantToken(t, "right after it", "video", true)
+				if n := w.web.count("homepage"); n != 1 {
+					t.Errorf("%d requests for the homepage within a minute, want one", n)
+				}
+				time.Sleep(time.Until(start.Add(time.Minute)))
+				w.wantToken(t, "a minute later", "video", true)
+				if n := w.web.count("homepage"); n != 2 && c.blamed || n != 1 && !c.blamed {
+					t.Errorf("%d requests for the homepage, want another one: %v", n, c.blamed)
+				}
+			})
+		})
+	}
+	t.Run("a newer one has come", func(t *testing.T) {
+		inWorld(t, func(t *testing.T, w *world) {
+			start := time.Now()
+			w.wantToken(t, "the first mint", "video", false)
+			w.sleep(2*time.Hour - time.Second - time.Since(start))
+			w.host.takes["run"] = 5 * time.Second
+			w.host.fails["run 1.2"] = tooLong
+			done := beside(t, func() { // with a homepage that is just good enough
+				if token, err := w.maker.Mint(t.Context(), "video", true); err == nil {
+					t.Errorf("Mint gives %q, want an error", token)
+				}
+			})
+			time.Sleep(3 * time.Second)
+			if url, err := w.maker.PlayerURL(t.Context()); err != nil || !strings.Contains(url, "/player/2/") {
+				t.Errorf("PlayerURL gives %q, %v, want the player of homepage 2", url, err)
+			}
+			<-done
+			time.Sleep(time.Minute)
+			w.wantToken(t, "the next mint", "video", false)
+			if n := w.web.count("homepage"); n != 2 {
+				t.Errorf("%d requests for the homepage, want two: nothing is wrong with the second one", n)
+			}
+		})
 	})
 }
 

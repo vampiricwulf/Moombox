@@ -229,6 +229,7 @@ type fakeHost struct {
 	gone   chan struct{} // closed when this worker ends
 	opened int           // how many pages this worker has opened
 	pages  map[jshost.PageID]*fakePage
+	began  map[string]time.Time // when BotGuard's run on a page began, by its name
 	did    []string
 	takes  map[string]time.Duration // how long "open", "run" and "token" take
 	fails  map[string]error         // what goes wrong, by its note
@@ -261,6 +262,7 @@ func newFakeHost(t *testing.T) *fakeHost {
 		worker: 1,
 		gone:   make(chan struct{}),
 		pages:  map[jshost.PageID]*fakePage{},
+		began:  map[string]time.Time{},
 		takes:  map[string]time.Duration{"open": 100 * time.Millisecond, "run": 200 * time.Millisecond, "token": 10 * time.Millisecond},
 		fails:  map[string]error{},
 	}
@@ -401,6 +403,9 @@ func (h *fakeHost) BotGuard(ctx context.Context, p jshost.PageID, in wire.BotGua
 		return "", wire.NewError(wire.KindRequest, "BotGuard has already run on this page")
 	}
 	page.ran, page.in, page.interpreter = true, in, string(interpreter)
+	h.mu.Lock()
+	h.began[pageName(p)] = time.Now()
+	h.mu.Unlock()
 	number := in.Program[strings.LastIndex(in.Program, " ")+1:]
 	if err := h.work(ctx, "run", p, " homepage "+number); err != nil {
 		return "", err
@@ -560,6 +565,8 @@ func TestALostWorker(t *testing.T) {
 					w.wantToken(t, "a mint", "video", false)
 				} else if err := w.wantNoToken(t, "a mint", false); !isLike(err, c.want) {
 					t.Errorf("the error is %v, want %v in it", err, c.want)
+				} else if w.maker.HoldsMinter() {
+					t.Error("the maker holds a minter whose page has failed")
 				}
 				w.wantHost(t, "a mint", append(slices.Clone(first), c.then...)...)
 
@@ -614,31 +621,155 @@ func TestAPageThatDoesNotOpen(t *testing.T) {
 	}
 }
 
-// The worker leaves when it has nothing to do, and its page with it. The maker finds that
-// out with the next mint. If the worker then ends once more, that was the second time.
-func TestAWorkerThatHasLeft(t *testing.T) {
-	inWorld(t, func(t *testing.T, w *world) {
-		w.wantToken(t, "the first mint", "video", false)
-		w.host.workerEnds()
-		if !w.maker.HoldsMinter() {
-			t.Error("the maker knows that the worker has left, but nobody has told it")
+// The worker leaves when it has nothing to do, and its page with it. The maker finds that out
+// with the next mint, so nearly every one begins like that. It still has both of its
+// attempts with new pages.
+func TestAHeldPageIsNoAttempt(t *testing.T) {
+	noFunction := wire.NewError(wire.KindScript, "no token function")
+	for name, c := range map[string]struct {
+		set   func(h *fakeHost)
+		held  []string // what the host is asked for with the page that is held
+		pages []string // that are opened after that
+	}{
+		"the worker has left": {
+			func(h *fakeHost) { h.workerEnds() }, nil, []string{"2.1", "2.2"}},
+		"it gives no token any more": {
+			func(h *fakeHost) { h.fails["token 1.1"] = noFunction }, []string{"token 1.1"}, []string{"1.2", "1.3"}},
+		"it takes too long": {
+			func(h *fakeHost) {
+				h.fails["token 1.1"] = wire.NewError(wire.KindTime, "making the token did not finish")
+			},
+			[]string{"token 1.1"}, []string{"1.2", "1.3"}},
+	} {
+		first, second := c.pages[0], c.pages[1]
+		for _, works := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, and the second new page works: %v", name, works), func(t *testing.T) {
+				inWorld(t, func(t *testing.T, w *world) {
+					w.wantToken(t, "the first mint", "video", false)
+					w.host.did = nil
+					c.set(w.host)
+					if !w.maker.HoldsMinter() {
+						t.Error("the maker knows what has become of the page, but nobody has told it")
+					}
+					want := append(slices.Clone(c.held), "open "+first, "run "+first+" homepage 1", "open "+second, "run "+second+" homepage 1")
+					w.host.fails["run "+first] = noFunction
+					if works {
+						want = append(want, "token "+second)
+						w.wantToken(t, "the next mint", "video", false)
+					} else {
+						w.host.fails["run "+second] = noFunction
+						w.wantNoToken(t, "the next mint", false)
+						if w.maker.HoldsMinter() {
+							t.Error("the maker holds a minter whose page has failed")
+						}
+					}
+					w.wantHost(t, "the next mint", want...)
+				})
+			})
 		}
-		w.host.did = nil
-		w.wantToken(t, "the next mint", "video", false)
-		w.wantHost(t, "the next mint", "open 2.1", "run 2.1 homepage 1", "token 2.1")
-		w.wantWeb(t, "both", "homepage", "interpreter", "GenerateIT", "GenerateIT")
-
-		w.host.workerEnds()
-		w.host.fails["run 3.1"] = errWorkerGone
-		if err := w.wantNoToken(t, "a worker that ends", false); !errors.Is(err, jshost.ErrGone) {
-			t.Errorf("the error is %v, want jshost.ErrGone in it", err)
-		}
-		w.wantHost(t, "a worker that ends", "open 3.1", "run 3.1 homepage 1")
+	}
+	t.Run("Moombox closes", func(t *testing.T) {
+		inWorld(t, func(t *testing.T, w *world) {
+			w.wantToken(t, "the first mint", "video", false)
+			w.host.did = nil
+			w.host.fails["token 1.1"] = jshost.ErrClosed
+			if err := w.wantNoToken(t, "the next mint", false); !errors.Is(err, jshost.ErrClosed) {
+				t.Errorf("the error is %v, want jshost.ErrClosed in it", err)
+			}
+			w.wantHost(t, "the next mint", "token 1.1") // and no new page
+		})
 	})
 }
 
-// An integrity token is good for as long as the answer says, by the clock on the wall. A
-// fresh token always comes from a new one, made from the homepage that is there.
+// A fresh token comes from a BotGuard run that began after its caller had asked. Who had to
+// wait for others can use what they have brought about in that time.
+func TestFreshTokens(t *testing.T) {
+	// ask asks for a fresh token beside the test, a while from now, and checks its run.
+	ask := func(t *testing.T, w *world, after time.Duration, binding string, refused bool) (done chan struct{}) {
+		return beside(t, func() {
+			time.Sleep(after)
+			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+			defer cancel()
+			if refused {
+				w.maker.LinkRefused()
+			}
+			asked := time.Now()
+			token, err := w.maker.Mint(ctx, binding, true)
+			if err != nil || !strings.HasPrefix(token, "SECRET token for "+binding+" ") {
+				t.Errorf("%s: Mint gives %q, %v, after %v, want a token for it", binding, token, err, time.Since(asked))
+				return
+			}
+			page := token[strings.LastIndex(token, " ")+1:]
+			w.host.mu.Lock()
+			defer w.host.mu.Unlock()
+			if began := w.host.began[page]; began.Before(asked) {
+				t.Errorf("%s: the token comes from page %s, whose run began %v before anybody asked for the token", binding, page, asked.Sub(began))
+			}
+		})
+	}
+	eachInWorld(t, map[string]func(t *testing.T, w *world){
+		"one after the other": func(t *testing.T, w *world) {
+			w.wantToken(t, "the first mint", "video", true)
+			w.wantHost(t, "the first mint", "open 1.1", "run 1.1 homepage 1", "token 1.1")
+			w.wantToken(t, "a fresh one", "video", true)
+			w.wantHost(t, "a fresh one", "close 1.1", "open 1.2", "run 1.2 homepage 1", "token 1.2")
+			w.wantToken(t, "an ordinary one", "video", false)
+			w.wantHost(t, "an ordinary one", "token 1.2")
+			w.wantWeb(t, "all", "homepage", "interpreter", "GenerateIT", "GenerateIT")
+		},
+		"asked before the run began": func(t *testing.T, w *world) {
+			first := ask(t, w, 0, "first", false) // whose run begins when the homepage has come, after 0.4 s
+			second := ask(t, w, 200*time.Millisecond, "second", false)
+			<-first
+			<-second
+			w.wantHost(t, "both", "open 1.1", "run 1.1 homepage 1", "token 1.1", "token 1.1")
+		},
+		"asked after the run began": func(t *testing.T, w *world) {
+			first := ask(t, w, 0, "first", false)
+			second := ask(t, w, 500*time.Millisecond, "second", false)
+			third := ask(t, w, 510*time.Millisecond, "third", false)
+			<-first
+			<-second
+			<-third
+			w.wantHost(t, "all", "open 1.1", "run 1.1 homepage 1", "token 1.1",
+				"close 1.1", "open 1.2", "run 1.2 homepage 1", "token 1.2", "token 1.2")
+		},
+		"behind an ordinary one": func(t *testing.T, w *world) {
+			// It makes a token with the minter that was there, and brings about no run.
+			w.wantToken(t, "the first mint", "video", false)
+			w.host.did = nil
+			w.host.takes["token"] = time.Second
+			ordinary := beside(t, func() { w.wantToken(t, "an ordinary one", "ordinary", false) })
+			<-ask(t, w, 500*time.Millisecond, "fresh", false)
+			<-ordinary
+			w.wantHost(t, "both", "token 1.1", "close 1.1", "open 1.2", "run 1.2 homepage 1", "token 1.2")
+		},
+		"ten links refused at once": func(t *testing.T, w *world) {
+			w.wantToken(t, "the tokens that YouTube will refuse", "video", false)
+			time.Sleep(2 * time.Minute)
+			w.host.did, w.web.did = nil, nil
+			w.host.takes["run"] = 5 * time.Second
+			var all []chan struct{}
+			for i := range 10 {
+				all = append(all, ask(t, w, time.Duration(i)*90*time.Millisecond, fmt.Sprint("recording ", i), true))
+			}
+			for _, done := range all {
+				<-done
+			}
+			// The run of the first is not kept, because the others report their links during it.
+			// That of the second is for all who are left. Both come by the other route than the
+			// one whose tokens were refused.
+			want := []string{"close 1.1", "open 1.2", "run 1.2 homepage 2", "token 1.2", "close 1.2", "open 1.3", "run 1.3 homepage 2"}
+			for range 9 {
+				want = append(want, "token 1.3")
+			}
+			w.wantHost(t, "all ten", want...)
+			w.wantWeb(t, "all ten", "homepage", "att/log", "att/log")
+		},
+	})
+}
+
+// An integrity token is good for as long as the answer says, by the clock on the wall.
 func TestTheIntegrityTokensLife(t *testing.T) {
 	for name, c := range map[string]struct {
 		life string // as JSON
@@ -682,17 +813,6 @@ func TestTheIntegrityTokensLife(t *testing.T) {
 			})
 		}
 	}
-	t.Run("a fresh token", func(t *testing.T) {
-		inWorld(t, func(t *testing.T, w *world) {
-			w.wantToken(t, "the first mint", "video", true)
-			w.wantHost(t, "the first mint", "open 1.1", "run 1.1 homepage 1", "token 1.1")
-			w.wantToken(t, "a fresh one", "video", true)
-			w.wantHost(t, "a fresh one", "close 1.1", "open 1.2", "run 1.2 homepage 1", "token 1.2")
-			w.wantToken(t, "an ordinary one", "video", false)
-			w.wantHost(t, "an ordinary one", "token 1.2")
-			w.wantWeb(t, "all", "homepage", "interpreter", "GenerateIT", "GenerateIT")
-		})
-	})
 	t.Run("an answer without a lifetime", func(t *testing.T) {
 		inWorld(t, func(t *testing.T, w *world) {
 			w.web.instead["GenerateIT"] = text(`["SECRET integrity token by GenerateIT for 1.1"]`)
