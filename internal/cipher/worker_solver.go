@@ -41,6 +41,15 @@ const (
 	// solverDaily is how long a script counts as the current one while its player works.
 	solverDaily = 24 * time.Hour
 
+	// solverPatience is how long a solve waits at most to hear whether a script in doubt is
+	// still the current one. It has been right so far, and somebody who renews a refused
+	// link has 10 to 45 seconds for everything.
+	solverPatience = 5 * time.Second
+
+	// solverOneEvent is how long before a doubt YouTube's word still counts. Ten links that
+	// are refused within a second are one event.
+	solverOneEvent = time.Minute
+
 	// solverPlayers is how many players are remembered. YouTube uses a handful at a time.
 	solverPlayers = 32
 
@@ -211,11 +220,12 @@ type oneSolve struct {
 	isN       bool // else it is a signature
 	pattern   bool // the learned pattern may answer it
 
-	p     *solverPlayer
-	at    solveWay        // the way that it has come to
-	tried map[string]bool // the loaded players that have failed on it, by name
-	asked bool            // it did not only meet ways that are left alone
-	by    *loadedPlayer   // who has answered it, nil for the pattern
+	p        *solverPlayer
+	at       solveWay        // the way that it has come to
+	tried    map[string]bool // the loaded players that have failed on it, by name
+	patience time.Duration   // what is left of solverPatience
+	asked    bool            // it did not only meet ways that are left alone
+	by       *loadedPlayer   // who has answered it, nil for the pattern
 }
 
 // solve finds an answer. That the caller's time is over comes before everything else
@@ -224,7 +234,7 @@ func (s *WorkerSolver) solve(ctx context.Context, playerID string, one *oneSolve
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	one.p, one.tried = s.player(playerID), map[string]bool{}
+	one.p, one.tried, one.patience = s.player(playerID), map[string]bool{}, solverPatience
 	answer, err := s.tryWays(ctx, one)
 	if err == nil {
 		return answer, nil
@@ -279,11 +289,19 @@ func (s *WorkerSolver) tryWays(ctx context.Context, one *oneSolve) (string, erro
 		}
 
 		c, err := s.playerFor(ctx, one)
-		if err == nil && one.tried[c.name] {
-			one.at++
-			continue
-		}
 		if err == nil {
+			if one.tried[c.name] {
+				one.at++
+				continue
+			}
+			changed, end := s.newsOfDoubt(ctx, one, c)
+			if end != nil {
+				return "", end
+			}
+			if changed {
+				one.at = solveWayOf(wire.ByPort, c.way.variant()) // which has the first try with a new script
+				continue
+			}
 			var answer string
 			if answer, c, err = s.ask(ctx, one, c); err == nil {
 				one.by = c
@@ -308,7 +326,7 @@ func (s *WorkerSolver) tryWays(ctx context.Context, one *oneSolve) (string, erro
 		case err != nil:
 			return "", err
 		case changed:
-			one.at = solveWayOf(wire.ByPort, c.way.variant()) // which has the first try with a new script
+			one.at = solveWayOf(wire.ByPort, c.way.variant())
 		case c.way >= one.at:
 			one.at++
 		default: // The port's player was in ejs's place, because it was new. ejs has its turn yet.
@@ -454,20 +472,46 @@ func (s *WorkerSolver) askWorker(ctx context.Context, c *loadedPlayer, challenge
 	return answer, nil
 }
 
-// scriptHasChanged reports whether YouTube has another script by now than the one that c
-// is made of. c has just failed. YouTube is asked for it, unless it was a short time ago.
+// newsOfDoubt reports whether YouTube has another script by now than the one that c is made
+// of. c is about to be asked. YouTube only has to say something when the script is in
+// doubt, and without an answer in time c is asked all the same. The time counts from the
+// question, so whoever comes later does not wait for it once more.
+func (s *WorkerSolver) newsOfDoubt(ctx context.Context, one *oneSolve, c *loadedPlayer) (changed bool, err error) {
+	p := one.p
+	slot := p.slots[c.way.variant()]
+	for {
+		s.mu.Lock()
+		old := slot.isOld(c.body)
+		if old || !slot.inDoubt() || recently(p.unreachable, solverRest) {
+			s.mu.Unlock()
+			return old, nil
+		}
+		work := s.joinRecheck(p, c)
+		s.mu.Unlock()
+		start := time.Now()
+		select {
+		case <-work.done:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(min(one.patience, solverPatience-time.Since(work.began))):
+			return false, nil
+		}
+		one.patience -= time.Since(start)
+	}
+}
+
+// scriptHasChanged reports the same when c has just failed. Then YouTube is asked, unless
+// it was a short time ago, and its answer is worth waiting for.
 func (s *WorkerSolver) scriptHasChanged(ctx context.Context, one *oneSolve, c *loadedPlayer) (bool, error) {
 	p := one.p
 	slot := p.slots[c.way.variant()]
 	for {
 		s.mu.Lock()
-		if c.edition != slot.edition {
+		old := slot.isOld(c.body)
+		current := recently(slot.checked, solverRest) && !slot.inDoubt()
+		if old || current || recently(p.unreachable, solverRest) {
 			s.mu.Unlock()
-			return true, nil
-		}
-		if recently(slot.checked, solverRest) || recently(p.unreachable, solverRest) {
-			s.mu.Unlock()
-			return false, nil
+			return old, nil
 		}
 		work := s.joinRecheck(p, c)
 		s.mu.Unlock()
@@ -494,7 +538,7 @@ func (s *WorkerSolver) answered(p *solverPlayer, w solveWay, c *loadedPlayer) {
 		p.toldEjs, port = true, p.portFailed
 	}
 	slot := p.slots[c.way.variant()]
-	if c.edition == slot.edition && !recently(slot.checked, solverDaily) && !recently(p.unreachable, solverRest) {
+	if !recently(slot.checked, solverDaily) && !recently(p.unreachable, solverRest) {
 		s.joinRecheck(p, c)
 	}
 	s.mu.Unlock()
@@ -557,7 +601,8 @@ func (s *WorkerSolver) nobodyAnswers(p *solverPlayer, failed []*wayFailed) error
 // solverWork is something that is done for a player, once for all who need it. It
 // belongs to none of them: it goes on when they leave, and what comes out is kept.
 type solverWork struct {
-	done chan struct{}
+	began time.Time
+	done  chan struct{}
 
 	// err is there when done is closed: why those who wait for the work have to stop. That
 	// a way has failed is no such reason. They see it in the player.
@@ -570,7 +615,7 @@ func (s *WorkerSolver) join(p *solverPlayer, name string, do func() error) *solv
 	if work := p.works[name]; work != nil {
 		return work
 	}
-	work := &solverWork{done: make(chan struct{})}
+	work := &solverWork{began: time.Now(), done: make(chan struct{})}
 	p.works[name] = work
 	go func() {
 		defer func() {
@@ -633,21 +678,17 @@ func (s *WorkerSolver) wait(ctx context.Context, one *oneSolve, work *solverWork
 // prepared anew.
 func (s *WorkerSolver) loadOrPrepare(p *solverPlayer, w solveWay, file *CompiledPlayer) error {
 	variant := w.variant()
-	slot := p.slots[variant]
-	s.mu.Lock()
-	edition := slot.edition
-	s.mu.Unlock()
 	if file == nil {
 		file = s.fromFolder(p, w)
 	}
 	if file != nil {
-		c := newLoadedPlayer(p.id, solveWayOf(file.By, variant), file.Body, edition)
+		c := newLoadedPlayer(p.id, solveWayOf(file.By, variant), file.Body)
 		err := s.loadCode(c, file.Code)
 		switch {
 		case err == nil:
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			slot.take(c, file.Checked)
+			p.slots[variant].take(c, file.Checked)
 			return nil
 		case noWorker(err) != nil:
 			return noWorker(err)
@@ -657,7 +698,7 @@ func (s *WorkerSolver) loadOrPrepare(p *solverPlayer, w solveWay, file *Compiled
 		}
 		s.store.Remove(p.id, variant) // It is damaged. One that is made anew may do better.
 	}
-	return s.prepare(p, w, edition)
+	return s.prepare(p, w)
 }
 
 // fromFolder returns a file that serves for a way, nil if there is none. What ejs has
@@ -665,29 +706,42 @@ func (s *WorkerSolver) loadOrPrepare(p *solverPlayer, w solveWay, file *Compiled
 func (s *WorkerSolver) fromFolder(p *solverPlayer, w solveWay) *CompiledPlayer {
 	variant := w.variant()
 	file, ok := s.store.Get(p.id, variant)
-	if !ok || file.Body.URL != variantURL(p.id, variant) || solveWayOf(file.By, variant) < w {
+	if !ok || file.Body.URL != variantURL(p.id, variant) {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if file.Body.SHA256 == p.slots[variant].replaced {
-		return nil // it could not be removed
+	old := p.slots[variant].isOld(file.Body)
+	s.mu.Unlock()
+	if old {
+		s.store.Remove(p.id, variant) // or a new start could begin with it
+		return nil
+	}
+	if solveWayOf(file.By, variant) < w {
+		return nil
 	}
 	return file
 }
 
 // prepare fetches a script, has it prepared, puts the result into the folder and loads
 // it. Loading belongs to it because without a folder the worker is the only place that
-// has the result. edition is the slot's when this began.
-func (s *WorkerSolver) prepare(p *solverPlayer, w solveWay, edition int) error {
+// has the result.
+func (s *WorkerSolver) prepare(p *solverPlayer, w solveWay) error {
 	ctx := context.Background()
 	variant := w.variant()
 	slot := p.slots[variant]
+	s.mu.Lock()
+	before := slot.script
+	s.mu.Unlock()
 	body, err := s.files.PlayerBody(ctx, p.id, variant)
 	if err != nil {
 		return s.notFetched(p, variant, err)
 	}
 	checked := wallClock()
+	s.mu.Lock()
+	if slot.script == before { // else somebody has heard of another one meanwhile
+		p.scriptIs(variant, body.SHA256, checked)
+	}
+	s.mu.Unlock()
 	raw := []byte(body.JS)
 	body.JS = "" // 3 MB, and nobody needs it any more
 	code, err := s.run.PreparePlayer(ctx, w.by(), raw)
@@ -699,7 +753,7 @@ func (s *WorkerSolver) prepare(p *solverPlayer, w solveWay, edition int) error {
 		return nil
 	}
 
-	c := newLoadedPlayer(p.id, w, body, edition)
+	c := newLoadedPlayer(p.id, w, body)
 	s.mu.Lock()
 	wanted := slot.wants(c)
 	s.mu.Unlock()
@@ -781,19 +835,43 @@ func (s *WorkerSolver) recheck(p *solverPlayer, c *loadedPlayer) error {
 		return nil
 	}
 	s.logger.Debug("cipher: asked YouTube whether a player's script has changed", "playerID", p.id, "script", variant, "changed", changed)
-	if changed {
-		s.store.Remove(p.id, variant)
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		p.newScript(variant, c.body.SHA256)
-		s.joinWay(p, solveWayOf(wire.ByPort, variant), nil)
-		return nil
-	}
+	slot := p.slots[variant]
 	s.mu.Lock()
-	p.slots[variant].checked = now
+	old := slot.isOld(c.body) // somebody has told of another one meanwhile
+	switch {
+	case changed && !old:
+		p.scriptIs(variant, anotherScript, now)
+	case !old:
+		slot.checked = now
+	}
+	if changed {
+		s.joinWay(p, solveWayOf(wire.ByPort, variant), nil)
+	}
 	s.mu.Unlock()
-	s.confirm(p, c, now)
+	if !changed && !old {
+		s.confirm(p, c, now)
+	}
 	return nil
+}
+
+// ScriptChanged tells the solver which main script YouTube has now, by its digest. The
+// player files call it for each one that is another than the last, and for the first one
+// after a start. What was made from another script is not used any more. The tv script
+// has probably changed along with it, so its player is not used before YouTube has been
+// asked.
+//
+// The files call it in the middle of a fetch, which can be the solver's own. So it only
+// takes note.
+func (s *WorkerSolver) ScriptChanged(playerID, sha256 string) {
+	p := s.player(playerID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p.slots[VariantMain].script == sha256 {
+		return
+	}
+	now := wallClock()
+	p.scriptIs(VariantMain, sha256, now)
+	p.slots[VariantTV].doubted = now
 }
 
 // confirm notes in the folder that YouTube still has the script, so that it is not asked
@@ -854,8 +932,9 @@ func (s *WorkerSolver) learn(ctx context.Context, one *oneSolve, answer string) 
 		if got, ok := applySigSpec(in, spec); ok && got == answer {
 			// A pattern does not say which script it is from. One of an old script would
 			// stay beside the new one.
+			slot := p.slots[one.by.way.variant()]
 			s.mu.Lock()
-			current := one.by.edition == p.slots[one.by.way.variant()].edition
+			current := !slot.isOld(one.by.body) && !slot.inDoubt()
 			s.mu.Unlock()
 			if current {
 				s.files.putSigSpec(p.id, len(in), spec)
@@ -1022,32 +1101,52 @@ func (p *solverPlayer) stayWith(w solveWay) (other string) {
 	return other
 }
 
-// newScript forgets everything about the script with this digest, because YouTube has
-// replaced it. The port has the first try with the new one, and patterns that could not be
-// learned can be learned from it.
-func (p *solverPlayer) newScript(variant, replaced string) {
-	port, ejs := solveWayOf(wire.ByPort, variant), solveWayOf(wire.ByEjs, variant)
+// scriptIs notes which script YouTube has now, by its digest. If it is another one than
+// before, everything about that one is forgotten. The port has the first try with the new
+// one, and patterns that could not be learned can be learned from it.
+func (p *solverPlayer) scriptIs(variant, digest string, now time.Time) {
 	slot := p.slots[variant]
-	slot.now, slot.replaced = nil, replaced
-	slot.edition++
+	before := slot.script
+	slot.script, slot.checked = digest, now
+	if before == "" || before == digest {
+		return
+	}
+	port, ejs := solveWayOf(wire.ByPort, variant), solveWayOf(wire.ByEjs, variant)
+	slot.now = nil
 	p.refused[port], p.refused[ejs] = nil, nil
 	p.first = min(p.first, port)
 	clear(p.noPattern)
 }
 
+// anotherScript is the digest of a script that YouTube has now and nobody has seen yet.
+const anotherScript = "another"
+
 // playerSlot is the place for the compiled form of one script. There is one of it at any
 // time: what ejs prepared takes the place of what the port did.
 type playerSlot struct {
-	now      *loadedPlayer // what the worker has, as far as Moombox knows; nil for nothing
-	edition  int           // goes up when YouTube changes the script
-	replaced string        // the digest of the script before that
-	checked  time.Time     // when YouTube last said that this is the current script
+	now     *loadedPlayer // what the worker has, as far as Moombox knows; nil for nothing
+	script  string        // the digest of the script that YouTube has, "" while nobody knows
+	checked time.Time     // when YouTube last said so
+	doubted time.Time     // when something last spoke against it
 }
 
-// wants reports whether c is of any use: not when it is made of a script that YouTube has
-// replaced since, and not when it is the port's and ejs has been there meanwhile.
+// isOld reports whether a script is one that YouTube has replaced.
+func (slot *playerSlot) isOld(body PlayerBody) bool {
+	return slot.script != "" && slot.script != body.SHA256
+}
+
+// inDoubt reports whether YouTube has to say again that the script is the current one.
+func (slot *playerSlot) inDoubt() bool {
+	if slot.doubted.IsZero() {
+		return false
+	}
+	return slot.checked.Before(slot.doubted.Add(-solverOneEvent)) || slot.checked.After(wallClock())
+}
+
+// wants reports whether c is of any use: not when its script is an old one, and not when
+// it is the port's and ejs has been there meanwhile.
 func (slot *playerSlot) wants(c *loadedPlayer) bool {
-	return c.edition == slot.edition && (slot.now == nil || slot.now.way <= c.way)
+	return !slot.isOld(c.body) && (slot.now == nil || slot.now.way <= c.way)
 }
 
 // take puts c, which was just loaded, into the slot, if it is wanted there.
@@ -1055,12 +1154,9 @@ func (slot *playerSlot) take(c *loadedPlayer, checked time.Time) {
 	if !slot.wants(c) {
 		return
 	}
-	slot.now = c
+	slot.now, slot.script = c, c.body.SHA256
 	if checked.After(slot.checked) {
 		slot.checked = checked
-	}
-	if slot.replaced == c.body.SHA256 {
-		slot.replaced = "" // YouTube has gone back to it
 	}
 }
 
@@ -1075,17 +1171,16 @@ func (slot *playerSlot) lose(c *loadedPlayer) {
 // loadedPlayer is a compiled player that the worker has loaded. It never changes, and
 // loading it again makes a new one.
 type loadedPlayer struct {
-	name    string // for the worker
-	way     solveWay
-	body    PlayerBody // the script, without JS
-	edition int        // the slot's, for this script
+	name string // for the worker
+	way  solveWay
+	body PlayerBody // the script, without JS
 }
 
 // newLoadedPlayer gives a player a name that only fits its content. So one that was
 // changed or replaced is never mistaken for the one that is loaded, and nothing has to
 // be unloaded.
-func newLoadedPlayer(playerID string, w solveWay, body PlayerBody, edition int) *loadedPlayer {
-	return &loadedPlayer{fmt.Sprintf("%s/%v/%.12s", playerID, w, body.SHA256), w, body, edition}
+func newLoadedPlayer(playerID string, w solveWay, body PlayerBody) *loadedPlayer {
+	return &loadedPlayer{fmt.Sprintf("%s/%v/%.12s", playerID, w, body.SHA256), w, body}
 }
 
 // noWorker returns what a solve ends with when it is not about the player: no worker can

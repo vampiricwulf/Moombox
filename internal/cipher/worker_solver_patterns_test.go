@@ -14,7 +14,7 @@ import (
 // inPatternWorld runs a test in a bubble with patterns that are kept where Moombox keeps
 // them. They are made outside of it, because a goroutine of theirs never ends.
 func inPatternWorld(t *testing.T, test func(t *testing.T, w *solverWorld)) {
-	patterns := newSolverPatterns(t, t.TempDir())
+	patterns := newKeptPatterns(t, t.TempDir())
 	inSolverBubble(t, func(t *testing.T) {
 		test(t, newSolverWorld(t.TempDir(), patterns))
 	})
@@ -24,14 +24,19 @@ func runInPatternWorld(t *testing.T, name string, test func(t *testing.T, w *sol
 	t.Run(name, func(t *testing.T) { inPatternWorld(t, test) })
 }
 
-func newSolverPatterns(t *testing.T, dir string) *GojaResolver {
+// keptPatterns are the patterns where Moombox keeps them.
+type keptPatterns struct{ *GojaResolver }
+
+func newKeptPatterns(t *testing.T, dir string) keptPatterns {
 	t.Helper()
 	patterns, err := NewGojaResolver(dir, &solverLog{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return patterns
+	return keptPatterns{patterns}
 }
+
+func (k keptPatterns) drop(playerID string) { k.InvalidateSolver(playerURLForID(playerID)) }
 
 // wantPattern checks whether a signature is answered without a worker.
 func (w *solverWorld) wantPattern(t *testing.T, when, sig string, want bool) {
@@ -65,7 +70,7 @@ func TestAPatternIsLearnedOncePerLength(t *testing.T) {
 
 func TestAPatternOutlivesARestart(t *testing.T) {
 	dir := t.TempDir()
-	first, second := newSolverPatterns(t, dir), newSolverPatterns(t, dir)
+	first, second := newKeptPatterns(t, dir), newKeptPatterns(t, dir)
 	inSolverBubble(t, func(t *testing.T) {
 		w := newSolverWorld(t.TempDir(), first)
 		w.wantSig(t, "with a worker", solverSigA)
@@ -78,7 +83,7 @@ func TestAPatternOutlivesARestart(t *testing.T) {
 func TestADroppedPatternIsLearnedAgain(t *testing.T) {
 	inPatternWorld(t, func(t *testing.T, w *solverWorld) {
 		w.wantSig(t, "with a worker", solverSigA)
-		w.patterns.(*GojaResolver).InvalidateSolver(playerURLForID(solverPlayerID))
+		w.patterns.drop(solverPlayerID)
 		w.wantPattern(t, "after the player's files are dropped", solverSigB, false)
 		w.wantSig(t, "with a worker again", solverSigA)
 		w.wantPattern(t, "after another signature", solverSigB, true)

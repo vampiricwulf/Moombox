@@ -39,6 +39,8 @@ type solverWorld struct {
 	mu      sync.Mutex
 	notes   []solverNote
 	scripts map[string]int           // the numbers of YouTube's scripts, which begin with 1
+	cached  map[string]string        // the digest of each player's main script in the files' cache
+	told    map[string]string        // the one that the solver was told of since the start
 	worker  int                      // goes up when the worker ends
 	loaded  []string                 // the names of the players in the worker; the one used longest ago comes first
 	names   map[string]string        // what each name has ever stood for
@@ -51,7 +53,8 @@ type solverWorld struct {
 type solverNote struct {
 	// fetch and recheck are for YouTube; prepare, load and solve for the worker. A miss
 	// is a solve with a player that is not loaded, a probe one with the synthetic
-	// signature. A solve is sent before it is one of them, and heard afterwards.
+	// signature. A solve is sent before it is one of them, and heard afterwards. A script
+	// arrives when it has been fetched and nobody has it yet.
 	doing     string
 	what      string
 	challenge string
@@ -65,6 +68,7 @@ func (solverAnswer) Error() string { return "an answer" }
 type solverPatterns interface {
 	sigSpec(playerID string, length int) ([]int, bool)
 	putSigSpec(playerID string, length int, spec []int)
+	drop(playerID string)
 }
 
 // inSolverBubble runs a test in a bubble, where time only passes when everybody waits.
@@ -93,6 +97,8 @@ func newSolverWorld(dir string, patterns solverPatterns) *solverWorld {
 		patterns: patterns,
 		turn:     make(chan struct{}, 1),
 		scripts:  map[string]int{VariantMain: 1, VariantTV: 1},
+		cached:   map[string]string{},
+		told:     map[string]string{},
 		names:    map[string]string{},
 	}
 	w.solver = NewWorkerSolver(w, w, NewCompiledStore(dir, w.log), w.log)
@@ -103,6 +109,7 @@ func newSolverWorld(dir string, patterns solverPatterns) *solverWorld {
 func (w *solverWorld) restart() {
 	synctest.Wait()
 	w.solver = NewWorkerSolver(w, w, w.solver.store, w.log)
+	clear(w.told)
 	w.workerEnds()
 }
 
@@ -328,14 +335,50 @@ func (w *solverWorld) PlayerBody(_ context.Context, playerID, variant string) (P
 	if err := w.note("fetch", variant, ""); err != nil {
 		return PlayerBody{}, err
 	}
-	return w.script(playerID, variant), nil
+	b := w.script(playerID, variant)
+	if variant == VariantMain {
+		w.filesGet(playerID, b)
+	}
+	return b, w.note("arrive", variant, "")
 }
 
 func (w *solverWorld) Recheck(_ context.Context, playerID, variant string, b PlayerBody) (bool, error) {
 	if err := w.note("recheck", variant, ""); err != nil {
 		return false, err
 	}
-	return w.script(playerID, variant).SHA256 != b.SHA256, nil
+	now := w.script(playerID, variant)
+	if now.SHA256 == b.SHA256 {
+		return false, nil
+	}
+	if variant == VariantMain {
+		w.filesGet(playerID, now)
+	}
+	w.patterns.drop(playerID)
+	return true, nil
+}
+
+// filesGet is what the files do with a main script that has come, before anybody sees it.
+// Another one than the last ends what was learned from that. They tell the solver of it,
+// and also of the first one after a start.
+func (w *solverWorld) filesGet(playerID string, b PlayerBody) {
+	w.mu.Lock()
+	before := w.cached[playerID]
+	news := w.told[playerID] != b.SHA256
+	w.cached[playerID], w.told[playerID] = b.SHA256, b.SHA256
+	w.mu.Unlock()
+	if before != "" && before != b.SHA256 {
+		w.patterns.drop(playerID)
+	}
+	if news {
+		w.solverIsUnlocked()
+		w.solver.ScriptChanged(playerID, b.SHA256)
+	}
+}
+
+// somebodyFetches has the files fetch the main script for somebody else. That is what
+// happens for the signature timestamp.
+func (w *solverWorld) somebodyFetches() {
+	w.filesGet(solverPlayerID, w.script(solverPlayerID, VariantMain))
 }
 
 func (w *solverWorld) sigSpec(playerID string, length int) ([]int, bool) {
@@ -361,6 +404,15 @@ func (s *solverSpecs) sigSpec(playerID string, length int) ([]int, bool) {
 
 func (s *solverSpecs) putSigSpec(playerID string, length int, spec []int) {
 	s.m.Store(fmt.Sprint(playerID, length), spec)
+}
+
+func (s *solverSpecs) drop(playerID string) {
+	s.m.Range(func(key, _ any) bool {
+		if strings.HasPrefix(key.(string), playerID) {
+			s.m.Delete(key)
+		}
+		return true
+	})
 }
 
 // knowsPattern gives the player a pattern for signatures as long as sig.
@@ -1099,6 +1151,238 @@ func TestNothingOfAnOldScriptIsUsed(t *testing.T) {
 		w.workerEnds()
 		w.wantN(t, "while the old one is loaded", "port main#2")
 		w.wantN(t, "later", "port main#2")
+	})
+}
+
+// The player files fetch the main script for others, too. So they can be the first to see
+// a new one.
+func TestTheFilesSeeANewScript(t *testing.T) {
+	runInSolverWorld(t, "and the solver uses the old one", func(t *testing.T, w *solverWorld) {
+		w.wantN(t, "at first", "port main#1")
+		w.youTubeChanges(VariantMain)
+		w.somebodyFetches()
+		w.forget()
+		w.wantN(t, "with a new script", "port main#2")
+		w.wantDid(t, "with a new script", "recheck")
+		w.wantDid(t, "with a new script", "prepare", "port main#2")
+		w.wantDid(t, "with a new script", "solve", "port main#2")
+		w.restart()
+		w.wantN(t, "after a new start", "port main#2")
+		w.wantDid(t, "after a new start", "prepare", "port main#2")
+	})
+	runInSolverWorld(t, "after a new start, and it is the one that the solver has", func(t *testing.T, w *solverWorld) {
+		w.wantN(t, "at first", "port main#1")
+		time.Sleep(25 * time.Hour)
+		w.restart()
+		w.forget()
+		w.somebodyFetches()
+		w.wantN(t, "after a new start", "port main#1")
+		w.wantDid(t, "after a new start", "recheck") // YouTube has just said that it is the current one
+		w.wantDid(t, "after a new start", "prepare")
+	})
+	runInSolverWorld(t, "after a new start, and the solver uses the old one", func(t *testing.T, w *solverWorld) {
+		w.wantN(t, "at first", "port main#1")
+		w.restart()
+		w.wantN(t, "after a new start", "port main#1")
+		w.youTubeChanges(VariantMain)
+		w.somebodyFetches()
+		w.wantN(t, "with a new script", "port main#2")
+	})
+	runInSolverWorld(t, "after a new start, and the folder has an old one", func(t *testing.T, w *solverWorld) {
+		w.wantN(t, "at first", "port main#1")
+		time.Sleep(time.Hour)
+		w.restart()
+		w.youTubeChanges(VariantMain)
+		w.somebodyFetches()
+		w.forget()
+		w.failing(func(n solverNote) error {
+			if n.doing == "prepare" {
+				return wire.NewError(wire.KindScript, "no such player")
+			}
+			return nil
+		})
+		w.wantStale(t, "with a new script that nobody can prepare")
+		w.wantDid(t, "with a new script that nobody can prepare", "load")
+		w.wantNoFile(t, "with a new script that nobody can prepare", VariantMain)
+		time.Sleep(10 * time.Minute)
+		w.failing(nil)
+		w.wantN(t, "ten minutes later", "port main#2")
+		w.wantDid(t, "in the end", "recheck")
+	})
+	runInSolverWorld(t, "after a new start, and the solver has not seen the player yet", func(t *testing.T, w *solverWorld) {
+		w.somebodyFetches()
+		w.wantN(t, "at first", "port main#1")
+		w.wantDid(t, "at first", "prepare", "port main#1")
+	})
+	runInSolverWorld(t, "while the old one is being prepared", func(t *testing.T, w *solverWorld) {
+		w.failing(func(n solverNote) error {
+			if n.doing == "prepare" {
+				time.Sleep(time.Second)
+			}
+			return nil
+		})
+		done := solverGo(t, func() { w.wantN(t, "from the one that waits", "port main#2") })
+		time.Sleep(500 * time.Millisecond)
+		w.youTubeChanges(VariantMain)
+		w.somebodyFetches()
+		<-done
+		w.wantDid(t, "in the end", "prepare", "port main#1", "port main#2")
+		w.wantDid(t, "in the end", "load", "port main#2")
+	})
+	runInSolverWorld(t, "while the solver fetches the old one", func(t *testing.T, w *solverWorld) {
+		overtaken := false
+		w.failing(func(n solverNote) error {
+			if n.doing == "arrive" && !overtaken {
+				overtaken = true
+				w.youTubeChanges(VariantMain)
+				w.somebodyFetches()
+			}
+			return nil
+		})
+		w.wantN(t, "at first", "port main#2")
+	})
+	runInSolverWorld(t, "while YouTube is asked about the old one", func(t *testing.T, w *solverWorld) {
+		w.wantN(t, "at first", "port main#1")
+		time.Sleep(24 * time.Hour)
+		w.failing(func(n solverNote) error {
+			if n.doing == "recheck" {
+				time.Sleep(time.Minute)
+			}
+			return nil
+		})
+		w.wantN(t, "a day later", "port main#1") // and YouTube is asked
+		w.youTubeChanges(VariantMain)
+		w.somebodyFetches()
+		w.wantN(t, "with a new script", "port main#2")
+		time.Sleep(2 * time.Minute)
+		w.wantN(t, "after the answer", "port main#2")
+		w.wantDid(t, "in the end", "recheck", "main")
+		w.wantDid(t, "in the end", "prepare", "port main#1", "port main#2")
+	})
+	runInSolverWorld(t, "and another server still has the old one", func(t *testing.T, w *solverWorld) {
+		w.wantN(t, "at first", "port main#1")
+		confirmed := w.file(t, VariantMain).Checked
+		time.Sleep(24 * time.Hour)
+		w.failing(func(n solverNote) error {
+			if n.doing == "recheck" {
+				time.Sleep(time.Minute)
+			}
+			return nil
+		})
+		w.wantN(t, "a day later", "port main#1") // and this server is asked
+		w.youTubeHas(VariantMain, 2)
+		w.somebodyFetches()
+		w.youTubeHas(VariantMain, 1)
+		time.Sleep(2 * time.Minute)
+		if got := w.file(t, VariantMain).Checked; !got.Equal(confirmed) {
+			t.Errorf("the old file counts as confirmed at %v, want %v as before", got, confirmed)
+		}
+	})
+	runInSolverWorld(t, "in the solver's own fetch", func(t *testing.T, w *solverWorld) {
+		const odd = "anOddChallenge16"
+		w.wantN(t, "at first", "port main#1")
+		w.failing(func(n solverNote) error {
+			if n.challenge == odd && strings.HasPrefix(n.what, "port") {
+				return wire.NewError(wire.KindScript, "no solutions")
+			}
+			return nil
+		})
+		w.youTubeChanges(VariantMain)
+		if got, err := w.solver.N(t.Context(), solverPlayerID, odd); err != nil || got != odd+" by ejs main#2" {
+			t.Errorf("the odd challenge gives %q, %v, want the answer of ejs main#2", got, err)
+		}
+		w.wantN(t, "later", "ejs main#2")
+		w.wantDid(t, "in the end", "prepare", "port main#1", "port tv#1", "ejs main#2")
+	})
+	runInSolverWorld(t, "that ends a refusal", func(t *testing.T, w *solverWorld) {
+		w.failing(func(n solverNote) error {
+			if n.doing == "prepare" && strings.HasSuffix(n.what, "main#1") {
+				return wire.NewError(wire.KindScript, "no such player")
+			}
+			return nil
+		})
+		w.wantN(t, "at first", "port tv#1")
+		w.youTubeChanges(VariantMain)
+		w.somebodyFetches()
+		w.wantN(t, "with a new script", "port main#2")
+	})
+}
+
+// Both scripts give the same answers, so one does not change alone. But the files only see
+// the main one.
+func TestANewMainScriptPutsTheTvScriptInDoubt(t *testing.T) {
+	// inTv makes a player that stays with its tv script.
+	inTv := func(t *testing.T, w *solverWorld) {
+		t.Helper()
+		w.onlySolves("port tv#1", "port tv#2")
+		w.wantN(t, "at first", "port tv#1")
+		time.Sleep(time.Hour)
+		w.forget()
+	}
+	runInSolverWorld(t, "it has changed, too", func(t *testing.T, w *solverWorld) {
+		inTv(t, w)
+		w.youTubeChanges(VariantMain)
+		w.youTubeChanges(VariantTV)
+		w.somebodyFetches()
+		w.wantN(t, "with two new scripts", "port tv#2")
+		w.wantDid(t, "with two new scripts", "recheck", "tv")
+		w.wantDid(t, "with two new scripts", "prepare", "port main#2", "port tv#2")
+		w.wantDid(t, "with two new scripts", "solve", "port main#2", "port tv#2")
+	})
+	runInSolverWorld(t, "it has not", func(t *testing.T, w *solverWorld) {
+		inTv(t, w)
+		w.youTubeChanges(VariantMain)
+		w.somebodyFetches()
+		for range 2 {
+			w.wantN(t, "with a new main script", "port tv#1")
+		}
+		w.wantDid(t, "with a new main script", "recheck", "tv")
+		w.wantDid(t, "with a new main script", "prepare", "port main#2")
+	})
+	runInSolverWorld(t, "the main one is the same", func(t *testing.T, w *solverWorld) {
+		inTv(t, w)
+		w.solver.ScriptChanged(solverPlayerID, w.script(solverPlayerID, VariantMain).SHA256)
+		w.wantN(t, "with the same main script", "port tv#1")
+		w.wantDid(t, "with the same main script", "recheck")
+		w.wantDid(t, "with the same main script", "prepare")
+	})
+	// After a new start nobody knows whether the main one has changed. That is no reason to
+	// try again what has failed on it.
+	for _, solvesFirst := range []bool{false, true} {
+		runInSolverWorld(t, fmt.Sprintf("after a new start, a solve comes first: %v", solvesFirst), func(t *testing.T, w *solverWorld) {
+			inTv(t, w)
+			w.restart()
+			if solvesFirst {
+				w.wantN(t, "after a new start", "port tv#1")
+			}
+			w.somebodyFetches()
+			w.wantN(t, "after the files have a main script", "port tv#1")
+			w.wantDid(t, "after a new start", "recheck", "tv")
+			w.wantDid(t, "after a new start", "prepare")
+		})
+	}
+	runInSolverWorld(t, "it was confirmed a moment ago", func(t *testing.T, w *solverWorld) {
+		w.onlySolves("port tv#1")
+		w.wantN(t, "at first", "port tv#1")
+		time.Sleep(59 * time.Second)
+		w.youTubeChanges(VariantMain)
+		w.somebodyFetches()
+		w.wantN(t, "with a new main script", "port tv#1")
+		w.wantDid(t, "with a new main script", "recheck")
+	})
+	t.Run("a pattern learned from it is not kept", func(t *testing.T) {
+		inPatternWorld(t, func(t *testing.T, w *solverWorld) {
+			inTv(t, w)
+			w.failing(func(n solverNote) error {
+				if n.doing == "probe" {
+					w.youTubeChanges(VariantMain)
+					w.somebodyFetches()
+				}
+				return nil
+			})
+			w.wantSig(t, "from the tv script", solverSigA)
+			w.wantPattern(t, "of the tv script", solverSigB, false)
+		})
 	})
 }
 
