@@ -1414,7 +1414,7 @@ What a report does to the tokens:
    - The link was at least 30 s old. YouTube looks at the token when the link is about 45 s old, and from then on with every request. A younger link was refused for something else.
    - The link had had this token for 10 minutes at most. After that YouTube had accepted it, and refused the link for something else.
 
-   The two times differ when an old link gets a new token, which YouTube then judges at once. And if YouTube refuses all links at the same moment, the older ones get one more token by the closed route first.
+   The two times differ when an old link gets a new token, which YouTube then judges at once. When YouTube refuses all links at once, however old they are, those that have had their token for longer get one more by the closed route first.
 
 **A token that is on its way is not called back.** A whole-file download that waits out an ad asks for its token again afterwards (§ Pre-Roll Ad Wait). In most other places a token waits for seconds only, or for a minute at most. Three stay open: a finished video that exists only in segments and waits for an ad, a renewed link that keeps its old token because no new one could be made, and yt-dlp's own cache of up to 6 h, about whose links Moombox never hears.
 
@@ -1839,7 +1839,7 @@ The epoch also holds across the live→replay flip inside ONE live/upcoming run 
 
 | Service | Cache Type | TTL | Size Limit | Eviction Strategy | Key |
 |---------|-----------|-----|-----------|-------------------|-----|
-| YouTube Visitor Data | Memory (single value) | 6 h (`visitorDataTTL`) | 1 entry | Overwritten once it has run out; a refused link clears it | N/A |
+| YouTube Visitor Data | Memory (single value) | 6 h (`visitorDataTTL`) | 1 entry | Overwritten once it has run out; the 403 hooks of a capture clear it (`invalidate403Caches`) | N/A |
 | YouTube STS | Memory map | None; good for one body of the player | 150 entries | Oldest by insertion order | player ID and family |
 | Twitch Emotes | Memory LRU + TTL | 24 h (`emoteCacheTTL`, `internal/twitch/emotes.go`); 5 min (`globalEmoteRetryFloor`) while a provider's last fetch failed | 200 channels | Oldest by insertion order | lowercased channelLogin |
 | Twitch global emote sets | Memory, one entry per provider | 24 h (`emoteCacheTTL`); a failed fetch is retried after 5 min (`globalEmoteRetryFloor`, `internal/twitch/emotes_global.go`) | 3 (BTTV, FFZ, 7TV) | Never; a failed refresh keeps the old set | provider |
