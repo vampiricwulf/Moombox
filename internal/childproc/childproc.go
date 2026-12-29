@@ -1,5 +1,6 @@
-// Package childproc starts the programs Moombox runs for a job — FFmpeg and
-// ffprobe — so that they die with the process that started them.
+// Package childproc starts programs so that they die with the process that
+// started them: FFmpeg and ffprobe, which Moombox runs for a job, and the
+// script worker, a copy of Moombox itself (internal/jshost).
 //
 // The launcher's crash supervision respawns a child that died abnormally (an
 // OOM kill, a fatal runtime error, kill -9 of the child alone), and the
@@ -13,7 +14,9 @@
 //
 // Every FFmpeg and ffprobe the child starts goes through CommandContext here,
 // and only here; TestNoFFmpegCommandOutsideChildproc holds the rest of the
-// tree to it. The tie is per platform:
+// tree to it. The script worker writes no file, and it ends by itself when its
+// input does; for that one the tie is there in case it is stuck. The tie is per
+// platform:
 //
 //   - Linux: PR_SET_PDEATHSIG (SIGKILL). The kernel sends it when the THREAD
 //     that forked the program exits, not the process, and Go can retire an OS
@@ -68,7 +71,7 @@ type Cmd struct {
 }
 
 // CommandContext is exec.CommandContext for a program that must die with this
-// process: FFmpeg, ffprobe, and the checks that run them.
+// process: FFmpeg, ffprobe, the checks that run them, and the script worker.
 func CommandContext(ctx context.Context, name string, arg ...string) *Cmd {
 	return &Cmd{Cmd: exec.CommandContext(ctx, name, arg...)}
 }
@@ -183,7 +186,7 @@ var untiedOnce sync.Once
 // carries no logger, and every one of its callers would log the same line.
 func warnUntied(err error) {
 	untiedOnce.Do(func() {
-		slog.Warn("FFmpeg and ffprobe could not be tied to this process; one Moombox starts may outlive a crash of it",
+		slog.Warn("The programs that Moombox starts, such as FFmpeg, could not be tied to this process; one of them may outlive a crash of it",
 			"err", err)
 	})
 }
