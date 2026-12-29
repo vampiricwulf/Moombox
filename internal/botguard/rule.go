@@ -106,13 +106,13 @@ func (c checkedChallenge) canonical() string {
 // scraped would be executed with no origin to check at all.
 func canonicalizeChallenge(raw json.RawMessage) (checked checkedChallenge, reason string) {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
+	if json.Unmarshal(raw, &fields) != nil || fields == nil { // nil: it is null
 		return checkedChallenge{}, atnChallengeShape
 	}
 
 	var program, globalName string
 	if json.Unmarshal(fields["program"], &program) != nil || program == "" {
-		return checkedChallenge{}, atnChallengeShape
+		return checkedChallenge{}, atnNoProgram
 	}
 	// globalName is optional in bgutils-js's type; absence is not fatal here.
 	_ = json.Unmarshal(fields["globalName"], &globalName)
@@ -123,7 +123,7 @@ func canonicalizeChallenge(raw json.RawMessage) (checked checkedChallenge, reaso
 	}
 	var urlFields map[string]json.RawMessage
 	if json.Unmarshal(rawURL, &urlFields) != nil {
-		return checkedChallenge{}, atnChallengeShape
+		return checkedChallenge{}, atnInterpURLShape
 	}
 	var value string
 	if json.Unmarshal(urlFields["privateDoNotAccessOrElseTrustedResourceUrlWrappedValue"], &value) != nil || value == "" {

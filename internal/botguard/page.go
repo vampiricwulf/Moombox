@@ -65,14 +65,17 @@ const (
 	atnOK             = "ok"
 	atnNoCall         = "no ytAtN call on page"
 	atnUnbalanced     = "ytAtN argument never closes"
+	atnTooLong        = "ytAtN argument is too long"
 	atnJSConvert      = "JS-to-JSON conversion failed"
 	atnOuterParse     = "outer object is not JSON"
 	atnNoRKey         = "no R key"
 	atnRParse         = "R payload is not JSON"
 	atnNoChallenge    = "no bgChallenge in R payload"
 	atnChallengeShape = "bgChallenge is not an object"
+	atnNoProgram      = "bgChallenge has no program"
 	atnNoGlobalName   = "bgChallenge has no usable globalName"
 	atnNoInterpURL    = "bgChallenge has no interpreterUrl (inline interpreterJavascript is refused from page-sourced challenges)"
+	atnInterpURLShape = "bgChallenge interpreterUrl is not an object"
 	atnBadInterpHost  = "bgChallenge interpreter host not allowed"
 	atnBadInterpPath  = "bgChallenge interpreter URL is not a static script"
 )
@@ -136,9 +139,15 @@ func ChallengeFromPage(html []byte) (canonical, reason string) {
 	return checked.canonical(), atnOK
 }
 
-// maxCalls is how many calls of ytAtN on a page are looked at. One that never ends is read
-// to the end of the page, and somebody can put hundreds of them into a description.
-const maxCalls = 10
+// maxCalls is how many calls of ytAtN on a page are looked at, and maxCallBytes is how long
+// their objects may be, all together, to be read. YouTube has one call, of about 40 KB. But
+// somebody can put hundreds into a description. One that never ends is searched to the end
+// of the page. And if the description is on the page twice, one can begin in the first copy
+// and end in the second, and a few megabytes take a second to read.
+const (
+	maxCalls     = 10
+	maxCallBytes = 256 << 10
+)
 
 // attestation is what a page hands to ytAtN under the name R.
 type attestation struct {
@@ -156,6 +165,7 @@ type attestation struct {
 // (seen 2026-08-24), so what comes after it is hardly YouTube's.
 func readAttestation(html []byte) (found attestation, reason string) {
 	reason = atnNoCall
+	room := maxCallBytes
 	for _, loc := range ytAtNOpenRe.FindAllIndex(html, maxCalls) {
 		// The regex ends on the literal '{'; rescan from there so the object's
 		// true extent comes from brace balancing, not from the first `})`.
@@ -164,6 +174,11 @@ func readAttestation(html []byte) (found attestation, reason string) {
 			reason = atnUnbalanced
 			continue
 		}
+		if len(obj) > room {
+			reason = atnTooLong
+			continue
+		}
+		room -= len(obj)
 		if found, reason = readCall(obj); reason == atnOK {
 			break
 		}

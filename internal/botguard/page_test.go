@@ -17,7 +17,7 @@ func TestMain(m *testing.M) { os.Exit(treeguard.Run(m)) }
 
 // settings is a small ytcfg. It has what a trip through Go values would change: the
 // order, the spaces, a number with too many digits, and a name that is there twice.
-const settings = `{"VISITOR_DATA":"visitor data", "HL":"en","GL":"US","INNERTUBE_CLIENT_VERSION":"2.20261222.00.00",` +
+const settings = `{"VISITOR_DATA":"visitor data", "HL":"en","GL":"US","INNERTUBE_CLIENT_VERSION":"2.20010203.04.05",` +
 	`"PLAYER_JS_URL":"\/s\/player\/0a1b2c3d\/player_ias.vflset\/en_US\/base.js",` +
 	`"EVENT_ID":"<e>","TRAP":"x});y","N":12345678901234567890,"N":{"HL":"de"}}`
 
@@ -35,7 +35,7 @@ var parsed = Page{
 	Challenge:      "c=1&t=7200",
 	PlayerURL:      "https://www.youtube.com/s/player/0a1b2c3d/player_ias.vflset/en_US/base.js",
 	VisitorData:    "visitor data",
-	ClientVersion:  "2.20261222.00.00",
+	ClientVersion:  "2.20010203.04.05",
 	HL:             "en",
 	GL:             "US",
 }
@@ -104,6 +104,7 @@ func TestAPageIsRead(t *testing.T) {
 		"R is text":                      setting(settings) + ytAtN(quoted(payload)),
 		"R is text in double quotes":     setting(settings) + ytAtN(jsonText(payload)),
 		"R is an object":                 setting(settings) + ytAtN(payload),
+		"R is one of several":            setting(settings) + "<script>window.ytAtN({Q: 1, R: " + quoted(payload) + ", T: 'x'});</script>",
 		"its & is escaped":               setting(settings) + ytAtN(quoted(strings.Replace(payload, "&", `\u0026`, 1))),
 		"its & is escaped twice":         setting(settings) + ytAtN(quoted(strings.Replace(payload, "&", `\\u0026`, 1))),
 		"its & is escaped in an object":  setting(settings) + ytAtN(strings.Replace(payload, "&", `\\u0026`, 1)),
@@ -151,12 +152,12 @@ func TestAPageWithoutAChallenge(t *testing.T) {
 		"R is without one":          {`<script>window.ytAtN({R: "{\"noChallenge\":1}"});</script>`, atnNoChallenge},
 		"it is no object":           {ytAtN(`{bgChallenge: "text"}`), atnChallengeShape},
 		"it is null":                {ytAtN(`{bgChallenge: null}`), atnChallengeShape},
-		"it has no program":         {ytAtN(`{bgChallenge: {globalName: "g"}}`), atnChallengeShape},
-		"its program is empty":      {ytAtN(`{bgChallenge: {program: ""}}`), atnChallengeShape},
+		"it has no program":         {ytAtN(`{bgChallenge: {globalName: "g"}}`), atnNoProgram},
+		"its program is empty":      {ytAtN(`{bgChallenge: {program: ""}}`), atnNoProgram},
 		"it names no script":        {ytAtN(`{bgChallenge: {program: "P", globalName: "g"}}`), atnNoInterpURL},
 		"its script has no address": {ytAtN(`{"bgChallenge":` + challengeWith("") + `}`), atnNoInterpURL},
 		"its script is no object": {ytAtN(`{bgChallenge: {program: "P", interpreterUrl: "//www.google.com/js/th/abc.js"}}`),
-			atnChallengeShape},
+			atnInterpURLShape},
 	} {
 		wantRefused(t, name, setting(settings)+c.call, c.reason)
 	}
@@ -208,6 +209,20 @@ func TestAPageWithManyCalls(t *testing.T) {
 	const unended = "window.ytAtN({"
 	wantGenuine(t, "some", strings.Repeat(unended, maxCalls-1)+homepage(genuine))
 	wantRefused(t, "too many", strings.Repeat(unended, maxCalls)+homepage(genuine), atnUnbalanced)
+}
+
+// It takes long to read a long object. A description can have calls that begin in its first
+// copy on the page and end in its second, with half of the page between them.
+func TestAPageWithLongCalls(t *testing.T) {
+	call := func(object string, length int) string {
+		pad := strings.Repeat("x", length-len(object)-len(`{,P:''}`))
+		return "<script>window.ytAtN({" + object + ",P:'" + pad + "'});</script>"
+	}
+	r := "R:" + quoted(`{"challenge":"c=1&t=7200","bgChallenge":`+genuine+`}`)
+	wantGenuine(t, "as long as it may be", setting(settings)+call(r, maxCallBytes))
+	wantRefused(t, "too long", setting(settings)+call(r, maxCallBytes+1), atnTooLong)
+	wantGenuine(t, "after one that is too long", call("Q:1", maxCallBytes+1)+homepage(genuine))
+	wantRefused(t, "after one that leaves no room", call("Q:1", maxCallBytes-10)+homepage(genuine), atnTooLong)
 }
 
 // The worker looks the interpreter up under this name among all that a page has.

@@ -35,6 +35,7 @@ func TestAllowedInterpreterHosts(t *testing.T) {
 	} {
 		wantFetched(t, "//"+h+"/js/th/a.js")
 	}
+	wantFetched(t, "//WWW.Google.com./js/th/a.js") // the first one, written differently
 	for _, h := range []string{
 		"storage.googleapis.com",         // anyone's GCS bucket objects
 		"firebasestorage.googleapis.com", // anyone's Firebase uploads
