@@ -80,16 +80,17 @@ type PlayerCache struct {
 	// (PutSigSpec): two lengths learned at once must not each write a file
 	// holding only their own. Separate from mu, which atomicWrite takes.
 	specMu sync.Mutex
-	// lastBody holds the SHA256 of the body that each player had here last, read
-	// from the disk or sent by YouTube, by CacheKey. What this Moombox has in
-	// memory of a player was made from one body and is only good while that is the
-	// last one. The files alone do not tell: another Moombox can replace them, and
-	// Recheck can get a new body while a Fetch still waits to hear that the old
-	// one is current. There is one entry per player, and YouTube uses a handful.
+	// lastBody holds the SHA256 of the body that each player had here last, sent
+	// by YouTube or handed out from the disk, by CacheKey. What this Moombox has
+	// in memory of a player was made from one body and is only good while that is
+	// the last one. The files alone do not tell: another Moombox can replace them,
+	// it can be impossible to replace them, and Recheck can get a new body while a
+	// Fetch still waits to hear that the old one is current. There is one entry
+	// per player, and YouTube uses a handful.
 	lastMu   sync.Mutex
 	lastBody map[string]string
-	// onChange, when set, is told of every body that is another one than the
-	// player's last, before anybody gets to see it: whoever keeps something that
+	// onChange, when set, is told of every body that takes the place of the
+	// player's last one, before anybody gets to see it: whoever keeps something that
 	// was made from the old one drops it there. It is also told of the first body
 	// after a start, because a file that is kept elsewhere can be from an older
 	// one. A body that comes again, as after Remove, is no change.
@@ -348,8 +349,7 @@ func (pc *PlayerCache) PutSigSpec(playerURL string, length int, spec []int) erro
 
 // readMeta returns the persisted meta for a player URL. Returns the
 // zero value (empty fields) when no meta is present or it's unreadable;
-// callers should treat that as "no header from YouTube last time" and
-// fall back to file mtime as the conditional-GET hint (migration path).
+// callers should treat that as "no header from YouTube last time".
 func (pc *PlayerCache) readMeta(playerURL string) playerMeta {
 	var m playerMeta
 	data, err := os.ReadFile(pc.FilePathMeta(playerURL))
@@ -361,8 +361,7 @@ func (pc *PlayerCache) readMeta(playerURL string) playerMeta {
 }
 
 // writeMeta persists meta for a player URL via atomic write. Errors are
-// non-fatal — meta loss only degrades the next conditional GET to the
-// mtime fallback.
+// non-fatal — meta loss only turns the next conditional GET into a full one.
 func (pc *PlayerCache) writeMeta(playerURL string, m playerMeta) {
 	data, err := json.Marshal(m)
 	if err != nil {
@@ -521,10 +520,8 @@ func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (Fet
 	// Inspect the disk cache. We treat "exists and within TTL" as the
 	// candidate for conditional GET; "expired" forces a full GET (any
 	// revalidation would replay headers from a doomed entry anyway).
-	cached, meta, cachedMtime, cachedExists := pc.cachedBody(playerURL)
-	if cachedExists {
-		pc.noteBody(cached)
-	}
+	before := pc.lastBodyOf(playerURL)
+	cached, meta, cachedExists := pc.cachedBody(playerURL)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, playerURL, nil)
 	if err != nil {
@@ -533,15 +530,12 @@ func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (Fet
 	req.Header.Set("User-Agent", playerFetchUserAgent)
 
 	if cachedExists {
-		switch {
-		case meta.LastModified != "":
+		// Without YouTube's date, because the record is missing or cannot be
+		// read, the player is asked for in full and compared. The file's own date
+		// is no substitute: every answer renews it, so it can be later than that
+		// of a newer script, and YouTube would confirm the outdated file.
+		if meta.LastModified != "" {
 			req.Header.Set("If-Modified-Since", meta.LastModified)
-		case !cachedMtime.IsZero():
-			// Migration: meta.json absent (post-upgrade or first fetch
-			// pre-Stage-1). Replay file mtime — strictly later than the
-			// real Last-Modified, so a 304 here means YouTube hasn't
-			// rotated since we wrote the file, which is what we want.
-			req.Header.Set("If-Modified-Since", cachedMtime.UTC().Format(http.TimeFormat))
 		}
 		if meta.ETag != "" {
 			req.Header.Set("If-None-Match", meta.ETag)
@@ -557,7 +551,7 @@ func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (Fet
 			if pc.logger != nil {
 				pc.logger.Debug("cipher: revalidation network failure, serving cached", "err", err)
 			}
-			return FetchResult{PlayerBody: cached}, nil
+			return pc.handOut(cached, before), nil
 		}
 		return FetchResult{}, playerFetchFailed(err)
 	}
@@ -575,10 +569,10 @@ func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (Fet
 		// backstop doesn't age out the trio independently. Without this,
 		// a long-idle player gets its raw .js refreshed by every 304 but
 		// its preprocessed/meta sidecars expire on their own, forcing the
-		// next compile to re-run preprocessing AND fall back to the
-		// migration mtime path. Errors here are non-fatal.
+		// next compile to re-run preprocessing AND download the player
+		// again. Errors here are non-fatal.
 		pc.touchCacheGroup(playerURL)
-		return FetchResult{PlayerBody: cached}, nil
+		return pc.handOut(cached, before), nil
 
 	case http.StatusOK:
 		got, err := readPlayerBody(playerURL, resp)
@@ -593,7 +587,7 @@ func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (Fet
 				if pc.logger != nil {
 					pc.logger.Debug("cipher: revalidation body broke off, serving cached", "err", err)
 				}
-				return FetchResult{PlayerBody: cached}, nil
+				return pc.handOut(cached, before), nil
 			}
 			return FetchResult{}, err
 		}
@@ -607,7 +601,7 @@ func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (Fet
 				pc.logger.Debug("cipher: revalidation got unexpected status, serving cached",
 					"status", resp.StatusCode)
 			}
-			return FetchResult{PlayerBody: cached}, nil
+			return pc.handOut(cached, before), nil
 		}
 		return FetchResult{}, fmt.Errorf("%w: %w", ErrPlayerJSFetch, playerFetchStatus(resp.StatusCode))
 	}
@@ -619,7 +613,7 @@ func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (Fet
 //
 // When it is another one, what was made from the old one goes: the prepared
 // copies, which would otherwise short-circuit the next compile to stale
-// bindings, the sig specs, and through noteBody what is in memory. The cache can
+// bindings, the sig specs, and through onChange what is in memory. The cache can
 // have had a third body, too, because Recheck asks about one from the day before.
 //
 // They go first, and the record is written last. With it YouTube is asked
@@ -650,8 +644,19 @@ func (pc *PlayerCache) keepBody(got PlayerBody, etag, old string) FetchResult {
 	if same {
 		pc.touchCacheGroup(got.URL)
 	}
-	pc.noteBody(got)
+	// What YouTube has sent takes the place of whatever was the last one until now.
+	for !pc.swapLastBody(pc.lastBodyOf(got.URL), got) {
+	}
 	return FetchResult{PlayerBody: got, Changed: !same}
+}
+
+// handOut is the result of a Fetch that ends with the cached body. before is
+// what lastBodyOf gave before that was read from the disk. If it is another one
+// by now, somebody has got a newer body from YouTube in the meantime, and that
+// stays the player's last one.
+func (pc *PlayerCache) handOut(cached PlayerBody, before string) FetchResult {
+	pc.swapLastBody(before, cached)
+	return FetchResult{PlayerBody: cached}
 }
 
 // removeMade deletes the files that were made from a player's body.
@@ -670,16 +675,35 @@ func (pc *PlayerCache) removeSigSpecs(playerURL string) error {
 	return utils.RemoveFile(pc.FilePathSigSpec(playerURL))
 }
 
-// noteBody makes body the player's last one (lastBody).
-func (pc *PlayerCache) noteBody(body PlayerBody) {
+// lastBodyOf returns the digest of the player's last body (lastBody), "" for
+// none.
+func (pc *PlayerCache) lastBodyOf(playerURL string) string {
+	pc.lastMu.Lock()
+	defer pc.lastMu.Unlock()
+	return pc.lastBody[CacheKey(playerURL)]
+}
+
+// swapLastBody makes body the player's last one if that is still before, and
+// reports whether it was. onChange hears of it if it is another one, and by then
+// the body is on the disk, unless that is not possible.
+func (pc *PlayerCache) swapLastBody(before string, body PlayerBody) bool {
 	key := CacheKey(body.URL)
 	pc.lastMu.Lock()
-	before := pc.lastBody[key]
-	pc.lastBody[key] = body.SHA256
-	pc.lastMu.Unlock()
-	if body.SHA256 != before && pc.onChange != nil {
-		pc.onChange(body)
+	still := pc.lastBody[key] == before
+	if still {
+		pc.lastBody[key] = body.SHA256
 	}
+	pc.lastMu.Unlock()
+	if still && body.SHA256 != before {
+		// A fetch that is under way can have read an older file, or be the one that
+		// ends here. Whoever asks from now on, as somebody who hears of the body may
+		// do at once, must not wait for it.
+		pc.fetchSF.Forget(key)
+		if pc.onChange != nil {
+			pc.onChange(body)
+		}
+	}
+	return still
 }
 
 // isLastBody reports whether the player under key had the body with this digest
@@ -726,7 +750,7 @@ func retryablePlayerFetch(err error) bool {
 // returns 304 (or 200 with the same body) so the trio ages
 // out together rather than the preprocessed/meta sidecars expiring on
 // their own and forcing the next compile to re-run preprocessing or
-// fall back to the migration mtime path.
+// download the player again.
 func (pc *PlayerCache) touchCacheGroup(playerURL string) {
 	now := time.Now()
 	for _, path := range []string{
@@ -741,64 +765,64 @@ func (pc *PlayerCache) touchCacheGroup(playerURL string) {
 	}
 }
 
-// cachedBody returns the cached player with its record and the file's mtime,
-// and whether there is one that can be used.
+// cachedBody returns the cached player with its record, and whether there is one
+// that can be used.
 //
-// A file that does not match its record, by digest or by length, is damaged and
-// counts as missing. Asked with that record's Last-Modified, YouTube would say
-// that nothing has changed, and the damage would stay. A file whose record has
-// no digest, or that has no record, is from an older version. It gets one, so
-// that damage shows from then on. The length is for these: when v2.10.4 could not
-// write a new body, it left the old one with the date and the length of the new.
-func (pc *PlayerCache) cachedBody(playerURL string) (body PlayerBody, meta playerMeta, mtime time.Time, exists bool) {
-	js, exists, mtime := pc.readCacheForRevalidation(playerURL)
+// A file that is empty, or does not match its record by digest or by length, is
+// damaged and counts as missing. Asked with that record's Last-Modified, YouTube
+// would say that nothing has changed, and the damage would stay. A file whose
+// record has no digest, or that has no record, is from an older version. It gets
+// one, so that damage shows from then on. The length is for these: when v2.10.4
+// could not write a new body, it left the old one with the date and the length of
+// the new. So is the check for an empty one: v2.10.4 kept those too.
+func (pc *PlayerCache) cachedBody(playerURL string) (body PlayerBody, meta playerMeta, exists bool) {
+	js, exists := pc.readCacheForRevalidation(playerURL)
 	if !exists {
-		return PlayerBody{}, playerMeta{}, time.Time{}, false
+		return PlayerBody{}, playerMeta{}, false
 	}
 	meta = pc.readMeta(playerURL)
 	sum := sha256Hex(js)
-	if (meta.SHA256 != "" && meta.SHA256 != sum) || (meta.ContentLength != 0 && meta.ContentLength != int64(len(js))) {
+	if len(js) == 0 || (meta.SHA256 != "" && meta.SHA256 != sum) || (meta.ContentLength != 0 && meta.ContentLength != int64(len(js))) {
 		if pc.logger != nil {
 			pc.logger.Debug("cipher: the cached player JS is damaged; fetching it again", "playerID", PlayerIDFromURL(playerURL))
 		}
-		return PlayerBody{}, playerMeta{}, time.Time{}, false
+		return PlayerBody{}, playerMeta{}, false
 	}
 	if meta.SHA256 == "" {
 		meta.SHA256 = sum
 		pc.writeMeta(playerURL, meta)
 	}
-	return PlayerBody{JS: string(js), URL: playerURL, LastModified: meta.LastModified, SHA256: sum}, meta, mtime, true
+	return PlayerBody{JS: string(js), URL: playerURL, LastModified: meta.LastModified, SHA256: sum}, meta, true
 }
 
-// readCacheForRevalidation returns the cached JS, an exists flag, and the
-// file mtime (zero when absent). It does NOT delete TTL-expired entries:
-// eviction happens only when YouTube responds with new content (or the periodic
-// Evict tick fires).
+// readCacheForRevalidation returns the cached JS and an exists flag. It does NOT
+// delete TTL-expired entries: eviction happens only when YouTube responds with
+// new content (or the periodic Evict tick fires).
 //
 // The TTL goes by the file ModTime, which can drift in a couple of known cases:
 //   - Windows AV or backup tools that touch the file reset ModTime, extending
 //     the effective TTL. This is harmless — fresh-enough is still fresh.
 //   - Manual file replacement with an older ModTime may expire a valid cache
 //     prematurely. Also harmless — we just re-download.
-func (pc *PlayerCache) readCacheForRevalidation(playerURL string) (js []byte, exists bool, mtime time.Time) {
+func (pc *PlayerCache) readCacheForRevalidation(playerURL string) (js []byte, exists bool) {
 	pc.mu.RLock()
 	defer pc.mu.RUnlock()
 
 	path := pc.FilePath(playerURL)
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, false, time.Time{}
+		return nil, false
 	}
 	if time.Since(info.ModTime()) > playerCacheTTL {
 		// Beyond the offline backstop. Treat as missing — caller falls
 		// through to a full GET.
-		return nil, false, time.Time{}
+		return nil, false
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, false, time.Time{}
+		return nil, false
 	}
-	return data, true, info.ModTime()
+	return data, true
 }
 
 // Evict removes expired entries from the cache. Sweeps raw, preprocessed,

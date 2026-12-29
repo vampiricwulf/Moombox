@@ -162,8 +162,8 @@ func (sc *StsCache) fetchAndExtract(ctx context.Context, playerCache *PlayerCach
 // one which is being fetched is not cached either. Called from
 // Solver.InvalidateSolver so that re-fetching the player script also gets
 // a fresh signatureTimestamp — a stale STS paired with a freshly compiled
-// solver can produce a 403/loop cycle (see audit cipher.md C2) — and when one
-// of the player's scripts has changed (GojaResolver.dropLearned).
+// solver can produce a 403/loop cycle (see audit cipher.md C2) — and when
+// YouTube has said something new about the player (GojaResolver.dropTimestamp).
 func (sc *StsCache) InvalidateKey(key string) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()

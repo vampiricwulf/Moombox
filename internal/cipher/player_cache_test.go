@@ -337,54 +337,6 @@ func TestFetch_200_SameBody_TreatedAsUnchanged(t *testing.T) {
 	}
 }
 
-// TestFetch_Migration_NoMetaUsesFileMtime — when meta.json is absent
-// (post-upgrade or first cold fetch), conditional GET still works by
-// replaying file mtime as If-Modified-Since.
-func TestFetch_Migration_NoMetaUsesFileMtime(t *testing.T) {
-	defer usePlayerHTTPClient(t)()
-
-	const body = "// migrated cached body"
-
-	// Server with no Last-Modified configured: it'll only honor 304 via
-	// our If-Modified-Since header against the formatted mtime.
-	mtime := time.Now().Add(-1 * time.Hour).UTC()
-	mtimeStr := mtime.Format(http.TimeFormat)
-	fs := newFakePlayerServer(body, mtimeStr, "")
-	defer fs.Close()
-
-	dir := t.TempDir()
-	pc, err := NewPlayerCache(dir, nopPlayerCacheLogger{})
-	if err != nil {
-		t.Fatalf("NewPlayerCache: %v", err)
-	}
-
-	// Plant a cached file directly, bypassing Fetch — simulates pre-Stage-1
-	// state where no meta.json exists.
-	if err := pc.Put(fs.URL(), body); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	// Set its mtime to match what the server claims as Last-Modified so the
-	// migration path's mtime-as-If-Modified-Since produces a 304.
-	if err := os.Chtimes(pc.FilePath(fs.URL()), mtime, mtime); err != nil {
-		t.Fatalf("Chtimes: %v", err)
-	}
-	// Sanity: meta.json is absent.
-	if _, err := os.Stat(pc.FilePathMeta(fs.URL())); !os.IsNotExist(err) {
-		t.Fatalf("meta.json should be absent for migration test, got err=%v", err)
-	}
-
-	js, changed, err := pc.Fetch(context.Background(), fs.URL())
-	if err != nil {
-		t.Fatalf("migration Fetch: %v", err)
-	}
-	if changed {
-		t.Errorf("migration: want Changed=false (304), got true")
-	}
-	if js != body {
-		t.Errorf("migration body: want %q got %q", body, js)
-	}
-}
-
 // TestFetch_NetworkFailure_ServesCached — when revalidation fails (server
 // unreachable) and a cache exists, return the cached entry rather than
 // crater the caller.

@@ -100,6 +100,24 @@ func (s *scriptServer) decide(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// underWay has somebody ask for a script, and the answer is under way until arrive is
+// called. YouTube has decided on it already. It is for use in a bubble of synctest.
+func underWay(t *testing.T, yt *scriptServer, ask func()) (arrive func()) {
+	late, done := make(chan struct{}), make(chan struct{})
+	yt.late = late
+	go func() {
+		defer close(done)
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("panic: %v", r)
+			}
+		}()
+		ask()
+	}()
+	synctest.Wait()
+	return func() { close(late); <-done }
+}
+
 func notNewer(date, than string) bool {
 	d, err1 := http.ParseTime(date)
 	t, err2 := http.ParseTime(than)
@@ -132,6 +150,16 @@ func newRawPlayers(t *testing.T) *GojaResolver {
 		t.Fatal(err)
 	}
 	return s
+}
+
+// sameFolder is another Moombox with the folder of s, or s after a new start.
+func sameFolder(t *testing.T, s *GojaResolver) *GojaResolver {
+	t.Helper()
+	other, err := NewGojaResolver(filepath.Dir(s.playerCache.cacheDir), testLogger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return other
 }
 
 // wantBody checks what PlayerBody returns.
@@ -204,15 +232,15 @@ func TestACutRawPlayerIsFetchedAgain(t *testing.T) {
 		path := s.playerCache.FilePath(mainURL)
 		mustWrite(t, path, how(mustRead(t, path)))
 	}
-	cut := func(js []byte) []byte { return js[:len(js)/2] }
+	flip := func(js []byte) []byte { return bytes.Replace(js, []byte("w"), []byte("v"), 1) }
 
 	for _, c := range []struct {
 		name string
 		how  func(js []byte) []byte
 	}{
-		{"cut", cut},
+		{"cut", func(js []byte) []byte { return js[:len(js)/2] }},
 		{"emptied", func([]byte) []byte { return nil }},
-		{"one byte flipped", func(js []byte) []byte { return bytes.Replace(js, []byte("w"), []byte("v"), 1) }},
+		{"one byte flipped", flip},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			yt := serveScripts(t, whole)
@@ -238,50 +266,55 @@ func TestACutRawPlayerIsFetchedAgain(t *testing.T) {
 		})
 	}
 
-	// An older version kept no digest, and the first ones kept no record at all. Then the
-	// file's own date stands in for the one that YouTube gave.
+	// Older versions kept no digest, and a record can be missing. The file is used as it is
+	// when YouTube cannot be reached. Without YouTube's date the player is asked for in full:
+	// every answer renews the file's own date, so YouTube would confirm an outdated one.
 	for _, c := range []struct{ name, record, date string }{
 		{"no digest", `{"lastModified":"` + monday + `","contentLength":21}`, monday},
+		{"no date", `{"contentLength":21}`, ""},
 		{"no record", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			yt := serveScripts(t, whole)
 			s := newRawPlayers(t)
-			path := s.playerCache.FilePath(mainURL)
-			mustWrite(t, path, []byte(whole.JS))
+			mustWrite(t, s.playerCache.FilePath(mainURL), []byte(whole.JS))
 			if c.record != "" {
 				mustWrite(t, s.playerCache.FilePathMeta(mainURL), []byte(c.record))
 			}
-			info, err := os.Stat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			yt.down = true
 			old := whole
 			old.LastModified = c.date
-			since := c.date
-			if since == "" {
-				since = info.ModTime().UTC().Format(http.TimeFormat)
-			}
 			wantBody(t, s, bodyID, VariantMain, old)
-			wantQuestions(t, yt, question{url: mainURL, since: since})
+			wantQuestions(t, yt, question{url: mainURL, since: c.date})
 
 			// From now on damage shows.
-			damage(t, s, cut)
+			damage(t, s, flip)
+			yt.down = false
+			wantBody(t, s, bodyID, VariantMain, whole)
+			wantBody(t, s, bodyID, VariantMain, whole)
+			wantQuestions(t, yt, question{url: mainURL}, question{url: mainURL, since: monday})
+		})
+	}
+
+	// v2.10.4 has left files that are no good, with a date of which YouTube says that nothing
+	// has changed. When it could not write a new player, the old one stayed under the date
+	// and the length of the new. And it kept an empty answer, whose length it did not record.
+	for _, c := range []struct{ name, js, record string }{
+		{"the length of another", "var old = 'player of before';", `{"lastModified":"` + monday + `","contentLength":21}`},
+		{"empty", "", `{"lastModified":"` + monday + `"}`},
+		{"empty, no record", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			yt := serveScripts(t, whole)
+			s := newRawPlayers(t)
+			mustWrite(t, s.playerCache.FilePath(mainURL), []byte(c.js))
+			if c.record != "" {
+				mustWrite(t, s.playerCache.FilePathMeta(mainURL), []byte(c.record))
+			}
 			wantBody(t, s, bodyID, VariantMain, whole)
 			wantQuestions(t, yt, question{url: mainURL})
 		})
 	}
-
-	// When v2.10.4 could not write a new player, it left the old one with the date and the
-	// length of the new. YouTube would say of that date that nothing has changed.
-	t.Run("the length of another", func(t *testing.T) {
-		yt := serveScripts(t, whole)
-		s := newRawPlayers(t)
-		mustWrite(t, s.playerCache.FilePath(mainURL), []byte("var old = 'player of before';"))
-		mustWrite(t, s.playerCache.FilePathMeta(mainURL), []byte(`{"lastModified":"`+monday+`","contentLength":21}`))
-		wantBody(t, s, bodyID, VariantMain, whole)
-		wantQuestions(t, yt, question{url: mainURL})
-	})
 }
 
 // block puts a folder in the place of a file, so that nobody can write or delete the file.
@@ -365,22 +398,11 @@ func TestATimestampDoesNotOutliveItsBody(t *testing.T) {
 			t.Errorf("the timestamp is %q, %v, want %s", got, err, want)
 		}
 	}
-	// ask has somebody ask for the timestamp whose answer from YouTube is under way until
-	// arrive is called. By then YouTube has said that the old body is the current one.
-	ask := func(t *testing.T, yt *scriptServer, s *GojaResolver) (arrive func()) {
-		late, done := make(chan struct{}), make(chan struct{})
-		yt.late = late
-		go func() {
-			defer close(done)
-			defer func() {
-				if r := recover(); r != nil {
-					t.Errorf("GetSts panicked: %v", r)
-				}
-			}()
-			_, _ = s.GetSts(context.Background(), mainURL)
-		}()
-		synctest.Wait()
-		return func() { close(late); <-done }
+	getSts := func(s *GojaResolver) func() {
+		return func() { _, _ = s.GetSts(context.Background(), mainURL) }
+	}
+	playerBody := func(s *GojaResolver) func() {
+		return func() { _, _ = s.PlayerBody(context.Background(), bodyID, VariantMain) }
 	}
 
 	t.Run("another Moombox was faster", func(t *testing.T) { // the raw players are in a common folder
@@ -408,7 +430,7 @@ func TestATimestampDoesNotOutliveItsBody(t *testing.T) {
 		s := newRawPlayers(t)
 		wantBody(t, s, bodyID, VariantMain, old)
 		synctest.Test(t, func(t *testing.T) {
-			arrive := ask(t, yt, s)
+			arrive := underWay(t, yt, getSts(s))
 			yt.serve(now)
 			if changed, err := s.Recheck(t.Context(), bodyID, VariantMain, old); !changed || err != nil {
 				t.Errorf("Recheck gave %t, %v, want true", changed, err)
@@ -432,7 +454,7 @@ func TestATimestampDoesNotOutliveItsBody(t *testing.T) {
 		s := newRawPlayers(t)
 		wantBody(t, s, bodyID, VariantMain, old)
 		synctest.Test(t, func(t *testing.T) {
-			arrive := ask(t, yt, s)
+			arrive := underWay(t, yt, getSts(s))
 			yt.serve(now)
 			if changed, err := s.Recheck(t.Context(), bodyID, VariantMain, old); !changed || err != nil {
 				t.Errorf("Recheck gave %t, %v, want true", changed, err)
@@ -449,13 +471,90 @@ func TestATimestampDoesNotOutliveItsBody(t *testing.T) {
 		s := newRawPlayers(t)
 		wantBody(t, s, bodyID, VariantMain, old)
 		synctest.Test(t, func(t *testing.T) {
-			arrive := ask(t, yt, s)
+			arrive := underWay(t, yt, getSts(s))
 			if changed, err := s.Recheck(t.Context(), bodyID, VariantTV, tv); !changed || err != nil {
 				t.Errorf("Recheck gave %t, %v, want true", changed, err)
 			}
 			arrive()
 			yt.serve(now)
 			wantTimestamp(t, s, "20002")
+		})
+	})
+
+	// The same while the fetch is not one for the timestamp, and somebody asks for that
+	// before the answer is there.
+	t.Run("the tv script has changed, the main one is being fetched", func(t *testing.T) {
+		tv := bodyOf(tvURL, "var tv = 1;", monday)
+		yt := serveScripts(t, old, bodyOf(tvURL, "var tv = 2;", tuesday))
+		s := newRawPlayers(t)
+		wantBody(t, s, bodyID, VariantMain, old)
+		synctest.Test(t, func(t *testing.T) {
+			arrive := underWay(t, yt, playerBody(s))
+			yt.serve(now)
+			if changed, err := s.Recheck(t.Context(), bodyID, VariantTV, tv); !changed || err != nil {
+				t.Errorf("Recheck gave %t, %v, want true", changed, err)
+			}
+			asked := make(chan struct{})
+			go func() {
+				defer close(asked)
+				defer func() {
+					if r := recover(); r != nil {
+						t.Errorf("panic: %v", r)
+					}
+				}()
+				getSts(s)()
+			}()
+			synctest.Wait()
+			arrive()
+			<-asked
+			wantTimestamp(t, s, "20002")
+		})
+	})
+
+	// Recheck can confirm a script that is newer than the one that a fetch is bringing.
+	t.Run("Recheck was faster, and has seen a newer one", func(t *testing.T) {
+		yt := serveScripts(t, old)
+		s := newRawPlayers(t)
+		wantBody(t, s, bodyID, VariantMain, old)
+		yt.serve(bodyOf(mainURL, "var player = {signatureTimestamp:20005};", tuesday))
+		synctest.Test(t, func(t *testing.T) {
+			arrive := underWay(t, yt, getSts(s))
+			newest := bodyOf(mainURL, "var player = {signatureTimestamp:20006};", "Wed, 25 Nov 2026 05:32:19 GMT")
+			yt.serve(newest)
+			if changed, err := s.Recheck(t.Context(), bodyID, VariantMain, bodyOf(mainURL, newest.JS, "")); changed || err != nil {
+				t.Errorf("Recheck gave %t, %v, want false", changed, err)
+			}
+			wantBody(t, s, bodyID, VariantMain, newest)
+			arrive()
+			wantTimestamp(t, s, "20006")
+		})
+	})
+
+	// Then every fetch reads the old one from the disk and gets the new one from YouTube.
+	t.Run("the cache cannot take the new one", func(t *testing.T) {
+		yt := serveScripts(t, old)
+		s := newRawPlayers(t)
+		wantTimestamp(t, s, "20001")
+		block(t, s.playerCache.FilePathSigSpec(mainURL))
+		yt.serve(now)
+		wantBody(t, s, bodyID, VariantMain, now)
+		synctest.Test(t, func(t *testing.T) {
+			arrive := underWay(t, yt, playerBody(s))
+			got := make(chan string, 1)
+			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Errorf("panic: %v", r)
+					}
+				}()
+				sts, _ := s.GetSts(context.Background(), mainURL)
+				got <- sts
+			}()
+			synctest.Wait()
+			arrive()
+			if sts := <-got; sts != "20002" {
+				t.Errorf("the timestamp is %q, want 20002, because PlayerBody has given the new one", sts)
+			}
 		})
 	})
 }
@@ -622,7 +721,7 @@ func TestWhatWasMadeFromAnOldBody(t *testing.T) {
 	const script, otherScript = "var player = {signatureTimestamp:20001};", "var player = {signatureTimestamp:20002};"
 	oldMain, oldTV := bodyOf(mainURL, script, monday), bodyOf(tvURL, script, monday)
 	all := []string{"prepared copy", "signature pattern", "solver", "refusal", "timestamp"}
-	none := []string{}
+	inMemory, notTimestamp, none := all[2:], all[:4], []string{}
 
 	// makeAll makes all of it from the script that YouTube has now.
 	makeAll := func(t *testing.T, s *GojaResolver) {
@@ -680,42 +779,41 @@ func TestWhatWasMadeFromAnOldBody(t *testing.T) {
 	// otherMoombox has another Moombox with the same folder fetch the player.
 	otherMoombox := func(t *testing.T, s *GojaResolver) {
 		t.Helper()
-		other, err := NewGojaResolver(filepath.Dir(s.playerCache.cacheDir), testLogger{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := playerBody(other); err != nil {
+		if err := playerBody(sameFolder(t, s)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	nothing := func(*testing.T, *GojaResolver) {}
 
 	for _, c := range []struct {
-		name        string
-		url         string // of the script that changes or does not
-		before      func(t *testing.T, s *GojaResolver)
-		ask         func(s *GojaResolver) error
-		same, other []string // what is still there after such a body
+		name   string
+		url    string // of the script that changes or does not
+		before func(t *testing.T, s *GojaResolver)
+		ask    func(s *GojaResolver) error
+		// What is still there after YouTube has said that nothing has changed, after the same
+		// body with another date, and after another body.
+		current, same, other []string
 	}{
-		{"PlayerBody", mainURL, nothing, playerBody, all, none},
+		{"PlayerBody", mainURL, nothing, playerBody, all, all, none},
 		// What is on disk can be from the time before this start, and without the old body
 		// nobody can tell.
-		{"PlayerBody after a day", mainURL, evict, playerBody, []string{"solver", "refusal", "timestamp"}, none},
-		{"PlayerBody after another Moombox", mainURL, otherMoombox, playerBody, all, none},
+		{"PlayerBody after a day", mainURL, evict, playerBody, inMemory, inMemory, none},
+		{"PlayerBody after another Moombox", mainURL, otherMoombox, playerBody, all, all, none},
 		// The timestamp is there again in any case, because it is what was asked for.
-		{"GetSts", mainURL, nothing, fetchForTimestamp, all, []string{"timestamp"}},
-		{"Recheck", mainURL, nothing, recheck(VariantMain, oldMain), all, none},
-		{"Recheck after a day", mainURL, evict, recheck(VariantMain, oldMain), all, none},
+		{"GetSts", mainURL, nothing, fetchForTimestamp, all, all, []string{"timestamp"}},
+		// When a script comes, the timestamp has to be read from it again.
+		{"Recheck", mainURL, nothing, recheck(VariantMain, oldMain), all, notTimestamp, none},
+		{"Recheck after a day", mainURL, evict, recheck(VariantMain, oldMain), all, notTimestamp, none},
 		// Both scripts give the same answers. What was learned from the player is old when
 		// one of them changes, but what was made from main is as good as main is.
-		{"Recheck of tv", tvURL, nothing, recheck(VariantTV, oldTV), all, []string{"prepared copy", "solver", "refusal"}},
+		{"Recheck of tv", tvURL, nothing, recheck(VariantTV, oldTV), all, all, []string{"prepared copy", "solver", "refusal"}},
 	} {
 		for _, now := range []struct {
 			name string
 			body PlayerBody
 			want []string
 		}{
-			{"nothing new", bodyOf(c.url, script, monday), c.same},
+			{"nothing new", bodyOf(c.url, script, monday), c.current},
 			{"another date only", bodyOf(c.url, script, tuesday), c.same},
 			{"another body", bodyOf(c.url, otherScript, tuesday), c.other},
 		} {
@@ -802,4 +900,83 @@ func TestWhoHearsOfANewBody(t *testing.T) {
 	s.playerCache.Remove(mainURL)
 	wantBody(t, s, bodyID, VariantMain, now)
 	want("the same one downloaded again")
+
+	block(t, s.playerCache.FilePathSigSpec(mainURL))
+	third := bodyOf(mainURL, "var player = 3;", "Wed, 25 Nov 2026 05:32:19 GMT")
+	yt.serve(third)
+	wantBody(t, s, bodyID, VariantMain, third)
+	want("one that the cache cannot take", third)
+	wantBody(t, s, bodyID, VariantMain, third)
+	want("the same one again, while the cache has another")
+	yt.down = true
+	wantBody(t, s, bodyID, VariantMain, now)
+	want("the one in the cache, because YouTube cannot be reached", now)
+}
+
+// Whoever hears of a new body may ask for it at once.
+func TestWhoHearsOfANewBodyGetsIt(t *testing.T) {
+	old, now := bodyOf(mainURL, "var player = 1;", monday), bodyOf(mainURL, "var player = 2;", tuesday)
+	// askAtOnce has the one who hears of a body ask for it while YouTube cannot be reached,
+	// so that only the disk can have it. It returns how often that was.
+	askAtOnce := func(t *testing.T, yt *scriptServer, s *GojaResolver) *int {
+		heard := new(int)
+		s.playerCache.onChange = func(PlayerBody) {
+			*heard++
+			yt.down = true
+			defer func() { yt.down = false }()
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			if got, err := s.PlayerBody(ctx, bodyID, VariantMain); err != nil || got != now {
+				t.Errorf("PlayerBody gave %+v, %v, want the new one", got, err)
+			}
+		}
+		return heard
+	}
+
+	for _, c := range []struct {
+		name  string
+		start bool // this Moombox has not had the old one yet, only the disk has
+	}{
+		{"from Recheck, while an older fetch is under way", false},
+		{"from Recheck, while the first fetch after a start is under way", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			yt := serveScripts(t, old)
+			s := newRawPlayers(t)
+			wantBody(t, s, bodyID, VariantMain, old)
+			if c.start {
+				s = sameFolder(t, s)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				arrive := underWay(t, yt, func() { _, _ = s.PlayerBody(context.Background(), bodyID, VariantMain) })
+				yt.serve(now)
+				heard := askAtOnce(t, yt, s)
+				if changed, err := s.Recheck(t.Context(), bodyID, VariantMain, old); !changed || err != nil {
+					t.Errorf("Recheck gave %t, %v, want true", changed, err)
+				}
+				arrive()
+				wantBody(t, s, bodyID, VariantMain, now)
+				if *heard != 1 {
+					t.Errorf("somebody heard of a body %d times, want once, of the new one", *heard)
+				}
+			})
+		})
+	}
+
+	// Here the fetch that has found the new body is the one that is under way.
+	t.Run("from a fetch, after another Moombox was faster", func(t *testing.T) {
+		yt := serveScripts(t, old)
+		s := newRawPlayers(t)
+		wantBody(t, s, bodyID, VariantMain, old)
+		yt.serve(now)
+		wantBody(t, sameFolder(t, s), bodyID, VariantMain, now)
+		synctest.Test(t, func(t *testing.T) {
+			heard := askAtOnce(t, yt, s)
+			start := time.Now()
+			wantBody(t, s, bodyID, VariantMain, now)
+			if took := time.Since(start); *heard != 1 || took != 0 {
+				t.Errorf("the new body was announced %d times and it took %v, want once and at once", *heard, took)
+			}
+		})
+	})
 }

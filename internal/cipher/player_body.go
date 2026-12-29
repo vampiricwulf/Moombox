@@ -50,7 +50,8 @@ func (s *GojaResolver) PlayerBody(ctx context.Context, playerID, variant string)
 // date can change without them.
 //
 // It asks once, and never answers from PlayerCache: when YouTube cannot be reached, nobody
-// knows, and that is an error. A main script that comes is in the cache afterwards.
+// knows, and that is an error. A main script that comes is in the cache afterwards, and the
+// timestamp is read from it again.
 //
 // If the script is another one, what was learned from the player has gone, also when it is
 // the tv script: both give the same answers, so one does not change alone. The main one
@@ -67,9 +68,7 @@ func (s *GojaResolver) Recheck(ctx context.Context, playerID, variant string, b 
 	// from an address that was used before.
 	if variant == VariantMain && b.URL == variantURL(playerID, VariantMain) {
 		s.playerCache.keepBody(got, "", b.SHA256) // no ETag: YouTube sends none
-		// A fetch that is under way will end with the old one. Whoever asks from now on
-		// starts another instead of waiting for that.
-		s.playerCache.fetchSF.Forget(CacheKey(b.URL))
+		s.dropTimestamp(b.URL)
 	}
 	if got.SHA256 == b.SHA256 {
 		return false, nil
@@ -85,6 +84,14 @@ func (s *GojaResolver) dropLearned(playerID string) {
 	if err := s.playerCache.removeSigSpecs(playerURL); err != nil {
 		s.logger.Debug("cipher: failed to remove the signature patterns", "playerID", playerID, "err", err)
 	}
+	s.dropTimestamp(playerURL)
+}
+
+// dropTimestamp forgets a player's timestamp, and one that somebody is just reading. That
+// can be from a fetch that is under way, whose answer is older than what the caller knows.
+// So nobody must join that fetch any more either, and that has to be seen to first.
+func (s *GojaResolver) dropTimestamp(playerURL string) {
+	s.playerCache.fetchSF.Forget(CacheKey(playerURL))
 	s.stsCache.InvalidateKey(CacheKey(playerURL))
 }
 
