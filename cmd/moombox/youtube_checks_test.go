@@ -100,6 +100,7 @@ func (m checksMaker) Mint(ctx context.Context, binding string, fresh bool) (stri
 }
 
 func (m checksMaker) PlayerURL(context.Context) (string, error) {
+	m.x.note("homepage")
 	m.x.mu.Lock()
 	defer m.x.mu.Unlock()
 	if m.x.homepage == "" {
@@ -182,7 +183,7 @@ func (x *checksTrial) wantFailing(t *testing.T, tokens, signatures string) {
 	}
 }
 
-func TestCheck(t *testing.T) {
+func TestYouTubeCheck(t *testing.T) {
 	const tokens, signatures = ythelper.Tokens, ythelper.Signatures
 	for name, c := range map[string]struct {
 		what     ythelper.Capability
@@ -199,16 +200,16 @@ func TestCheck(t *testing.T) {
 		"one of the other family": {what: signatures, key: "0a1b2c3d-tcl", homepage: checkedMain, asked: []string{"0s " + anotherTCL, "2s signatures work"}},
 		"a player fails":          {what: signatures, key: "abcdef12", homepage: checkedMain, fails: errCheckPlayer, asked: []string{"0s " + checkedMain}, err: errCheckPlayer},
 		"nobody has named one": {what: signatures, homepage: "https://www.youtube.com/s/player/abcdef12/player_ias.vflset/de_DE/base.js",
-			asked: []string{"0s " + checkedMain, "2s signatures work"}},
+			asked: []string{"0s homepage", "0s " + checkedMain, "2s signatures work"}},
 		"the homepage has one of the other family": {what: signatures, homepage: "https://www.youtube.com/s/player/abcdef12/player_es6_tcl.vflset/en_US/base.js",
-			asked: []string{"0s " + checkedTCL, "2s signatures work"}},
+			asked: []string{"0s homepage", "0s " + checkedTCL, "2s signatures work"}},
 		"the homepage comes before the last download": {what: signatures, reported: "0a1b2c3d", homepage: checkedMain,
-			asked: []string{"0s " + checkedMain, "2s signatures work"}},
+			asked: []string{"0s homepage", "0s " + checkedMain, "2s signatures work"}},
 		"the homepage cannot be read": {what: signatures, reported: "0a1b2c3d-tcl",
-			asked: []string{"0s " + anotherTCL, "2s signatures work"}},
+			asked: []string{"0s homepage", "0s " + anotherTCL, "2s signatures work"}},
 		"the homepage names something else": {what: signatures, reported: "0a1b2c3d", homepage: noPlayerThere,
-			asked: []string{"0s " + anotherMain, "2s signatures work"}},
-		"nobody knows a player": {what: signatures, err: errCheckHomepage},
+			asked: []string{"0s homepage", "0s " + anotherMain, "2s signatures work"}},
+		"nobody knows a player": {what: signatures, asked: []string{"0s homepage"}, err: errCheckHomepage},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inChecksTrial(t, func(t *testing.T, x *checksTrial) {
@@ -240,12 +241,12 @@ func TestAHomepageWithoutAPlayer(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "homepage") || strings.Contains(err.Error(), "/s/") {
 			t.Errorf("the check gives %v, want an error about the homepage", err)
 		}
-		x.want(t, "the check")
+		x.want(t, "the check", "0s homepage")
 	})
 }
 
 // What downloads make goes to the watch, and what works to the alerts, too.
-func TestDownloadsReport(t *testing.T) {
+func TestWhatDownloadsReport(t *testing.T) {
 	inChecksTrial(t, func(t *testing.T, x *checksTrial) {
 		x.minted(nil)
 		x.solved("0a1b2c3d", nil)
@@ -270,7 +271,7 @@ func TestDownloadsReport(t *testing.T) {
 }
 
 // What fails in a pause is no reason for the watch to check anything.
-func TestDownloadsInAPause(t *testing.T) {
+func TestWhatDownloadsReportInAPause(t *testing.T) {
 	inChecksTrial(t, func(t *testing.T, x *checksTrial) {
 		x.set(func() { x.pause = true })
 		x.minted(errCheckToken)
@@ -283,7 +284,7 @@ func TestDownloadsInAPause(t *testing.T) {
 
 func TestTheStartCheck(t *testing.T) {
 	bothFamilies := []string{
-		"1m0s token", "1m1s tokens work",
+		"1m0s token", "1m1s tokens work", "1m1s homepage",
 		"1m1s " + checkedMain, "1m3s signatures work",
 		"1m3s " + checkedTCL, "1m5s signatures work",
 	}
@@ -301,7 +302,7 @@ func TestTheStartCheck(t *testing.T) {
 			x.want(t, "during the pause")
 			x.set(func() { x.pause = false })
 			synctest.Sleep(20 * time.Second)
-			x.want(t, "after it", "1h0m15s token", "1h0m16s tokens work",
+			x.want(t, "after it", "1h0m15s token", "1h0m16s tokens work", "1h0m16s homepage",
 				"1h0m16s "+checkedMain, "1h0m18s signatures work", "1h0m18s "+checkedTCL, "1h0m20s signatures work")
 		},
 		"a pause between two checks": func(t *testing.T, x *checksTrial) {
@@ -311,7 +312,8 @@ func TestTheStartCheck(t *testing.T) {
 			x.want(t, "until the pause is over", "1m0s token", "1m1s tokens work")
 			x.set(func() { x.pause = false })
 			synctest.Sleep(20 * time.Second)
-			x.want(t, "after it", "11m1s "+checkedMain, "11m3s signatures work", "11m3s "+checkedTCL, "11m5s signatures work")
+			x.want(t, "after it", "11m1s homepage",
+				"11m1s "+checkedMain, "11m3s signatures work", "11m3s "+checkedTCL, "11m5s signatures work")
 		},
 		// What fails then says nothing, so it is asked for once more, and nobody hears of
 		// the failure.
@@ -328,7 +330,7 @@ func TestTheStartCheck(t *testing.T) {
 			x.want(t, "until the pause is over", "1m0s token")
 			x.set(func() { x.pause, x.token = false, nil })
 			synctest.Sleep(2 * time.Minute)
-			x.want(t, "after it", "11m10s token", "11m11s tokens work",
+			x.want(t, "after it", "11m10s token", "11m11s tokens work", "11m11s homepage",
 				"11m11s "+checkedMain, "11m13s signatures work", "11m13s "+checkedTCL, "11m15s signatures work")
 		},
 		// Nobody hears of signatures then, because nobody knows whether they can be solved.
@@ -338,7 +340,7 @@ func TestTheStartCheck(t *testing.T) {
 				x.token = func(context.Context) error { return errCheckHomepage }
 			})
 			synctest.Sleep(3 * time.Minute)
-			x.want(t, "the checks", "1m0s token", "1m30s token", "2m30s token")
+			x.want(t, "the checks", "1m0s token", "1m0s homepage", "1m30s token", "2m30s token")
 			x.wantFailing(t, errCheckHomepage.Error(), "")
 		},
 		"the player of a download": func(t *testing.T, x *checksTrial) {
@@ -346,14 +348,14 @@ func TestTheStartCheck(t *testing.T) {
 			synctest.Sleep(10 * time.Second)
 			x.solved("0a1b2c3d-tcl", nil)
 			synctest.Sleep(24 * time.Hour)
-			x.want(t, "the checks", "10s signatures work", "1m0s token", "1m1s tokens work",
+			x.want(t, "the checks", "10s signatures work", "1m0s token", "1m1s tokens work", "1m1s homepage",
 				"1m1s "+anotherMain, "1m3s signatures work", "1m3s "+anotherTCL, "1m5s signatures work")
 		},
 		// The watch asks for the very player that has failed, and the operator is told.
 		"what fails": func(t *testing.T, x *checksTrial) {
 			x.set(func() { x.fails[checkedTCL] = errCheckPlayer })
 			synctest.Sleep(3 * time.Minute)
-			x.want(t, "the checks", append(slices.Clone(bothFamilies[:5]), "1m35s "+checkedTCL, "2m37s "+checkedTCL)...)
+			x.want(t, "the checks", append(slices.Clone(bothFamilies[:6]), "1m35s "+checkedTCL, "2m37s "+checkedTCL)...)
 			x.wantFailing(t, "", errCheckPlayer.Error())
 		},
 		"a computer on which no worker starts": func(t *testing.T, x *checksTrial) {
@@ -402,7 +404,7 @@ func TestTheStartCheckEndsWithTheProgram(t *testing.T) {
 		"during a pause":        {after: time.Hour, paused: true},
 		"while a token is made": {after: time.Minute + 500*time.Millisecond, asked: []string{"1m0s token"}},
 		"between the families": {after: 63*time.Second + 500*time.Millisecond, asked: []string{
-			"1m0s token", "1m1s tokens work", "1m1s " + checkedMain, "1m3s signatures work", "1m3s " + checkedTCL}},
+			"1m0s token", "1m1s tokens work", "1m1s homepage", "1m1s " + checkedMain, "1m3s signatures work", "1m3s " + checkedTCL}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inChecksTrial(t, func(t *testing.T, x *checksTrial) {

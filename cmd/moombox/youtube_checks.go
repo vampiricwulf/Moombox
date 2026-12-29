@@ -154,6 +154,9 @@ func (c *youtubeChecks) checkAfterStart(ctx context.Context) {
 			return
 		}
 		c.checkOnce(ctx, ythelper.Tokens, "")
+		if !c.outwaitPause(ctx) {
+			return
+		}
 		player, err := c.currentPlayer(ctx)
 		if err != nil {
 			c.logger.Debug("YouTube signatures not checked after the start, because no player is known", "err", err)
@@ -171,11 +174,7 @@ func (c *youtubeChecks) checkAfterStart(ctx context.Context) {
 // checkOnce makes a check when nothing is paused, and tells the watch what has come of it. A
 // failure says nothing if a pause has begun meanwhile. Then it is made again after that.
 func (c *youtubeChecks) checkOnce(ctx context.Context, what ythelper.Capability, key string) {
-	for ctx.Err() == nil {
-		if c.paused() {
-			utils.Sleep(ctx, pausePoll)
-			continue
-		}
+	for c.outwaitPause(ctx) {
 		err := c.check(ctx, what, key)
 		if err != nil && c.paused() {
 			continue
@@ -188,4 +187,13 @@ func (c *youtubeChecks) checkOnce(ctx context.Context, what ythelper.Capability,
 		c.watch.Report(what, key, err)
 		return
 	}
+}
+
+// outwaitPause waits until nothing is paused. It returns false when ctx has ended: then, as
+// in a pause, YouTube is asked for nothing.
+func (c *youtubeChecks) outwaitPause(ctx context.Context) bool {
+	for ctx.Err() == nil && c.paused() {
+		utils.Sleep(ctx, pausePoll)
+	}
+	return ctx.Err() == nil
 }
