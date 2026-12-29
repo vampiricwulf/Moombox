@@ -296,14 +296,16 @@ A failure names the step, and the line in the runner's summary begins with it:
 
 | The line begins with | What has failed |
 |----------------------|-----------------|
-| `no link that needs a token` | The watch page, its link or its player, or the link works without a token. On a slow machine also: YouTube served nothing at all, and the link was too old by then to see whether it works at first. This says nothing about the tokens. |
+| `no link that needs a token` | The watch page, its link or its player, or the link works without a token. On a slow machine also: YouTube served nothing at all, and the link was too old by then to see whether it works at first. This says nothing about the tokens. With `HTTP 429` in it, there were too many requests from this address (see below). |
 | `YouTube's homepage could not be read` | The homepage, its challenge, or Google's script |
 | `BotGuard` | BotGuard on the page of the script worker |
 | `no integrity token by <route>`, also after `token 2 of 3:` | The answer to BotGuard was not accepted by that route |
 | `token 1 of 2 by <route> has the wrong size` | The page made something that is no token |
 | `YouTube does not accept token 1 of 2 by <route>` | YouTube refuses a token that looks right |
 
-The test is signed out, because YouTube wants no token from an account with Premium. When `tokens` is the only group, the runner opens no cookie source and leaves out the session probe. It prints counts, sizes, routes and times only. One run makes about 22 requests, the homepage and the watch page once each; leave ten minutes between two runs, on whatever machines behind the same address.
+The test is signed out, because YouTube wants no token from an account with Premium. When `tokens` is the only group, the runner opens no cookie source and leaves out the session probe. It prints counts, sizes, routes and times only. One run makes about 22 requests, the homepage and the watch page once each.
+
+**How often it may run.** YouTube counts by address, whatever the machine. Leave ten minutes between two runs, and make few of them. On 2026-12-29 there were five within an hour, and another live test beside them. The next run, 22 minutes later, got an `HTTP 429` for its very first request. After a 429 nobody asks YouTube from that address for some hours, not even to see whether it is over. A Moombox that is running there meets the same limit.
 
 **Does YouTube still accept them when the homepage is old?** The token maker uses one homepage for two hours. So `att/log` also gets a challenge that is old and has been used before. `MOOMBOX_LIVE_TOKENS_AGE=60,115 bash .github/scripts/live-tests.sh --video <ID> tokens` shows whether that works: the first tokens are made at once, and as many again when the homepage is 60 and 115 minutes old, from that same homepage and each time for a new link. The ages are minutes, each more than the one before, and less than 120, when the maker loads a new homepage. Such a run takes as long as the last age and one or two minutes more, so here two hours, and makes about 19 requests for each further age. The runner adds the last age to its time limit. It also holds its lock all that time, so no other live run can go from the same checkout meanwhile.
 

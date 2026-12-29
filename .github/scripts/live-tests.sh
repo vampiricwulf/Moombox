@@ -29,7 +29,8 @@
 #                 MOOMBOX_LIVE_TOKENS=<n> makes n tokens by each route
 #                 (default 2). It is signed out: alone it opens no cookie
 #                 source and runs without the session probe. About 22
-#                 requests; leave ten minutes between two runs.
+#                 requests; leave ten minutes between two runs, and make few:
+#                 five within an hour were too many (status 429).
 #                 MOOMBOX_LIVE_TOKENS_AGE=60,115 makes as many tokens again
 #                 when the homepage is 60 and 115 minutes old (less than 120).
 #                 That time comes on top of --timeout, and no other live run
@@ -348,7 +349,7 @@ for g in "${groups[@]}"; do n_pkgs=$((n_pkgs + $(group_entries "$g" | wc -l))); 
 # tokens can wait for a homepage to grow old: until the last age of the list.
 # Whether the list is right, the test itself says.
 aging_s=0
-if [[ ${MOOMBOX_LIVE_TOKENS_AGE:-} =~ ([0-9]+)[[:space:]]*$ ]]; then
+if [[ ${MOOMBOX_LIVE_TOKENS_AGE:-} =~ ^([0-9]+) ]]; then
 	aging_s=$((10#${BASH_REMATCH[1]} * 60))
 fi
 deadline=$(($(date +%s) + n_pkgs * $(duration_s "$timeout") + aging_s + 1800))

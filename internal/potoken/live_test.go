@@ -51,7 +51,8 @@ import (
 // YouTube blocks whoever asks too much. With two tokens by each route this makes 22
 // requests: one each for the homepage, Google's script, the watch page and the player, four
 // for integrity tokens, and 14 for small pieces of one stream. Every further round makes 19,
-// because it needs no homepage, script or player. Leave ten minutes between two runs.
+// because it needs no homepage, script or player. Leave ten minutes between two runs, and
+// make few of them: five within an hour are too many, and the next one gets status 429.
 //
 // It prints counts, sizes, routes, times and fixed texts, and never what is on a page, a
 // token or an address.
