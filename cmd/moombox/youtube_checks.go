@@ -97,27 +97,30 @@ func (c *youtubeChecks) hear(what ythelper.Capability, key string, err error) {
 	c.watch.Report(what, key, err)
 }
 
-// check makes a token, or has a player solve something. It is ythelper.Options.Check, and
-// key is what that says.
-//
-// The token comes from the token maker itself. A bgutils.PotProvider would report it to the
-// watch, and in an outage that would end the alarm for signatures too, before they were
-// checked. So nobody else hears of what works here, and check tells the alerts by itself.
-func (c *youtubeChecks) check(ctx context.Context, what ythelper.Capability, key string) (err error) {
-	if what == ythelper.Tokens {
-		_, err = c.maker.Mint(ctx, checkBinding, false)
-	} else {
-		if key == "" {
-			if key, err = c.currentPlayer(ctx); err != nil {
-				return err
-			}
-		}
-		err = c.solver.Check(ctx, cipher.PlayerURLForID(key))
-	}
+// check is ythelper.Options.Check, and key is what that says. It tells the alerts of what
+// works, because nobody else hears of it (see try).
+func (c *youtubeChecks) check(ctx context.Context, what ythelper.Capability, key string) error {
+	err := c.try(ctx, what, key)
 	if err == nil {
 		c.alerts.succeeded(what)
 	}
 	return err
+}
+
+// try makes a token, or has a player solve something. The token comes from the token maker
+// itself. A bgutils.PotProvider would report it to the watch, and in an outage that would
+// end the alarm for signatures too, before they were checked.
+func (c *youtubeChecks) try(ctx context.Context, what ythelper.Capability, key string) (err error) {
+	if what == ythelper.Tokens {
+		_, err = c.maker.Mint(ctx, checkBinding, false)
+		return err
+	}
+	if key == "" {
+		if key, err = c.currentPlayer(ctx); err != nil {
+			return err
+		}
+	}
+	return c.solver.Check(ctx, cipher.PlayerURLForID(key))
 }
 
 // currentPlayer returns the ID of the player to ask when nobody has named one. That is the
@@ -153,7 +156,9 @@ func (c *youtubeChecks) checkAfterStart(ctx context.Context) {
 		if utils.Sleep(ctx, startCheckDelay) != nil {
 			return
 		}
-		c.checkOnce(ctx, ythelper.Tokens, "")
+		if c.checkOnce(ctx, ythelper.Tokens, "") {
+			c.alerts.succeeded(ythelper.Tokens)
+		}
 		if !c.outwaitPause(ctx) {
 			return
 		}
@@ -163,19 +168,24 @@ func (c *youtubeChecks) checkAfterStart(ctx context.Context) {
 			return
 		}
 		// Each player comes in two families, whose answers differ, and a download can need
-		// either.
+		// either. So an alert that an earlier run has left open is over when both work.
+		both := true
 		for _, tcl := range []bool{false, true} {
 			address := cipher.PlayerURLOfFamily(cipher.PlayerURLForID(player), tcl)
-			c.checkOnce(ctx, ythelper.Signatures, cipher.PlayerIDFromURL(address))
+			both = c.checkOnce(ctx, ythelper.Signatures, cipher.PlayerIDFromURL(address)) && both
+		}
+		if both {
+			c.alerts.succeeded(ythelper.Signatures)
 		}
 	}()
 }
 
-// checkOnce makes a check when nothing is paused, and tells the watch what has come of it. A
-// failure says nothing if a pause has begun meanwhile. Then it is made again after that.
-func (c *youtubeChecks) checkOnce(ctx context.Context, what ythelper.Capability, key string) {
+// checkOnce makes a check when nothing is paused, tells the watch what has come of it, and
+// returns whether it works. A failure says nothing if a pause has begun meanwhile. Then it
+// is made again after that.
+func (c *youtubeChecks) checkOnce(ctx context.Context, what ythelper.Capability, key string) (works bool) {
 	for c.outwaitPause(ctx) {
-		err := c.check(ctx, what, key)
+		err := c.try(ctx, what, key)
 		if err != nil && c.paused() {
 			continue
 		}
@@ -185,8 +195,9 @@ func (c *youtubeChecks) checkOnce(ctx context.Context, what ythelper.Capability,
 		}
 		c.logger.Debug("YouTube "+string(what)+" checked after the start", "player", key, "result", result)
 		c.watch.Report(what, key, err)
-		return
+		return err == nil
 	}
+	return false
 }
 
 // outwaitPause waits until nothing is paused. It returns false when ctx has ended: then, as

@@ -45,8 +45,9 @@ var (
 type Options struct {
 	// Check tries for real whether c works. key is the player to ask, as it was
 	// reported, and "" for tokens. It is also "" for signatures while nobody knows
-	// which player would fail; Check chooses one then. It should end soon after ctx
-	// does, and must not call Report, because the watch has its result.
+	// which player would fail, or when nobody needs that one any more; Check chooses
+	// one then. It should end soon after ctx does, and must not call Report, because
+	// the watch has its result.
 	Check func(ctx context.Context, c Capability, key string) error
 
 	// Paused says that nothing can be learned at the moment, because Moombox is
@@ -105,10 +106,11 @@ type cycle struct {
 	// nothing does, the cycle ends as soon as there is a worker again.
 	own *failure
 
-	// suspect is the first player whose solve found no worker. It can be what ends them
-	// all, so the checks ask for it. If it fails although there is a worker, it becomes
-	// own. One whose solve was turned away is no suspect: it has asked no worker.
-	suspect *failure
+	// suspects are the players whose solves have found no worker, and heard why, in the
+	// order in which they came. Each can be what ends the workers. So the checks ask for the
+	// first. If it fails although there is a worker, it becomes own. Those that are left when
+	// the cycle ends get one of their own, one after the other (Watch.over).
+	suspects []*failure
 }
 
 // failure is a reason that only the right success removes (Watch.disproves).
@@ -230,11 +232,12 @@ func (w *Watch) change(f func(now time.Time)) {
 	if w.ended {
 		return
 	}
-	f(w.now())
+	now := w.now()
+	f(now)
 	if !w.noWorker {
 		for c, cy := range w.cycles {
 			if cy.own == nil {
-				delete(w.cycles, c)
+				w.over(c, now)
 			} else {
 				cy.reason = cy.own.reason
 			}
@@ -307,15 +310,20 @@ func (w *Watch) learn(c Capability, key string, err error, now time.Time) {
 	switch {
 	case err == nil:
 		w.noWorker = false
-		if cy := w.cycles[c]; cy != nil && (cy.own == nil || w.disproves(key, cy.own, now)) {
-			delete(w.cycles, c)
+		cy := w.cycles[c]
+		if cy == nil {
+			return
+		}
+		cy.suspects = slices.DeleteFunc(cy.suspects, func(f *failure) bool { return w.disproves(key, f, now) })
+		if cy.own == nil || w.disproves(key, cy.own, now) {
+			w.over(c, now)
 		}
 	case errors.Is(err, jshost.ErrUnavailable):
 		w.noWorker = true
 		w.fail(Tokens, err, now)
-		cy := w.fail(Signatures, err, now)
-		if cy.suspect == nil && key != "" && saysWhy(reasonOf(err)) {
-			cy.suspect = &failure{player: key, at: w.reports}
+		cy, reason := w.fail(Signatures, err, now), reasonOf(err)
+		if key != "" && saysWhy(reason) && !cy.knows(key) {
+			cy.suspects = append(cy.suspects, &failure{player: key, at: w.reports, reason: reason})
 		}
 	default:
 		w.failAlone(c, key, err, now)
@@ -327,11 +335,31 @@ func (w *Watch) failAlone(c Capability, key string, err error, now time.Time) {
 	cy := w.fail(c, err, now)
 	if cy.own == nil || cy.own.player == "" && key != "" {
 		cy.own = &failure{player: key, at: w.reports}
-		if cy.suspect != nil && cy.suspect.player == key {
-			cy.own = cy.suspect
+		if i := slices.IndexFunc(cy.suspects, func(f *failure) bool { return f.player == key }); i >= 0 {
+			cy.own = cy.suspects[i]
+			cy.suspects = slices.Delete(cy.suspects, i, i+1)
 		}
 	}
 	cy.own.reason = cy.reason
+}
+
+// knows reports whether a player is the one that fails, or a suspect.
+func (cy *cycle) knows(key string) bool {
+	return cy.own != nil && cy.own.player == key ||
+		slices.ContainsFunc(cy.suspects, func(f *failure) bool { return f.player == key })
+}
+
+// over ends the cycle of c. What has ended it says nothing about the suspects that are
+// left. So the first of them is looked at in a cycle of its own, of which nobody hears
+// unless the player fails.
+func (w *Watch) over(c Capability, now time.Time) {
+	left := w.cycles[c].suspects
+	delete(w.cycles, c)
+	if len(left) > 0 {
+		cy := &cycle{since: now, reason: left[0].reason, own: left[0], suspects: left[1:]}
+		cy.next = now.Add(cy.wait(now))
+		w.cycles[c] = cy
+	}
 }
 
 // disproves reports whether f is over when an attempt with this player works. Another
@@ -339,8 +367,12 @@ func (w *Watch) failAlone(c Capability, key string, err error, now time.Time) {
 // to a newer one, or back to an older one, and then nobody asks any more for the one
 // that failed. If f names no player, it can be any.
 func (w *Watch) disproves(key string, f *failure, now time.Time) bool {
-	return f.player == "" || key == f.player || w.players[key].first > f.at ||
-		now.Sub(w.players[f.player].asked) >= outOfUse
+	return f.player == "" || key == f.player || w.players[key].first > f.at || w.unused(f.player, now)
+}
+
+// unused reports whether nobody but the checks asks for a player any more.
+func (w *Watch) unused(key string, now time.Time) bool {
+	return now.Sub(w.players[key].asked) >= outOfUse
 }
 
 // fail begins the cycle of c. If one goes on already, only its reason changes: what
@@ -444,15 +476,20 @@ func (w *Watch) start(ctx context.Context, due []check) <-chan []check {
 }
 
 // stillNeeded reports whether the cycle of a check goes on, and sets the player to
-// ask. Both can have changed while another check was made.
+// ask. Both can have changed while another check was made. If nobody else asks for that
+// player any more, the check chooses one: where nothing is downloaded, no other success
+// would ever end the failure.
 func (w *Watch) stillNeeded(c *check) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	switch cy := c.cycle; {
 	case cy.own != nil && cy.own.player != "":
 		c.key = cy.own.player
-	case cy.suspect != nil:
-		c.key = cy.suspect.player
+	case len(cy.suspects) > 0:
+		c.key = cy.suspects[0].player
+	}
+	if w.unused(c.key, w.now()) {
+		c.key = ""
 	}
 	return w.cycles[c.of] == c.cycle
 }
