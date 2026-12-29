@@ -23,6 +23,13 @@
 #   cipher        the sidecar cipher solver against the player fixtures
 #                 (skipped when the tree has none), and today's player (main
 #                 and tv bodies) against sidecar and goja, which needs none
+#   tokens        opt-in, NOT in all: TestLiveTokensAreAccepted, does YouTube
+#                 accept the PO tokens that the script worker makes, by both
+#                 routes; needs a video that is live now (--video).
+#                 MOOMBOX_LIVE_TOKENS=<n> makes n tokens by each route
+#                 (default 2). It is signed out: alone it opens no cookie
+#                 source and runs without the session probe. About 22
+#                 requests; leave ten minutes between two runs
 #   all           youtube twitch bgutils cipher
 #   goja          opt-in, NOT in all: the goja BotGuard check, expected to FAIL
 #                 while BotGuard rejects goja
@@ -47,7 +54,8 @@
 #                            scenario of a live check can be rerun alone
 #   --worktree <dir>         run the group tests in another Moombox tree (the
 #                            session probe always runs from this script's tree)
-#   --video <id|url>         the video for pot-accept (else MOOMBOX_POT_ACCEPT_VIDEO)
+#   --video <id|url>         the video for tokens and pot-accept (else
+#                            MOOMBOX_POT_ACCEPT_VIDEO)
 #   --twitch-channel <login> the live channel for the Twitch channel tests
 #   --timeout <dur>          per package (default 10m, or MOOMBOX_LIVE_TIMEOUT)
 #   --no-probe               skip the session probe that runs first
@@ -148,6 +156,7 @@ group_entries() {
 		printf 'internal/cipher\tTestSidecarSolverLive,TestSidecarSolverGojaParity,TestSidecarSolverLiveTVRetry\n'
 		printf 'internal/youtube\tTestLiveCurrentPlayerSolves\n'
 		;;
+	tokens) printf 'internal/potoken\tTestLiveTokensAreAccepted\n' ;;
 	goja) printf 'internal/bgutils\tTestBotGuardLiveFingerprint\n' ;;
 	pot-accept) printf 'internal/bgutils\tTestGojaPotAcceptance\n' ;;
 	port-verify)
@@ -161,7 +170,7 @@ group_entries() {
 	*) return 1 ;;
 	esac
 }
-known_groups="youtube-auth youtube twitch cookies bgutils cipher all goja pot-accept port-verify"
+known_groups="youtube-auth youtube twitch cookies bgutils cipher tokens all goja pot-accept port-verify"
 
 # ---- arguments ------------------------------------------------------------
 groups=()
@@ -205,6 +214,15 @@ while [ $# -gt 0 ]; do
 	shift
 done
 [ ${#groups[@]} -gt 0 ] || groups=(youtube twitch bgutils cipher)
+
+# tokens is signed out: when nothing else runs, there is no session to check
+# and no reason to open the cookie source.
+signed_out=1
+for g in "${groups[@]}"; do [ "$g" = tokens ] || signed_out=0; done
+if [ "$signed_out" = 1 ]; then
+	use_cookies=0
+	probe=0
+fi
 
 # ---- where things live ----------------------------------------------------
 hooks=0
@@ -600,6 +618,7 @@ run_pkg() {
 		-u MOOMBOX_LIVE_BROWSER_REFRESH -u MOOMBOX_LIVE_BROWSER_PATH -u MOOMBOX_LIVE_PGROUP
 		-u MOOMBOX_LIVE_GOJA_TEST -u MOOMBOX_LIVE_YT_PORT -u MOOMBOX_LIVE_YT_COOKIES -u MOOMBOX_LIVE_TWITCH_COOKIES
 		-u MOOMBOX_LIVE_TWITCH_PROBE -u MOOMBOX_POT_ACCEPT -u MOOMBOX_POT_ACCEPT_COOKIES
+		-u MOOMBOX_LIVE_TOKENS_VIDEO
 		-u MOOMBOX_LIVE_TWITCH_CHANNEL -u MOOMBOX_LIVE_TWITCH_OFFLINE_CHANNEL
 		-u GODEBUG -u GOFLAGS -u NODE_OPTIONS GOTRACEBACK=single
 		GOTMPDIR="$tmp_bs" TMP="$tmp_bs" TEMP="$tmp_bs" TMPDIR="$tmp_bs"
@@ -643,6 +662,7 @@ run_pkg() {
 	[ -n "$twitch_offline" ] && envs+=(MOOMBOX_LIVE_TWITCH_PROBE=1 MOOMBOX_LIVE_TWITCH_OFFLINE_CHANNEL="$twitch_offline")
 	[ "$group" = goja ] && envs+=(MOOMBOX_LIVE_GOJA_TEST=1)
 	[ "$group" = port-verify ] && envs+=(MOOMBOX_LIVE_YT_PORT=1)
+	[ "$group" = tokens ] && envs+=(MOOMBOX_LIVE_TOKENS_VIDEO="$video")
 	if [ "$group" = pot-accept ]; then
 		envs+=(MOOMBOX_POT_ACCEPT=1 MOOMBOX_POT_ACCEPT_VIDEO="$video")
 		[ -n "$pot_clients" ] && envs+=(MOOMBOX_POT_ACCEPT_CLIENTS="$pot_clients")
@@ -700,6 +720,10 @@ fi
 for g in "${groups[@]}"; do
 	if [ "$g" = pot-accept ] && [ -z "$video" ]; then
 		echo "### live-tests skip group=pot-accept reason=no video: pass --video or set MOOMBOX_POT_ACCEPT_VIDEO" | tee -a "$log"
+		continue
+	fi
+	if [ "$g" = tokens ] && [ -z "$video" ]; then
+		echo "### live-tests skip group=tokens reason=no video: pass --video <ID of a video that is live now>" | tee -a "$log"
 		continue
 	fi
 	while IFS=$'\t' read -r p t; do

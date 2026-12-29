@@ -204,7 +204,7 @@ pkg=${!#}
 p=${MOOMBOX_LIVE_YT_COOKIES:-${MOOMBOX_LIVE_TWITCH_COOKIES:-${MOOMBOX_POT_ACCEPT_COOKIES:-}}}
 stdin=$(head -c 200 || true)
 run=-; prev=; for a in "$@"; do [ "$prev" = -run ] && run=$a; prev=$a; done
-echo "call run=$run pkg=${pkg#./} cwd=$(basename "$PWD") yt=${MOOMBOX_LIVE_YT_COOKIES:--} twitch=${MOOMBOX_LIVE_TWITCH_COOKIES:--} pot=${MOOMBOX_POT_ACCEPT_COOKIES:--} video=${MOOMBOX_POT_ACCEPT_VIDEO:--} private=${MOOMBOX_LIVE_COOKIES_PRIVATE:--} godebug=${GODEBUG:--} tmp=${TMP:--} channel=${MOOMBOX_LIVE_TWITCH_CHANNEL:--} stdin=${#stdin}" >>"$FAKE_RECORD"
+echo "call run=$run pkg=${pkg#./} cwd=$(basename "$PWD") yt=${MOOMBOX_LIVE_YT_COOKIES:--} twitch=${MOOMBOX_LIVE_TWITCH_COOKIES:--} pot=${MOOMBOX_POT_ACCEPT_COOKIES:--} video=${MOOMBOX_POT_ACCEPT_VIDEO:--} live=${MOOMBOX_LIVE_TOKENS_VIDEO:--} private=${MOOMBOX_LIVE_COOKIES_PRIVATE:--} godebug=${GODEBUG:--} tmp=${TMP:--} channel=${MOOMBOX_LIVE_TWITCH_CHANNEL:--} stdin=${#stdin}" >>"$FAKE_RECORD"
 echo "=== RUN   TestFake"
 if [ "$FAKE_MODE" = sleep ]; then
 	echo "    fake_test.go:1: sleeping"
@@ -292,8 +292,10 @@ func (r *runnerEnv) leftovers() []string {
 // that platform's cookies gets one, every copy is gone when the run ends (a
 // failing test included), and neither the console nor the saved log holds a
 // cookie value. It also runs the paths the owner's run does not: a
-// two-package group, no cookies, and pot-accept in another tree, with and
-// without a video.
+// two-package group, no cookies, pot-accept in another tree, with and
+// without a video, and tokens, which is signed out: alone it opens no cookie
+// source and runs without the session probe, and beside other groups it gets
+// no copy.
 func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 	bash := bashPath(t)
 	abs, err := filepath.Abs(filepath.Join("..", ".."))
@@ -314,6 +316,7 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 		channel  string // the live channel the internal/twitch run must get
 		onlyPkg  string // when set, the one package that may run
 		run      string // when set, the -run pattern go test must get
+		probe    bool   // without --no-probe
 	}{
 		{name: "pass", args: []string{"youtube-auth"}, mode: "pass", calls: 1, cookies: true, cwd: ownTree,
 			want: []string{"PASS  internal/youtube", "RESULT: PASS"}},
@@ -333,6 +336,13 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 			mode: "pass", calls: 1, cookies: true, cwd: "othertree", want: []string{"PASS  internal/bgutils"}},
 		{name: "pot-accept without a video", args: []string{"pot-accept"}, mode: "pass", calls: 0,
 			want: []string{"SKIP", "no video"}},
+		{name: "tokens", args: []string{"--video", "aqz-KE-bpKQ", "tokens"}, mode: "pass", calls: 1, cwd: ownTree, probe: true,
+			onlyPkg: "internal/potoken", run: "^(TestLiveTokensAreAccepted)$",
+			want: []string{"Cookie source: none", "PASS  internal/potoken"}},
+		{name: "tokens without a video", args: []string{"tokens"}, mode: "pass", calls: 0, probe: true,
+			want: []string{"Cookie source: none", "SKIP", "no video"}},
+		{name: "tokens beside another group", args: []string{"--video", "aqz-KE-bpKQ", "tokens", "youtube-auth"}, mode: "pass", calls: 2,
+			cookies: true, cwd: ownTree, want: []string{"PASS  internal/potoken", "PASS  internal/youtube"}},
 		{name: "cipher without its fixture", args: []string{"--worktree", "{tree}", "cipher"}, mode: "pass", calls: 1, cookies: true,
 			cwd: "othertree", onlyPkg: "internal/youtube",
 			want: []string{"SKIP", "no player fixture", "PASS  internal/youtube"}},
@@ -347,7 +357,10 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 			before, _ := os.ReadFile(r.source)
 			beforeSum := sha256.Sum256(before)
 
-			args := []string{r.script, "--no-probe"}
+			args := []string{r.script}
+			if !tc.probe {
+				args = append(args, "--no-probe")
+			}
 			for _, a := range tc.args {
 				args = append(args, strings.ReplaceAll(a, "{tree}", filepath.ToSlash(r.other)))
 			}
@@ -423,6 +436,13 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 				}
 				if tc.name == "pot-accept in another tree" && c["video"] != "aqz-KE-bpKQ" {
 					t.Errorf("pot-accept video = %q", c["video"])
+				}
+				live := "-"
+				if c["pkg"] == "internal/potoken" {
+					live = "aqz-KE-bpKQ"
+				}
+				if c["live"] != live {
+					t.Errorf("%s got the live video %q, want %q", c["pkg"], c["live"], live)
 				}
 			}
 			if left := r.leftovers(); len(left) != 0 {
