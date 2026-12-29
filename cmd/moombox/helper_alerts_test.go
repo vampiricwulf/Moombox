@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -147,10 +148,10 @@ func TestHelperAlertsOneAfterTheOther(t *testing.T) {
 		wantTitles(t, rec, want...)
 		wantOpen(t, path, s.tokens, s.sigs)
 	}
-	for _, c := range rec.Calls() {
-		if got, ok := c.Field("Reason"); ok && c.Title == "YouTube Signatures Failing" && got != "no solver answers" {
-			t.Errorf("the message about signatures gives the reason %q, want its own", got)
-		}
+	// Tokens fail too when signatures begin to, but the message is about signatures only.
+	want2 := []notifications.Field{{Name: "Reason", Value: "no solver answers"}}
+	if calls := rec.Calls(); len(calls) > 1 && !reflect.DeepEqual(calls[1].Fields, want2) {
+		t.Errorf("the message about signatures has the fields %+v, want %+v", calls[1].Fields, want2)
 	}
 }
 
@@ -292,4 +293,110 @@ func TestHelperMessagesComeInTheOrderOfWhatHappens(t *testing.T) {
 	<-made
 	<-failed
 	wantTitles(t, s.Recorder, "YouTube Tokens Working Again", "YouTube Tokens Failing")
+}
+
+// panickySender panics at one of its messages, before it has taken it or after.
+type panickySender struct {
+	*notificationtest.Recorder
+	panicsAt, sent int
+	takesIt        bool
+}
+
+func (s *panickySender) Send(title, text string, kind notifications.NotificationType, fields []notifications.Field, o notifications.SendOptions) {
+	s.sent++
+	if s.sent != s.panicsAt || s.takesIt {
+		s.Recorder.Send(title, text, kind, fields, o)
+	}
+	if s.sent == s.panicsAt {
+		panic("no webhook today")
+	}
+}
+
+// Whoever made a token must not lose it because of a webhook, so a panic ends in the
+// alerter. Nobody knows then whether the message has got out. The operator may hear of a
+// failure twice, but always hears of it, in this run and in the next.
+func TestAPanicInAHelperMessage(t *testing.T) {
+	const (
+		tokensFail, tokensWork = "YouTube Tokens Failing", "YouTube Tokens Working Again"
+		signaturesFail         = "YouTube Signatures Failing"
+	)
+	fail := ythelper.Status{Tokens: helperSays("no answer")}
+	well := ythelper.Status{}
+	for name, c := range map[string]struct {
+		leftOpen    bool // by an earlier run, for tokens
+		panicsAt    int
+		until       func(a *helperAlerts) // the message that panics is the last in it
+		open        [2]bool               // in the file then: tokens, signatures
+		then        func(a *helperAlerts)
+		lost, taken []string // what is sent in all if the message is lost, and if it got out
+	}{
+		"that tokens fail": {
+			panicsAt: 1, until: func(a *helperAlerts) { a.onChange(fail) },
+			then:  func(a *helperAlerts) { a.succeeded(ythelper.Tokens); a.onChange(fail); a.onChange(well) },
+			lost:  []string{tokensFail, tokensWork},
+			taken: []string{tokensFail, tokensFail, tokensWork},
+		},
+		"that tokens fail, and that is over soon": {
+			panicsAt: 1, until: func(a *helperAlerts) { a.onChange(fail) },
+			then:  func(a *helperAlerts) { a.onChange(well); a.onChange(fail) },
+			lost:  []string{tokensWork, tokensFail},
+			taken: []string{tokensFail, tokensWork, tokensFail},
+		},
+		"that they work again": {
+			panicsAt: 2, until: func(a *helperAlerts) { a.onChange(fail); a.onChange(well) },
+			then:  func(a *helperAlerts) { a.succeeded(ythelper.Tokens); a.onChange(fail) },
+			lost:  []string{tokensFail, tokensFail},
+			taken: []string{tokensFail, tokensWork, tokensFail},
+		},
+		"that they work again, after a restart": {
+			leftOpen: true, panicsAt: 1, until: func(a *helperAlerts) { a.succeeded(ythelper.Tokens) },
+			then:  func(a *helperAlerts) { a.succeeded(ythelper.Tokens); a.onChange(fail) },
+			lost:  []string{tokensFail},
+			taken: []string{tokensWork, tokensFail},
+		},
+		"that they work again, while signatures begin to fail": {
+			panicsAt: 2, until: func(a *helperAlerts) {
+				a.onChange(fail)
+				a.onChange(ythelper.Status{Signatures: helperSays("no solver answers")})
+			},
+			open: [2]bool{false, true}, then: func(a *helperAlerts) {},
+			lost:  []string{tokensFail, signaturesFail},
+			taken: []string{tokensFail, tokensWork, signaturesFail},
+		},
+	} {
+		for _, takesIt := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, got out: %v", name, takesIt), func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), openAlertsFileName)
+				if c.leftOpen {
+					first, _ := newTestHelperAlerts(t, path)
+					first.onChange(fail)
+				}
+				s := &panickySender{Recorder: notificationtest.New(), panicsAt: c.panicsAt, takesIt: takesIt}
+				a := newHelperAlerts(s, restart(t, path), &nopLogger{})
+				// returns fails the test if f panics, or does not return.
+				returns := func(what string, f func()) {
+					t.Helper()
+					select {
+					case <-inBackground(t, f):
+					case <-time.After(5 * time.Second):
+						t.Fatalf("%s: it does not return", what)
+					}
+				}
+				returns("the message that panics", func() { c.until(a) })
+				wantOpen(t, path, c.open[0], c.open[1])
+
+				next, rec := newTestHelperAlerts(t, path)
+				next.onChange(fail)
+				wantTitles(t, rec, tokensFail)
+
+				returns("what comes after it", func() { c.then(a) })
+				want := c.lost
+				if takesIt {
+					want = c.taken
+				}
+				wantTitles(t, s.Recorder, want...)
+				returns("stop", a.stop)
+			})
+		}
+	}
 }

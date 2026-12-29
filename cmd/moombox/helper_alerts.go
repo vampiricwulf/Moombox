@@ -54,7 +54,9 @@ type helperAlerts struct {
 }
 
 // helperAlert is one of the two. When it is open and the watch does not call it
-// failing, an earlier run has left it open.
+// failing, an earlier run has left it open. It opens only when its message has been
+// handed over, and closes before the message about its end is. So whatever goes wrong
+// with a message, the operator always hears of a failure, if need be twice.
 type helperAlert struct {
 	open    bool // the operator was told that it fails, and not yet that it works again
 	failing bool // the watch says that it does
@@ -79,20 +81,28 @@ func newHelperAlerts(notify notifications.Sender, state *openAlerts, log interfa
 // onChange takes what the watch says now (ythelper.Watch.OnChange). Most changes are
 // only about the reason or the next check, and then there is nothing to tell.
 func (a *helperAlerts) onChange(st ythelper.Status) {
+	if a.tell(st) {
+		a.save()
+	}
+}
+
+// tell sends what the operator has to hear about a change, and returns whether the file
+// has to be written.
+func (a *helperAlerts) tell(st ythelper.Status) bool {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.stopped {
-		a.mu.Unlock()
-		return
+		return false
 	}
 	tokensBegan, tokensEnded := a.tokens.follow(st.Tokens.Failing)
 	signaturesBegan, signaturesEnded := a.signatures.follow(st.Signatures.Failing)
 	began, ended := helperAbout(tokensBegan, signaturesBegan), helperAbout(tokensEnded, signaturesEnded)
 	a.sendWorking(ended)
-	a.sendFailing(began, st) // what is wrong now comes last
-	a.mu.Unlock()
-	if began != ythelper.WarnNone || ended != ythelper.WarnNone {
-		a.save()
+	if a.sendFailing(began, st) { // what is wrong now comes last
+		a.tokens.open = a.tokens.open || tokensBegan
+		a.signatures.open = a.signatures.open || signaturesBegan
 	}
+	return began != ythelper.WarnNone || ended != ythelper.WarnNone
 }
 
 // follow takes over whether the watch calls it failing, and returns whether the operator
@@ -102,7 +112,7 @@ func (al *helperAlert) follow(failing bool) (began, ended bool) {
 	began = failing && !al.open
 	ended = !failing && al.failing
 	al.failing = failing
-	al.open = (al.open || began) && !ended
+	al.open = al.open && !ended
 	return began, ended
 }
 
@@ -112,20 +122,27 @@ func (al *helperAlert) follow(failing bool) (began, ended bool) {
 // times. An alert of this run is left to the watch, since not every success is one with
 // the player that fails.
 func (a *helperAlerts) succeeded(c ythelper.Capability) {
+	if a.closeEarlier(c) {
+		a.save()
+		a.log.Info("YouTube " + string(c) + " working again; the alert that an earlier run left open is closed")
+	}
+}
+
+// closeEarlier closes the alert about c if an earlier run has left it open, and returns
+// whether it has.
+func (a *helperAlerts) closeEarlier(c ythelper.Capability) bool {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	al := &a.tokens
 	if c == ythelper.Signatures {
 		al = &a.signatures
 	}
 	if a.stopped || !al.open || al.failing {
-		a.mu.Unlock()
-		return
+		return false
 	}
 	al.open = false
 	a.sendWorking(helperAbout(c == ythelper.Tokens, c == ythelper.Signatures))
-	a.mu.Unlock()
-	a.save()
-	a.log.Info("YouTube " + string(c) + " working again; the alert that an earlier run left open is closed")
+	return true
 }
 
 // stop ends all this: when it has returned, nothing is sent any more. What is open stays
@@ -141,11 +158,12 @@ func helperAbout(tokens, signatures bool) ythelper.Warning {
 	return ythelper.Status{Tokens: ythelper.State{Failing: tokens}, Signatures: ythelper.State{Failing: signatures}}.Warning()
 }
 
-// sendFailing sends the message that something begins to fail, if anything does.
-func (a *helperAlerts) sendFailing(about ythelper.Warning, st ythelper.Status) {
+// sendFailing sends the message that something begins to fail, if anything does, and
+// returns whether it has.
+func (a *helperAlerts) sendFailing(about ythelper.Warning, st ythelper.Status) bool {
 	m, ok := helperMessages[about]
 	if !ok {
-		return
+		return false
 	}
 	reason := func(name, text string) notifications.Field {
 		if text == "" {
@@ -162,14 +180,27 @@ func (a *helperAlerts) sendFailing(about ythelper.Warning, st ythelper.Status) {
 	default:
 		fields = append(fields, reason("Reason (tokens)", st.Tokens.Reason), reason("Reason (signatures)", st.Signatures.Reason))
 	}
-	a.notify.Send(m.failing, m.suffers, notifications.TypeError, fields, notifications.SendOptions{Event: "sidecar_down"})
+	return a.send(m.failing, m.suffers, notifications.TypeError, fields, "sidecar_down")
 }
 
 // sendWorking sends the message that something works again, if anything does.
 func (a *helperAlerts) sendWorking(about ythelper.Warning) {
 	if m, ok := helperMessages[about]; ok {
-		a.notify.Send(m.working, m.can, notifications.TypeSuccess, nil, notifications.SendOptions{Event: "sidecar_restored"})
+		a.send(m.working, m.can, notifications.TypeSuccess, nil, "sidecar_restored")
 	}
+}
+
+// send hands a message over, and returns whether that went well. A panic ends here,
+// because succeeded is called by whoever has just made a token, and a webhook must not
+// cost them that. Nobody knows then whether the message has got out.
+func (a *helperAlerts) send(title, text string, kind notifications.NotificationType, fields []notifications.Field, event string) (sent bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			a.log.Error("panic while sending a webhook about the YouTube helper", "title", title, "panic", r)
+		}
+	}()
+	a.notify.Send(title, text, kind, fields, notifications.SendOptions{Event: event})
+	return true
 }
 
 // save writes which alerts are open. It comes after the message, so that a crash
