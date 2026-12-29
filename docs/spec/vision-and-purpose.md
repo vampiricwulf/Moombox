@@ -84,8 +84,8 @@ Beyond the core download workflow:
 - **Terminal UI** — A bubbletea-based TUI provides the same capabilities as the web dashboard: job monitoring, log viewing, channel management, settings, and all operational controls. The TUI uses a chord-based keyboard system for efficient navigation.
 - **Self-Updating** — Moombox checks GitHub releases for new versions, downloads updates, verifies Ed25519 signatures, and performs a three-step binary swap (`.new` -> current -> `.old`). The launcher/supervisor pattern allows graceful restarts after updates.
 - **Cookie Management** — Moombox manages browser cookies for YouTube authentication, supporting automatic extraction from Firefox and Chromium browsers, periodic refresh, and manual import.
-- **BotGuard/PO Token** — Moombox runs YouTube's BotGuard challenge under an embedded Node.js + JSDOM + bgutils-js sidecar (real V8, real DOM) to generate Proof of Origin tokens. The Node binary and JS payload are embedded into the Moombox.exe via `go:embed` and extracted on first launch — users do not need a Node install. A goja-VM path runs when the sidecar is turned off, but its DOM stand-in is too incomplete for BotGuard's program, so it mints no PO tokens; while a configured sidecar is down a mint waits up to a minute for its restart and then fails. Either way PO-token-gated formats are unavailable until the sidecar is back.
-- **Signature Cipher** — Moombox solves YouTube's signature cipher for format URL decryption using AST analysis with regex fallback, maintaining a 10-VM LRU cache keyed by player.js URL.
+- **BotGuard/PO Token** — Moombox makes the Proof of Origin tokens that YouTube asks for. To get one, a script by Google has to run on a page that looks like YouTube's own. It runs in the script worker, a second copy of Moombox that lives only while there is something to do. The page is jsdom, the engine is QuickJS translated to Go, and both are in the program, so users need neither a browser nor a Node install. While tokens cannot be made, the formats that need one are unavailable; Moombox says so and checks again by itself.
+- **Signature Cipher** — Moombox solves YouTube's signature cipher, and the `n` challenge beside it, with YouTube's own video player, which runs in the script worker too. A Go port of yt-dlp's solver prepares the player for that, and yt-dlp's solver itself is the safety net for what the port cannot do yet. Prepared players are kept on disk.
 
 ## What Moombox Is NOT
 
@@ -104,7 +104,7 @@ This point deserves emphasis because it is a common source of confusion. Moombox
 
 - Implements YouTube's Innertube Player API directly (multiple client types, format selection, auth handling).
 - Implements YouTube's DASH and HLS manifest parsing and segment download.
-- Implements YouTube's BotGuard challenge/response flow primarily via an embedded Node.js + JSDOM sidecar (real V8 engine), with a Goja-VM fallback path.
+- Implements YouTube's BotGuard challenge/response flow around Google's own script, which runs on jsdom in the script worker. The main program makes every request in it.
 - Implements YouTube's signature cipher solving using AST analysis of player.js.
 - Implements Twitch's GQL API for stream discovery and HLS playlist retrieval.
 - Implements Twitch IRC for live chat capture.
@@ -116,7 +116,7 @@ It tracks upstream changes in three reference repositories for awareness:
 - **BgUtils** — BotGuard protocol changes, PO token generation flow.
 - **ejs** — External JS cipher solving strategies.
 
-When upstream changes are relevant (e.g., YouTube changes their API, Twitch rotates their GQL schema), Moombox adapts the solutions independently to fit its Go architecture. It does not copy-paste Python or JavaScript code — it understands the change and reimplements it.
+When upstream changes are relevant (e.g., YouTube changes their API, Twitch rotates their GQL schema), Moombox adapts the solutions independently to fit its Go architecture. It does not copy-paste Python or JavaScript code — it understands the change and reimplements it. The one exception is ejs, which Moombox also carries unchanged, as the safety net behind its Go port.
 
 ## Design Heritage
 
