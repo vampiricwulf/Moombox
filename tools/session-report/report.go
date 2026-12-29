@@ -25,15 +25,17 @@ type report struct {
 	seen   bool // whether the helper that made them was in sight; without that helped says nothing
 
 	wrong []string // what went wrong
+	log   string   // where the program's own words are
 }
 
 // phase is a part of the session.
 type phase struct {
-	name   string
-	took   time.Duration
-	status string // of its download
-	tokens int    // how many were made
-	figures
+	name    string
+	took    time.Duration
+	status  string // of its download
+	tokens  int    // how many were made
+	samples []sample
+	figures // from the samples
 }
 
 // isIdle reports whether nothing is asked of the program, and nothing has been for a
@@ -44,7 +46,7 @@ func (p *phase) isIdle() bool { return strings.HasPrefix(p.name, "idle") }
 // are no measurement.
 func (r *report) add(p phase, samples []sample) error {
 	if len(samples) > 0 {
-		p.figures = summarize(samples)
+		p.samples, p.figures = samples, summarize(samples)
 		r.phases = append(r.phases, p)
 	}
 	if p.tokens > 0 {
@@ -166,10 +168,10 @@ func (r *report) targets() []target {
 // print writes the report and reports whether everything is as it should be.
 func (r *report) print(out io.Writer) (ok bool) {
 	if len(r.phases) > 0 {
-		fmt.Fprintf(out, "Memory in MB (%s): the median and the highest of %d samples a second\n\n", memoryKind, samplesPerSecond)
-		fmt.Fprintf(out, "%-24s%8s%16s%16s%16s%16s\n", "", "seconds", "Moombox", "helper", "both", "FFmpeg")
+		fmt.Fprintf(out, "Memory in MB (%s): the median and the highest of the samples, of which there should be %d a second\n\n", memoryKind, samplesPerSecond)
+		fmt.Fprintf(out, "%-24s%8s%8s%16s%16s%16s%16s\n", "", "seconds", "samples", "Moombox", "helper", "both", "FFmpeg")
 		for _, p := range r.phases {
-			fmt.Fprintf(out, "%-24s%8.1f", p.name, p.took.Seconds())
+			fmt.Fprintf(out, "%-24s%8.1f%8d", p.name, p.took.Seconds(), len(p.samples))
 			for _, s := range []spread{p.main, p.helper, p.both, p.ffmpeg} {
 				fmt.Fprintf(out, "%8s%8s", memoryMB.text(s.median, 1), memoryMB.text(s.highest, 1))
 			}
@@ -215,12 +217,14 @@ func (r *report) print(out io.Writer) (ok bool) {
 		fmt.Fprintln(out, line)
 		ok = ok && t.verdict() != fail
 	}
+	r.printSteps(out)
 
 	if len(r.wrong) > 0 {
 		fmt.Fprint(out, "\nWent wrong\n\n")
 		for _, wrong := range r.wrong {
 			fmt.Fprintln(out, wrong)
 		}
+		fmt.Fprintf(out, "\nWhat the program itself says is in %s.\n", r.log)
 	}
 	return ok && len(r.wrong) == 0
 }

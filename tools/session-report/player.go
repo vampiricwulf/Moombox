@@ -42,10 +42,22 @@ func (r *report) timePlayers(ctx context.Context, s *stage, file string) {
 // errNoWorker is no fault: the program is from before the script worker.
 var errNoWorker = errors.New("the program has no script worker")
 
+var errNoHello = errors.New("the script worker says no hello")
+
+// refused reports whether the program is from before the script worker. Such a one says
+// first of all that it does not know the argument.
+func (s *stage) refused() bool {
+	const refusal = "flag provided but not defined: " + wire.Arg
+	first := make([]byte, len(refusal))
+	s.log.ReadAt(first, 0)
+	return string(first) == refusal
+}
+
 // coldStart starts a script worker and has it answer one n. code is the compiled player.
 // Without it the worker has to make it from js. It is returned.
 func (s *stage) coldStart(ctx context.Context, js, code []byte) (took time.Duration, _ []byte, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute) // longer than the worker's own limits
+	late := fmt.Errorf("the script worker has not answered within %v, and was ended", lengths.player)
+	ctx, cancel := context.WithTimeoutCause(ctx, lengths.player, late)
 	defer cancel()
 	cmd := s.command(ctx, wire.Arg, wire.Protocol)
 	in, err := cmd.StdinPipe()
@@ -64,8 +76,16 @@ func (s *stage) coldStart(ctx context.Context, js, code []byte) (took time.Durat
 	took = time.Since(begin)
 	in.Close() // that ends the worker
 	time.AfterFunc(5*time.Second, cancel)
-	if ended := cmd.Wait(); err == nil && ended != nil {
+	ended := cmd.Wait()
+	switch {
+	case context.Cause(ctx) == late:
+		err = late
+	case err == errNoHello && s.refused():
+		err = errNoWorker
+	case err == nil && ended != nil:
 		err = fmt.Errorf("the script worker ended with: %w", ended)
+	case ended != nil:
+		err = fmt.Errorf("%w (%v)", err, ended)
 	}
 	return took, code, err
 }
@@ -74,10 +94,10 @@ func (s *stage) coldStart(ctx context.Context, js, code []byte) (took time.Durat
 func solve(in io.Writer, out *bufio.Reader, js, code []byte) ([]byte, error) {
 	hello, err := wire.Read(out)
 	if err != nil || hello.Hello == nil {
-		return nil, errNoWorker
+		return nil, errNoHello
 	}
 	if theirs := hello.Hello.Protocol; theirs != wire.Protocol {
-		return nil, fmt.Errorf("the script worker speaks protocol %.10q, this tool %q", theirs, wire.Protocol)
+		return nil, fmt.Errorf("the script worker speaks protocol %.40q, this tool %q", theirs, wire.Protocol)
 	}
 	id := int64(0)
 	ask := func(op string, body any, files ...[]byte) (wire.Message, error) {
