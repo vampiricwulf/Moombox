@@ -448,8 +448,12 @@ of the video that needs neither a token nor the player JavaScript, Moombox
 records that one: for a VOD it looks the video up again without cookies; a
 live capture falls back to formats that need neither, and if there are none,
 to the live HLS playlist (recorded from the live edge). Some qualities may be
-missing then. If there is no such copy, the job fails. It stays in `Error`
-until you [start it again](jobs.md#error).
+missing then.
+
+If there is no such copy, the job fails and stays in `Error`. Once the warning
+has gone, **Resume** keeps what was already recorded and continues, for example
+with a stream that still runs. **Reinitialize** discards it and starts over, so
+use that only if nothing was recorded (see [Jobs](jobs.md#error)).
 
 If the helper cannot be started at all, a download first waits up to a minute
 for it. The job's log says which path it took and why.
@@ -507,12 +511,12 @@ a player script that cannot be downloaded — Moombox drops every format that
 needs them and uses the ones that do not (log line *the player's JS challenges
 cannot be solved — dropping every format that needs them*). For a live capture
 that means the formats that need no player JavaScript, recorded from the
-start, or failing those, the live HLS playlist. A job for which nothing is
-left ends in `Error`. If this happens in the middle of a live recording, the
-part so far is kept as its own file and recording continues in a new part on
-the fallback path. While it lasts, new jobs prefer formats that need no player
-JavaScript from the outset, and the job's log warns that some formats may be
-missing.
+start, or failing those, the live HLS playlist. If this happens in the middle
+of a live recording, the part so far is kept as its own file and recording
+continues in a new part on the fallback path. A job for which no format is
+left ends in `Error`. As long as the challenges cannot be solved, new jobs
+prefer formats that need no player JavaScript from the outset, and the job's
+log warns that some formats may be missing.
 
 !!! tip
     A new YouTube player version can occasionally break challenge solving

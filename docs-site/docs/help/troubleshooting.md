@@ -450,8 +450,12 @@ the same name arrives:
 Moombox has then failed three times in a row to make the PO tokens YouTube
 asks for, or to solve YouTube's signatures. Where YouTube offers a copy of a
 video that needs neither, Moombox records that one. Where it does not, the job
-fails. It stays in `Error`, so start it again once the warning has gone; see
-[A job ended in `Error`](#a-job-ended-in-error).
+fails and stays in `Error`.
+
+Once the warning has gone, **Resume** keeps what such a job had already
+recorded and continues, for example with a stream that still runs.
+**Reinitialize** discards it and starts over, so use that only if nothing was
+recorded. See [A job ended in `Error`](#a-job-ended-in-error).
 
 Moombox checks again by itself, every 5 minutes and, after the first hour,
 every 30 minutes, and takes the warning back when it works again. If the
@@ -633,9 +637,9 @@ See [Notifications](../guide/notifications.md).
   killed.
 - The [YouTube helper](../guide/youtube.md#po-tokens-and-the-youtube-helper),
   which shows up as one more `moombox` process, takes memory only while it
-  runs: 170 to 230 MB for some seconds when yt-dlp's own solver has to prepare
-  a player, and less otherwise. It ends about 30 seconds after its last task,
-  and all of its memory goes with it.
+  runs: some tens of MB, and 170 to 230 MB for some seconds when yt-dlp's own
+  solver has to prepare a player. It ends about 30 seconds after its last
+  task, and all of its memory goes with it.
 - Each download may hold out-of-order segments in memory while one segment
   is retried, up to
   [`reorder_buffer_mb`](../configuration/downloader.md#downloaderreorder_buffer_mb)

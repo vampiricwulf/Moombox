@@ -390,7 +390,7 @@ extra requests and disk space.
 download_chat = false
 ```
 
-## Stalls and interruptions (YouTube livestreams)
+## Stalls and interruptions (YouTube)
 
 ### `downloader.maximum_timeout`
 

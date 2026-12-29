@@ -169,7 +169,8 @@ disk_critical_percent = 92
 
 ## Memory
 
-There is one limit, for Moombox itself. Its default sits above normal
+There is one limit, for Moombox itself. What Moombox takes grows with the
+number and the quality of the downloads. The default sits above normal
 steady-state use (around 240 MB with downloads running), so it only acts on
 real growth. Moombox logs a memory line every two minutes at `DEBUG` level,
 which is the easiest way to see where you stand before changing anything.
@@ -178,8 +179,9 @@ The [YouTube helper](../guide/youtube.md#po-tokens-and-the-youtube-helper), whic
 Moombox starts for moments to run YouTube's scripts, has fixed limits of its
 own and no settings. As rough figures:
 
-- In an ordinary session with one download at a time, Moombox and its helper
-  together take about 100 MB at the most.
+- While it runs, it usually adds some tens of MB. In a measured session with
+  one small download at a time (360p), Moombox and its helper together peaked
+  at about 100 MB.
 - When yt-dlp's own solver has to prepare a player, the helper takes 170 to
   230 MB for some seconds, and longer on a small board.
 - When the helper ends, all of its memory goes with it.
