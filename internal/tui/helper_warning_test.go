@@ -14,8 +14,8 @@ import (
 // abbreviates and the counters go (the rule TestStatusBarAlertsOutliveCounters
 // pins for OFFLINE), and the compact layout's status line shows it too.
 //
-// The runs are compared with their neighbours and colours: a cookie badge
-// reads "YT" as well, so that text alone would not tell which one is drawn.
+// The runs are compared with their neighbours and colours, since the chip's
+// place and its red are part of that.
 //
 // Mutants: a chip dropped when narrow, or drawn while all is well; two of the
 // labels swapped; the full label kept at tierTight.
@@ -39,8 +39,8 @@ func TestStatusBarWarnsOfTheYouTubeHelper(t *testing.T) {
 			"OFF SIG "},
 		{ythelper.WarnBoth,
 			red("OFFLINE") + " " + red("HELPER DOWN") + " " + yellow("12 selected"),
-			red("OFF") + " " + red("YT") + " " + green("D:45%"),
-			"OFF YT "},
+			red("OFF") + " " + red("HLP") + " " + green("D:45%"),
+			"OFF HLP "},
 	} {
 		t.Run(cmp.Or(string(tc.warning), "none"), func(t *testing.T) {
 			m := busyStatusBar()

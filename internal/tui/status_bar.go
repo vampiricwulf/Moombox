@@ -727,7 +727,8 @@ func helperWarningLabel(w ythelper.Warning, t barTier) string {
 	case ythelper.WarnSignatures:
 		full, short = "SIGS FAILING", "SIG"
 	case ythelper.WarnBoth:
-		full, short = "HELPER DOWN", "YT"
+		// Not "YT": in red that is the badge for rejected YouTube cookies.
+		full, short = "HELPER DOWN", "HLP"
 	}
 	if t >= tierTight {
 		return short
