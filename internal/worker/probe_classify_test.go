@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 
+	"github.com/vampiricwulf/Moombox/internal/cipher"
 	"github.com/vampiricwulf/Moombox/internal/youtube"
 )
 
@@ -183,7 +186,18 @@ func TestApplyProbeError(t *testing.T) {
 // error is itself a net.Error) and dropping the io.EOF arm (an EOF's text
 // always carries the "eof" token) change no verdict; both stay as the
 // structured statement of what the string fallback only approximates.
+//
+// The player's file is fetched for a download, whose setup waits an outage out
+// (waitOutSetupOutage). Its error names no address (httpx.Plain), so only its
+// type says that the connection failed. The two rows are package cipher's own
+// errors.
 func TestProbeVoteOnlyTransportFailuresVoteDown(t *testing.T) {
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	_, noPlayer := cipher.FetchPlayerSTS(t.Context(), gone.URL+"/s/player/abcdef12/base.js")
+	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer busy.Close()
+	_, refusedPlayer := cipher.FetchPlayerSTS(t.Context(), busy.URL+"/s/player/abcdef12/base.js")
 	dial := &url.Error{Op: "Post", URL: "https://gql.twitch.tv/gql", Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "gql.twitch.tv"}}}
 	cases := []struct {
 		name string
@@ -198,6 +212,7 @@ func TestProbeVoteOnlyTransportFailuresVoteDown(t *testing.T) {
 		{"a transport error with no token in its text", &net.OpError{Op: "read", Net: "tcp", Err: errors.New("wsarecv: an established connection was aborted by the software in your host machine")}, reportFailure},
 		{"request deadline", context.DeadlineExceeded, reportFailure},
 		{"cut mid-response", fmt.Errorf("read body: %w", io.ErrUnexpectedEOF), reportFailure},
+		{"a setup that cannot fetch the player", fmt.Errorf("%w: %w", errDownloadSetup, fmt.Errorf("resolve video URL: %w", noPlayer)), reportFailure},
 		{"flattened dial timeout", errors.New("dial tcp 142.250.0.1:443: i/o timeout"), reportFailure},
 		{"flattened unreachable", errors.New("dial tcp: lookup www.youtube.com: network is unreachable"), reportFailure},
 
@@ -223,6 +238,7 @@ func TestProbeVoteOnlyTransportFailuresVoteDown(t *testing.T) {
 		{"cancelled", context.Canceled, reportNone},
 		{"a dial cancelled by the caller", &url.Error{Op: "Get", URL: "https://x", Err: &net.OpError{Op: "dial", Net: "tcp", Err: context.Canceled}}, reportNone},
 		{"unknown", errors.New("something weird happened"), reportNone},
+		{"an answer in the player's place", fmt.Errorf("%w: %w", errDownloadSetup, refusedPlayer), reportNone},
 		{"a playability verdict", errors.New("LOGIN_REQUIRED: Sign in to confirm your age"), reportNone},
 		{"body-only timeout token", errors.New("player response unusable — upstream timeout"), reportNone},
 	}

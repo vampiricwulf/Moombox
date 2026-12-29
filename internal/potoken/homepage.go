@@ -3,17 +3,16 @@ package potoken
 import (
 	"bytes"
 	"context"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"runtime/debug"
 	"strings"
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/botguard"
+	"github.com/vampiricwulf/Moombox/internal/httpx"
 )
 
 const (
@@ -238,9 +237,8 @@ type request struct {
 
 // fetch makes a request and returns what comes. Only status 200 counts.
 //
-// Its errors are for an operator to read. They wrap nothing that net/http says: that has
-// addresses in it, and a time limit in it would look like the end of ctx. When that has
-// ended, the caller has to notice it, because the error does not say so.
+// Its errors are for an operator to read (httpx.Plain). When ctx has ended, the caller has to
+// notice it, because the error does not say so.
 func (m *Maker) fetch(ctx context.Context, r request) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.time)
 	defer cancel()
@@ -250,7 +248,7 @@ func (m *Maker) fetch(ctx context.Context, r request) ([]byte, error) {
 	}
 	req, err := http.NewRequestWithContext(ctx, method, r.url, bytes.NewReader(r.body))
 	if err != nil {
-		return nil, plain(err)
+		return nil, httpx.Plain(err)
 	}
 	req.Header.Set("User-Agent", userAgent)
 	for name, value := range r.header {
@@ -260,7 +258,7 @@ func (m *Maker) fetch(ctx context.Context, r request) ([]byte, error) {
 		if ctx.Err() != nil {
 			return fmt.Errorf("no answer within %.2g s", r.time.Seconds())
 		}
-		return plain(err)
+		return httpx.Plain(err)
 	}
 	resp, err := m.client.Do(req)
 	if err != nil {
@@ -299,32 +297,4 @@ func refusal(resp *http.Response) error {
 	default:
 		return fmt.Errorf("it redirects to %q", to.Hostname())
 	}
-}
-
-// plain says in a few words why a connection failed. The whole text of such an error has the
-// address in it that was asked for, and often those of this PC and of its proxy. The cause
-// at the bottom of it mostly has none. These kinds can have one.
-func plain(err error) error {
-	if _, ok := errors.AsType[*net.DNSError](err); ok {
-		return errors.New("its name cannot be looked up")
-	}
-	if e, ok := errors.AsType[*net.AddrError](err); ok {
-		return errors.New(e.Err)
-	}
-	if _, ok := errors.AsType[x509.HostnameError](err); ok {
-		return errors.New("the certificate is for another name")
-	}
-	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
-		return errors.New("the certificate is signed by an unknown authority")
-	}
-	if e, ok := errors.AsType[x509.CertificateInvalidError](err); ok {
-		if e.Reason != x509.Expired { // the detail of that is what time it is, and shows a wrong clock
-			e.Detail = ""
-		}
-		return errors.New(strings.TrimSuffix(e.Error(), ": "))
-	}
-	for errors.Unwrap(err) != nil {
-		err = errors.Unwrap(err)
-	}
-	return errors.New(err.Error())
 }
