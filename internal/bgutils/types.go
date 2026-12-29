@@ -21,8 +21,10 @@ type SessionData struct {
 // under way: the recovery from a 403 calls them within its own time limit, and a
 // caller that waits for another's mint asks CanStart again and again.
 type TokenMaker interface {
-	// Mint makes a token that is good for binding. fresh asks for one from a new
-	// BotGuard run.
+	// Mint makes a token that is good for binding. fresh asks for one from a
+	// BotGuard run that began after the call. It need not be a run of its own:
+	// callers whose links are refused in the same moment share one, because each
+	// has 45 s at most and would otherwise wait for the runs of all the others.
 	Mint(ctx context.Context, binding string, fresh bool) (string, error)
 	LinkRefused()      // what the last tokens were made from counts as used up
 	Drop()             // the page and its integrity token go, nothing else
