@@ -82,6 +82,8 @@ func TestPlain(t *testing.T) {
 		"redirects without end":   {get(t, &http.Client{}, circle.URL), "10 redirects", false},
 		"an address that is none": {onlyErr(http.NewRequest(http.MethodGet, "https://www.youtube.com:80:80/player.js", nil)), "invalid port", false},
 		"the caller has left":     {&url.Error{Op: "Get", URL: "https://www.youtube.com/player.js", Err: context.Canceled}, "canceled", false},
+		"the caller has left while it was dialled": {&url.Error{Op: "Get", URL: "https://www.youtube.com/player.js",
+			Err: &net.OpError{Op: "dial", Net: "tcp", Addr: youtube, Err: context.Canceled}}, "canceled", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := Plain(c.err)

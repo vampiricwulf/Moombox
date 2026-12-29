@@ -33,6 +33,9 @@ func Plain(err error) error {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		failed = true
 	}
+	if errors.Is(err, context.Canceled) {
+		failed = false // the caller has left, which says nothing about the connection
+	}
 	if !failed {
 		return errors.New(reason(err))
 	}
