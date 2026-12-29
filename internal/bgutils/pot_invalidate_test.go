@@ -20,17 +20,24 @@ func mustMint(t *testing.T, pp *PotProvider, bindings ...string) {
 }
 
 // InvalidateCaches lets everything go, on both sides: no finished token is handed out
-// again, and the maker drops what it makes new ones with.
+// again, and the maker drops what it makes new ones with. Cleanup does the same.
 //
 // Mutants: the finished tokens kept (no second mint); the maker not told.
 func TestInvalidateCachesReachesTheMaker(t *testing.T) {
-	maker := &fakeMaker{}
-	pp := NewPotProvider(maker, &testLogger{})
-	mustMint(t, pp, "a", "b")
-	pp.InvalidateCaches()
-	mustMint(t, pp, "a", "b")
-	if got, want := maker.told(), []string{"mint a", "mint b", "drop", "mint a", "mint b"}; !slices.Equal(got, want) {
-		t.Errorf("the maker was told %q, want %q", got, want)
+	for name, letGo := range map[string]func(*PotProvider){
+		"InvalidateCaches": (*PotProvider).InvalidateCaches,
+		"Cleanup":          (*PotProvider).Cleanup,
+	} {
+		t.Run(name, func(t *testing.T) {
+			maker := &fakeMaker{}
+			pp := NewPotProvider(maker, &testLogger{})
+			mustMint(t, pp, "a", "b")
+			letGo(pp)
+			mustMint(t, pp, "a", "b")
+			if got, want := maker.told(), []string{"mint a", "mint b", "drop", "mint a", "mint b"}; !slices.Equal(got, want) {
+				t.Errorf("the maker was told %q, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -87,7 +94,8 @@ func TestCleanupStartsNothing(t *testing.T) {
 // being told, when it still holds the old minter.
 //
 // Mutants: one of the three not moving cacheGen (its rows hand out token-1 again);
-// cacheGen moved before the maker is told (the "slips in" rows do).
+// cacheGen moved before the maker is told (the "slips in" rows do); the maker told with
+// the provider's lock held (they hang, because nobody can ask in the meantime).
 func TestATokenFromBeforeIsHandedOutButNotKept(t *testing.T) {
 	for name, letGo := range map[string]func(*PotProvider){
 		"LinkRefused":               (*PotProvider).LinkRefused,
