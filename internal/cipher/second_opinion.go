@@ -91,6 +91,7 @@ func (s *WorkerSolver) LinkRefused(playerURL string) {
 	defer s.mu.Unlock()
 	for _, slot := range p.slots {
 		slot.doubt()
+		slot.linkRefused = slot.doubted
 	}
 	clear(p.noPattern)
 

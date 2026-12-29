@@ -129,6 +129,35 @@ func TestARefusedLinkKeepsThePlayer(t *testing.T) {
 	})
 }
 
+// YouTube's servers do not agree about dates. An old script can come under the date of the
+// new one, and that would confirm it for ever. After a refused link YouTube has to send the
+// script. It has 3 MB, so that is not for every link.
+func TestAScriptUnderTheWrongDate(t *testing.T) {
+	inSolverWorld(t, func(t *testing.T, w *solverWorld) {
+		w.failing(ejsAgrees)
+		w.oneDate = true
+		w.wantN(t, "at first", "port main#1")
+		w.youTubeChanges(VariantMain)
+		time.Sleep(time.Hour)
+		w.linkRefused()
+		w.wantN(t, "after a refused link", "port main#2")
+		for range 12 {
+			time.Sleep(10 * time.Minute)
+			w.linkRefused()
+			w.wantN(t, "after another one", "port main#2")
+		}
+		whole := 0
+		for _, n := range w.notes {
+			if n.doing == "recheck" && n.challenge == "" {
+				whole++
+			}
+		}
+		if whole != 3 {
+			t.Errorf("YouTube had to send the script %d times in two hours, want 3", whole)
+		}
+	})
+}
+
 // Ten links that are refused within a second are one event.
 func TestManyRefusedLinks(t *testing.T) {
 	inSolverWorld(t, func(t *testing.T, w *solverWorld) {

@@ -29,7 +29,7 @@ type playerFiles interface {
 	PlayerBody(ctx context.Context, playerID, variant string) (PlayerBody, error)
 	Recheck(ctx context.Context, playerID, variant string, b PlayerBody) (changed bool, err error)
 	sigSpec(playerID string, length int) ([]int, bool)
-	putSigSpec(playerID string, length int, spec []int)
+	putSigSpec(playerID string, length int, spec []int) // an empty one is none
 }
 
 const (
@@ -49,6 +49,10 @@ const (
 	// solverOneEvent is how long before a doubt YouTube's word still counts. Ten links that
 	// are refused within a second are one event.
 	solverOneEvent = time.Minute
+
+	// solverWhole is how long after YouTube had to send a script no other refused link makes
+	// it do so again. It has 3 MB.
+	solverWhole = time.Hour
 
 	// solverPlayers is how many players are remembered. YouTube uses a handful at a time.
 	solverPlayers = 32
@@ -734,11 +738,16 @@ func (s *WorkerSolver) learn(ctx context.Context, one *oneSolve, answer string) 
 			// A pattern does not say where it is from. One of an old script would stay
 			// beside the new one, and one of a player that answers wrongly would outlive it.
 			slot := p.slots[one.by.way.variant()]
-			s.mu.Lock()
-			trusted := !slot.isOld(one.by.body) && !slot.doubted && p.works[opinionWork] == nil && one.by.way >= p.first
-			s.mu.Unlock()
-			if trusted {
+			trusted := func() bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return !slot.isOld(one.by.body) && !slot.doubted && p.works[opinionWork] == nil && one.by.way >= p.first
+			}
+			if trusted() {
 				s.files.putSigSpec(p.id, len(in), spec)
+				if !trusted() { // the patterns may have been dropped before this one came
+					s.files.putSigSpec(p.id, len(in), nil)
+				}
 			}
 			again = true // when it is dropped
 		}

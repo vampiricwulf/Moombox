@@ -192,6 +192,9 @@ type playerSlot struct {
 	checked time.Time     // when YouTube last said so
 	doubted bool          // something has spoken against it since
 	port    *portAnswers  // what the port's version of it has answered; nil for nothing, and when ejs's is there
+
+	linkRefused bool      // that was a refused link, and YouTube has not been asked since
+	whole       time.Time // when YouTube last had to send the script (see recheck)
 }
 
 // isOld reports whether a script is one that YouTube has replaced.

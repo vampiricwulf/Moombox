@@ -39,8 +39,9 @@ type solverWorld struct {
 	mu      sync.Mutex
 	notes   []solverNote
 	scripts map[string]int           // the numbers of YouTube's scripts, which begin with 1
+	oneDate bool                     // YouTube gives all versions of a script the same date
 	late    int                      // so many fetches of the main script have begun before its last change and end with the one before
-	cached  map[string]string        // the digest of each player's main script in the files' cache
+	cached  map[string]PlayerBody    // each player's main script in the files' cache
 	told    map[string]string        // the one that the solver was told of since the start
 	loaded  []string                 // the names of the players in the worker; the one used longest ago comes first
 	names   map[string]string        // what each name has ever stood for
@@ -108,7 +109,7 @@ func newSolverWorld(dir string, patterns solverPatterns) *solverWorld {
 		patterns: patterns,
 		turn:     make(chan struct{}, 1),
 		scripts:  map[string]int{VariantMain: 1, VariantTV: 1},
-		cached:   map[string]string{},
+		cached:   map[string]PlayerBody{},
 		told:     map[string]string{},
 		names:    map[string]string{},
 		gone:     make(chan struct{}),
@@ -378,14 +379,19 @@ func (w *solverWorld) script(playerID, variant string) PlayerBody {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	js := fmt.Sprintf("%s#%d", variant, w.scripts[variant])
+	date := "the day of " + js
+	if w.oneDate {
+		date = "the same day"
+	}
 	return PlayerBody{
 		JS:           js,
 		URL:          variantURL(playerID, variant),
-		LastModified: "the day of " + js,
+		LastModified: date,
 		SHA256:       fmt.Sprintf("%x", sha256.Sum256([]byte(js))),
 	}
 }
 
+// PlayerBody has YouTube confirm the main script in the cache, which goes by its date.
 func (w *solverWorld) PlayerBody(_ context.Context, playerID, variant string) (PlayerBody, error) {
 	if err := w.note("fetch", variant, ""); err != nil {
 		return PlayerBody{}, err
@@ -395,6 +401,11 @@ func (w *solverWorld) PlayerBody(_ context.Context, playerID, variant string) (P
 		if old, late := w.isLate(playerID); late {
 			return old, nil
 		}
+		w.mu.Lock()
+		if cached := w.cached[playerID]; cached.LastModified == b.LastModified {
+			b = cached
+		}
+		w.mu.Unlock()
 		w.filesGet(playerID, b)
 	}
 	return b, w.note("arrive", variant, "")
@@ -420,12 +431,13 @@ func (w *solverWorld) isLate(playerID string) (old PlayerBody, late bool) {
 	return old, true
 }
 
+// Recheck notes the date that the question carries. If there is one, only that counts.
 func (w *solverWorld) Recheck(_ context.Context, playerID, variant string, b PlayerBody) (bool, error) {
-	if err := w.note("recheck", variant, ""); err != nil {
+	if err := w.note("recheck", variant, b.LastModified); err != nil {
 		return false, err
 	}
 	now := w.script(playerID, variant)
-	if now.SHA256 == b.SHA256 {
+	if now.SHA256 == b.SHA256 || b.LastModified != "" && b.LastModified == now.LastModified {
 		return false, nil
 	}
 	if variant == VariantMain {
@@ -440,9 +452,9 @@ func (w *solverWorld) Recheck(_ context.Context, playerID, variant string, b Pla
 // and also of the first one after a start.
 func (w *solverWorld) filesGet(playerID string, b PlayerBody) {
 	w.mu.Lock()
-	before := w.cached[playerID]
+	before := w.cached[playerID].SHA256
 	news := w.told[playerID] != b.SHA256
-	w.cached[playerID], w.told[playerID] = b.SHA256, b.SHA256
+	w.cached[playerID], w.told[playerID] = b, b.SHA256
 	w.mu.Unlock()
 	if before != "" && before != b.SHA256 {
 		w.patterns.drop(playerID)
@@ -473,11 +485,9 @@ func (w *solverWorld) putSigSpec(playerID string, length int, spec []int) {
 type solverSpecs struct{ m sync.Map }
 
 func (s *solverSpecs) sigSpec(playerID string, length int) ([]int, bool) {
-	spec, ok := s.m.Load(fmt.Sprint(playerID, length))
-	if !ok {
-		return nil, false
-	}
-	return spec.([]int), true
+	spec, _ := s.m.Load(fmt.Sprint(playerID, length))
+	pattern, _ := spec.([]int)
+	return pattern, len(pattern) > 0
 }
 
 func (s *solverSpecs) putSigSpec(playerID string, length int, spec []int) {

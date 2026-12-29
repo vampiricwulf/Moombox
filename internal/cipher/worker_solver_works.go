@@ -315,8 +315,19 @@ func (s *WorkerSolver) refuse(p *solverPlayer, f *wayFailed, body PlayerBody) er
 
 // recheck asks YouTube whether the script that c is made of is still the current one. If
 // it is not, the port gets the new one at once, whether or not somebody waits for it.
+//
+// The question carries the script's date, and YouTube's servers do not agree about those.
+// An old script can have the date of the new one, and is confirmed by it for ever. So after
+// a refused link YouTube has to send the script, and its bytes are compared.
 func (s *WorkerSolver) recheck(p *solverPlayer, c *loadedPlayer) error {
 	variant := c.way.variant()
+	slot, body := p.slots[variant], c.body
+	s.mu.Lock()
+	if slot.linkRefused && !recently(slot.whole, solverWhole) {
+		body.LastModified, slot.whole = "", wallClock()
+	}
+	slot.linkRefused = false
+	s.mu.Unlock()
 	answered := false
 	defer func() { // also when the question ends with a panic
 		if !answered {
@@ -325,7 +336,7 @@ func (s *WorkerSolver) recheck(p *solverPlayer, c *loadedPlayer) error {
 			p.unreachable = wallClock()
 		}
 	}()
-	changed, err := s.files.Recheck(context.Background(), p.id, variant, c.body)
+	changed, err := s.files.Recheck(context.Background(), p.id, variant, body)
 	now := wallClock()
 	if err != nil {
 		s.logger.Debug("cipher: YouTube could not be asked whether a player's script has changed", "playerID", p.id, "script", variant)
@@ -333,7 +344,6 @@ func (s *WorkerSolver) recheck(p *solverPlayer, c *loadedPlayer) error {
 	}
 	answered = true
 	s.logger.Debug("cipher: asked YouTube whether a player's script has changed", "playerID", p.id, "script", variant, "changed", changed)
-	slot := p.slots[variant]
 	s.mu.Lock()
 	old := slot.isOld(c.body) // somebody has told of another one meanwhile
 	switch {
