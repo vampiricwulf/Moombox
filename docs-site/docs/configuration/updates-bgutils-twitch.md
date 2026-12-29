@@ -1,12 +1,9 @@
-# Updates, BotGuard and Twitch
+# Updates and Twitch
 
-This page covers three short sections:
+This page covers two short sections:
 
 - `[updates]` controls the automatic check for new Moombox releases. It also
   holds three values Moombox writes for its own bookkeeping.
-- `[bgutils]` switches the BotGuard sidecar on or off. The sidecar is an
-  embedded Node.js process that mints YouTube PO tokens and solves YouTube's
-  signature cipher.
 - `[twitch]` lets you replace the Client-ID that Moombox sends to Twitch.
 
 ```toml
@@ -17,25 +14,21 @@ auto_check_updates = true
 # last_failure_marker_seen = "..."
 # skipped_version = "vx.y.z"
 
-[bgutils]
-use_sidecar = true
-
 [twitch]
 client_id = ""
 ```
 
+The `[bgutils]` section of older versions is gone; see
+[Retired keys](index.md#retired-keys).
+
 !!! info "When changes take effect"
-    `auto_check_updates` applies without a restart. `use_sidecar` and
-    `client_id` are read once at startup: both UIs mark them **Requires
-    restart**. You can restart from **Settings → System → Restart Moombox** in
-    the dashboard.
+    `auto_check_updates` applies without a restart. `client_id` is read once
+    at startup: both UIs mark it **Requires restart**. You can restart from
+    **Settings → System → Restart Moombox** in the dashboard.
 
     If you edit `config.toml` by hand, Moombox reads it at the next start.
     Stop Moombox first: an edit made while it runs is not picked up, and the
     next save from either UI writes the running settings back over it.
-
-If an older `config.toml` has no `[bgutils]` section, Moombox writes it with
-its default on the first start after the upgrade.
 
 ## Updates
 
@@ -137,8 +130,6 @@ skipped so automatic checks stop offering it.
 A manual check (**Check Now** in the dashboard) ignores the skip and offers the
 release again, which is how you retry a skipped or rolled-back release. Only
 the most recent skip is remembered.
-
-## BotGuard
 
 ### `bgutils.use_sidecar`
 

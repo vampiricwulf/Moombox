@@ -259,7 +259,9 @@ The right half shows alerts and figures:
 | Indicator | Meaning |
 |---|---|
 | `OFFLINE` (red) | Moombox has lost internet connectivity. |
-| `SIDECAR DOWN` (red) | The BotGuard sidecar is not running: PO tokens cannot be minted, and signatures and n are left to the in-process goja solver. |
+| `TOKENS FAILING` (red) | Moombox cannot make YouTube's PO tokens. Some YouTube downloads, such as members-only and age-restricted videos, may fail. It checks again by itself; see [YouTube](youtube.md#when-tokens-or-signatures-fail). |
+| `SIGS FAILING` (red) | Moombox cannot solve YouTube's signatures. Most YouTube downloads may fail or use lower quality. It checks again by itself. |
+| `HELPER DOWN` (red) | Both of the above. |
 | `N selected` (yellow) | Rows ticked for a batch action. |
 | `Backfill <channel>: <tab> p<pages>` (green) | A feed-history backfill scan in progress. |
 | `BF: retry` (dim) | A backfill scan ended incomplete and will be retried: on the next feed check, or about hourly when a tab's dates could not be read twice in a row (a manual rescan, a wider archive window or membership becoming available retries at once, and so does dropping the members-only tab when it was the only one that failed). |
@@ -284,8 +286,9 @@ The cookie indicators appear only for the platforms enabled in
 
 On a narrow terminal the bar drops detail step by step: labels shorten
 (`D:45% 120G`, `▶3`, `3 sel`, `BF:videos p4`), chord names go, and finally only
-alerts remain (`OFF`, `POT`, `YT!`, `YT?`, `YT~`, `D:96%`). The alerts are the last
-thing removed.
+alerts remain (`OFF`, `POT`, `SIG`, `HLP`, `YT!`, `YT?`, `YT~`, `D:96%`). The
+alerts are the last thing removed. `POT`, `SIG` and `HLP` are short for
+`TOKENS FAILING`, `SIGS FAILING` and `HELPER DOWN`.
 
 ## Feedback line
 
@@ -425,8 +428,8 @@ and to act on a job without moving the cursor to it.
 ### Settings (`` ` ``)
 
 The backtick key opens **Settings**, with the sections Network, Paths, Logs,
-Monitors, Downloader, Cookies, Disk, Updates, BotGuard Sidecar, Twitch,
-Memory, Channels and Integrations. Each field shows a short help text. The
+Monitors, Downloader, Cookies, Disk, Updates, Twitch, Memory, Channels and
+Integrations. Each field shows a short help text. The
 [configuration reference](../configuration/index.md) documents every setting;
 not every key is in the TUI, and some are only in the dashboard or
 `config.toml`.

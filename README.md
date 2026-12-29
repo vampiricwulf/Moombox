@@ -2,42 +2,42 @@
 
 ## Thanks
 
-Moombox would not exist without the people below. Most of what it knows about YouTube, Twitch and BotGuard it learned by reading their code, and some of their code ships inside it. I'm grateful to every one of them. Thank you.
+Moombox would not exist without the people below. Most of what it knows about YouTube and Twitch it learned by reading their code, and some of their code ships inside it. I'm grateful to every one of them. Thank you.
 
 ### Built on and learned from
 
 - **[moombox](https://github.com/nosoop/moombox)** by nosoop — the original Moombox, which this project grew from and is named after.
 - **[moonarchive](https://github.com/nosoop/moonarchive)** by nosoop — how to archive a live stream segment by segment: the DASH/HLS download strategies, the throttle after failed catch-up requests, and the attestation handling Moombox matches.
 - **[yt-dlp](https://github.com/yt-dlp/yt-dlp)** by the yt-dlp team, and **[youtube-dl](https://github.com/ytdl-org/youtube-dl)** before it — the reference for YouTube's clients and format selection, the player cipher, PO tokens, the Twitch extractor and browser cookie extraction.
-- **[ejs](https://github.com/yt-dlp/ejs)** by the yt-dlp team — the signature and n-parameter solver, vendored into Moombox (it is public domain) and run in its sidecar.
-- **[BgUtils](https://github.com/LuanRT/BgUtils)** by LuanRT — BotGuard and PO token minting. Its `bgutils-js` package runs inside Moombox's sidecar, and the in-process fallback follows the same protocol.
-- **[bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider)** by Brainicism — the reference for the PO token flow, the sidecar's session setup, and the yt-dlp plugin and endpoint Moombox provides.
+- **[ejs](https://github.com/yt-dlp/ejs)** by the yt-dlp team — the signature and n-parameter solver (it is public domain). Moombox runs its own Go port of it, and the original, unchanged, as the safety net behind that.
+- **[BgUtils](https://github.com/LuanRT/BgUtils)** by LuanRT — how Google's BotGuard is run and a PO token made from its answer. Moombox calls Google's script the way the `bgutils-js` package does.
+- **[bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider)** by Brainicism — the reference for the PO token flow, the session setup, and the yt-dlp plugin and endpoint Moombox provides.
 - **[chatterino7](https://github.com/SevenTV/chatterino7)** by SevenTV, built on **[Chatterino](https://github.com/Chatterino/chatterino2)** — how to talk to Twitch IRC: the connection, keepalives, message tags, emotes and badges.
 - **[ytarchive](https://github.com/Kethsar/ytarchive)** by Kethsar, **[Streamlink](https://github.com/streamlink/streamlink)** and **[NewPipe](https://github.com/TeamNewPipe/NewPipe)** — smaller lessons: YouTube's multi-manifest stream naming, the markers of Twitch's stitched ads, and the substitute video YouTube serves a blocked IP.
 - **[Niconico](https://www.nicovideo.jp)** — the flying comments the player's chat overlay is modelled on.
 
 ### What it runs on
 
-- **[Node.js](https://nodejs.org)** — the V8 runtime embedded for the sidecar, so BotGuard and the cipher run in a real JavaScript engine.
-- **[jsdom](https://github.com/jsdom/jsdom)** — the DOM that BotGuard runs against.
+- **[QuickJS](https://bellard.org/quickjs/)** by Fabrice Bellard and Charlie Gordon, translated to Go as **[modernc.org/libquickjs](https://pkg.go.dev/modernc.org/libquickjs)** by Jan Mercl — the JavaScript engine that runs YouTube's scripts, built into the binary.
+- **[jsdom](https://github.com/jsdom/jsdom)** — the browser page that Google's check for PO tokens runs on.
 - **[meriyah](https://github.com/meriyah/meriyah)** and **[astring](https://github.com/davidbonnet/astring)** — the JavaScript parser and code generator ejs's solver is built from.
 - **[FFmpeg](https://ffmpeg.org)** — every archive is muxed, probed and trimmed with it. It is the one thing Moombox asks you to install.
 
 ### Libraries and tools
 
 - **[Charm](https://charm.land)** — Bubble Tea, Bubbles, Huh, Lip Gloss and Glamour, which the whole terminal UI is made of.
-- **[goja](https://github.com/dop251/goja)** by dop251 — the pure-Go JavaScript engine behind the in-process fallback.
+- **[goja](https://github.com/dop251/goja)** by dop251 — the JavaScript parser with which Moombox's port of ejs reads YouTube's player.
 - **[modernc.org/sqlite](https://gitlab.com/cznic/sqlite)** by Jan Mercl — SQLite in pure Go, so the single binary needs no C toolchain.
 - **[Shoelace](https://shoelace.style)** — the web dashboard's components.
 - **[chi](https://github.com/go-chi/chi)**, **[coder/websocket](https://github.com/coder/websocket)**, **[toml](https://github.com/BurntSushi/toml)**, **[goldmark](https://github.com/yuin/goldmark)**, **[bluemonday](https://github.com/microcosm-cc/bluemonday)**, **[go-isatty](https://github.com/mattn/go-isatty)**, **[go-runewidth](https://github.com/mattn/go-runewidth)** and the Go team's **[x/crypto, x/sync and x/text](https://pkg.go.dev/golang.org/x)** — the web server, the WebSockets behind the dashboard's live updates and Twitch chat, config, release notes and terminal handling.
-- **[esbuild](https://esbuild.github.io)**, **[go-winres](https://github.com/tc-hib/go-winres)** and **[xz](https://github.com/ulikunitz/xz)** — at build time: the sidecar's ejs bundle, the Windows icon and version info, and unpacking the Node.js releases.
+- **[esbuild](https://esbuild.github.io)** and **[go-winres](https://github.com/tc-hib/go-winres)** — at build time: bundling jsdom and ejs, and the Windows icon and version info.
 
 ### Services
 
 - **[DecAPI](https://decapi.me)** by Decicus — the latest-video lookups one of the YouTube monitors relies on.
 - **[7TV](https://7tv.app)**, **[BetterTTV](https://betterttv.com)** and **[FrankerFaceZ](https://www.frankerfacez.com)** — the third-party Twitch emotes in archived chat.
 
-> **Note:** This project was 99% written by [Claude](https://claude.ai) (Anthropic's AI model) using [Claude Code](https://claude.ai/code). From architecture decisions to implementation details, the vast majority of the codebase — including the YouTube engine, download pipeline, TUI, web dashboard, BotGuard solver, and this README — was generated through AI-assisted development.
+> **Note:** This project was 99% written by [Claude](https://claude.ai) (Anthropic's AI model) using [Claude Code](https://claude.ai/code). From architecture decisions to implementation details, the vast majority of the codebase — including the YouTube engine, download pipeline, TUI, web dashboard, YouTube helper, and this README — was generated through AI-assisted development.
 
 YouTube and Twitch live stream archiver with a terminal UI and web dashboard. Monitors channels, detects live streams, and downloads video + live chat automatically.
 
@@ -98,9 +98,9 @@ I kept the Moom because of Nanashi Mumei being my oshi. I might change it to a d
 - **Process restart** — Restart Moombox from the TUI or web dashboard when settings require it
 
 ### Integration
-- **Built-in PO Token generation** — BotGuard runs in an embedded Node.js + JSDOM sidecar shipped inside the binary, so no Node install is needed
+- **Built-in PO Token generation** — Moombox makes the tokens YouTube asks for by itself: no browser, no Node.js and no token server to set up
 - **yt-dlp compatibility** — Built-in PO Token HTTP endpoint and bundled yt-dlp plugin
-- **YouTube cipher decryption** — Signature and n-parameter solving through [yt-dlp/ejs](https://github.com/yt-dlp/ejs) in the same sidecar, with an in-process [Goja](https://github.com/dop251/goja) fallback that runs a Go port of the same solver, for signatures and the n-parameter
+- **YouTube cipher decryption** — Signature and n-parameter solving with a Go port of [yt-dlp/ejs](https://github.com/yt-dlp/ejs), and the original, unchanged, as the safety net behind it
 - **Discord webhook notifications** — Rich embeds for every stream and system event, with a per-target event filter
 - **Single binary** — Compiles to a single executable with embedded web assets, no external runtime dependencies
 - **Built-in FFmpeg installer** — Install FFmpeg via Chocolatey or Winget directly from the setup flow, with UAC elevation support and script review for non-admin users
@@ -503,12 +503,10 @@ For advanced users, a [`config.example.toml`](config.example.toml) reference is 
 | `twitch_check_interval` | `15` | No | Seconds between Twitch GQL live-status checks (with jitter) |
 | `monitors.hide_finished_age_days` | `30` | No | Days before finished jobs move to Archived (also accepts `"30d"`) |
 | `memory.go_soft_limit_mb` | `256` | No | Soft memory cap for the Go process (no OOM; just GC pressure as memory approaches it) |
-| `memory.sidecar_soft_limit_mb` | `200` | No | RSS threshold at which Moombox runs one V8 GC on the sidecar, then restarts it if it stays above while idle |
-| `memory.sidecar_hard_limit_mb` | `512` | Yes | Sidecar V8 `--max-old-space-size` ceiling (does OOM if hit; set well above the soft cap) |
 
 "Restart?" is whether a change waits for a restart. `network_access` decides who is admitted as soon as it is saved; only moving off `localhost` needs the restart, to listen on the network. Settings marked "No" apply when saved — the downloader ones to jobs that start afterwards.
 
-**Outbound proxy.** Moombox's own requests read `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from its environment. The BotGuard sidecar is handed the HTTPS proxy those resolve to and the same `NO_PROXY`, so PO tokens are minted from the same address the player requests and downloads come from (YouTube refuses a token minted from another). `HTTP_PROXY` covers only plain-`http://` requests, so it does not route the sidecar. A `socks5://` proxy is not one the sidecar can use: it then goes direct and the log says so. The sidecar trusts its own bundled certificate list, not the system store, so behind a TLS-intercepting proxy give it the proxy's CA with `NODE_EXTRA_CA_CERTS`. Set these before starting Moombox; a change needs a restart.
+**Outbound proxy.** Moombox reads `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from its environment, for the requests that PO tokens need as for all others, so tokens come from the same address as the player requests and downloads (YouTube refuses a token from another). `HTTP_PROXY` covers only plain-`http://` requests. Behind a TLS-intercepting proxy, put the proxy's CA into the system's certificate store. Set the variables before starting Moombox; a change needs a restart.
 
 ### Channel Monitoring
 
@@ -842,7 +840,7 @@ list of event keys, and what each one fires on, is the event table in
 both settings UIs offer the same list as toggles — chips in the web dashboard,
 checkboxes in the TUI — so you rarely need to write one by hand.
 
-An alert that has an all-clear — disk space, the BotGuard sidecar, a channel
+An alert that has an all-clear — disk space, the YouTube helper, a channel
 that stopped answering, an authentication failure — remembers that it is open
 in `open-alerts.json` beside the database, so a restart in between does not
 swallow the "recovered" message: the first healthy check after it sends it.
@@ -901,7 +899,8 @@ Monitors (RSS/DECAPI/Twitch) -> Job Database (SQLite) -> Download Worker -> YouT
 ```
 
 Key components:
-- **YouTube engine** — Multi-client Innertube API strategy. Cipher (sig + n) and BotGuard PO Token solving primarily flow through an embedded Node + V8 sidecar that wraps [yt-dlp/ejs](https://github.com/yt-dlp/ejs) (vendored, public-domain) and [bgutils-js](https://github.com/LuanRT/BgUtils). An in-process [Goja](https://github.com/dop251/goja) fallback, a Go port of the same ejs solver, answers signatures and the n-parameter when the sidecar is disabled or down; PO tokens need the sidecar.
+- **YouTube engine** — Multi-client Innertube API strategy
+- **YouTube helper** — YouTube's scripts, which PO tokens, signatures and the n-parameter need, run in one more copy of the binary, on QuickJS. Moombox starts it when there is something to run, and it ends by itself about 30 seconds after its last task. It opens no network connection and no file: Moombox makes every request and hands over the results. A Go port of [yt-dlp/ejs](https://github.com/yt-dlp/ejs) solves signatures and n, with the original, unchanged, behind it
 - **Twitch engine** — GQL-based stream metadata, HLS segment downloading, IRC live chat, and VOD chat replay
 - **Download pipeline** — SegmentDownloader with parallel catch-up mode (a `segment_workers` pool, 12 by default), head sequence tracking, resume state, and gap detection
 - **Chat system** — YouTube live chat polling + Twitch IRC with memory bounding, stale continuation recovery, and replay support
