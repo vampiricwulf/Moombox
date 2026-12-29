@@ -187,6 +187,28 @@ func TestStopEndsAWaitingCall(t *testing.T) {
 	})
 }
 
+func TestAnEndedScriptGivesTheTurnBack(t *testing.T) {
+	stuck, other := open(t, 64*mb), open(t, 64*mb)
+	running := make(chan struct{})
+	define(t, stuck, "begin", func(string) string { close(running); return "" })
+	result := inBackground(t, func() error {
+		endsInTime(t, stuck, false, func() error {
+			_, err := stuck.Eval("begin();for(;;)(async function(){for(;;){}})()")
+			return err
+		})
+		return nil
+	})
+	<-running
+	start := time.Now()
+	if got := eval(t, other, "1"); got != "1" {
+		t.Errorf("the other engine gave %q, want 1", got)
+	}
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Errorf("the other engine waited %v for a script with a limit of 200 ms", waited)
+	}
+	<-result
+}
+
 func TestAPanicGivesTheTurnBack(t *testing.T) {
 	for name, prepare := range map[string]func(*testing.T, *Engine){
 		"in a host function": func(t *testing.T, e *Engine) {

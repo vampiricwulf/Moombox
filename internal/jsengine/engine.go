@@ -28,7 +28,8 @@ const Version = "libquickjs v0.14.0"
 
 var (
 	// ErrStopped is how a call ends that ran into its time limit or that Stop
-	// ended.
+	// ended. The engine can be used again, but a promise of the script that was
+	// ended may never settle.
 	ErrStopped = errors.New("the script was stopped at its time limit")
 	// ErrMemory is how a call ends that failed after the engine was refused
 	// memory. A script that did without it has not failed.
@@ -119,7 +120,8 @@ func (e *Engine) Close() {
 }
 
 // SetLimit bounds the time for which every later call runs script. Waiting for a
-// turn does not count. 0 means no limit.
+// turn does not count. 0 means no limit. A single step of the engine, such as
+// sorting a large array, is not cut short.
 func (e *Engine) SetLimit(d time.Duration) { e.limit = d }
 
 // Stop ends the call in progress with ErrStopped, also while it waits for its
@@ -211,8 +213,7 @@ func (e *Engine) Define(name string, fn func(arg string) string) error {
 }
 
 // run makes one call into the engine and says how it ended. What ended a script
-// does not always come out as its exception: a promise takes any exception for
-// a rejection, and the script goes on.
+// does not always come out as its exception: see mustEnd.
 func (e *Engine) run(call func() error) error {
 	if !e.state.CompareAndSwap(idle, running) {
 		return errUnusable
@@ -266,20 +267,47 @@ func (e *Engine) giveTurn() {
 }
 
 // mustEnd reports whether the call in progress has to end now. Once true, it
-// stays true until the call has ended.
+// stays true until the call has ended, and the engine asks at every step.
+//
+// It has to, because an interruption ends only the code that is running, and
+// what called that code can swallow it: promises take every exception for a
+// rejection, and what closes an iterator throws it again as one that a script
+// can catch. Asked at every step, no function starts and no loop goes round
+// again, so the script is over soon whatever it swallows.
 func (e *Engine) mustEnd() bool {
 	e.cut = e.cut || e.panicked != nil || e.state.Load() == stopping ||
 		!e.deadline.IsZero() && !time.Now().Before(e.deadline)
+	if e.cut {
+		e.askAfter(0)
+		// Every function that ends gets an error that lists its callers. Deep in
+		// a recursion that adds up to seconds, so the list ends before it begins.
+		if frame := at[lib.TJSRuntime](e.runtime).Fcurrent_stack_frame; frame != 0 {
+			at[lib.TJSStackFrame](frame).Fjs_mode |= lib.MJS_MODE_BACKTRACE_BARRIER
+		}
+	}
 	return e.cut
 }
 
-// poll is what the engine asks every 10,000 steps of a script: anything but 0
-// ends it, past every catch and finally.
+// poll is how the engine asks whether to go on. Anything but 0 ends the code
+// that is running, past every catch and finally in it.
 func (e *Engine) poll(*libc.TLS, uintptr, uintptr) int32 {
 	if e.mustEnd() {
 		return 1
 	}
+	e.askAfter(pollSteps)
 	return 0
+}
+
+// pollSteps is how many steps a script runs before the engine asks again. The
+// engine's own number is 10,000, but one step can sort an array or search a
+// megabyte of text, and 10,000 of those take 7 to 20 s. Asking every 100 costs
+// too little to measure.
+const pollSteps = 100
+
+// askAfter sets how many steps from now the engine asks. A step is a function
+// call or one round of a loop.
+func (e *Engine) askAfter(steps int32) {
+	at[lib.TJSContext](e.context).Finterrupt_counter = steps
 }
 
 // watchMemory notes when the engine is refused memory. The exception does not
@@ -309,8 +337,8 @@ func (e *Engine) host(fn func(string) string, arg lib.TJSValue) lib.TJSValue {
 	}
 	s = e.contain(fn, s)
 	if e.mustEnd() {
-		// Until the next poll a script could call a slow function thousands of
-		// times. This is how the engine itself ends a script after a poll.
+		// The script must not run on until the next poll, least of all after a
+		// panic. This is how the engine itself ends a script after one.
 		interrupted := lib.XJS_ThrowInternalError(e.tls, e.context, interruptedText, 0)
 		lib.XJS_SetUncatchableException(e.tls, e.context, 1)
 		return interrupted

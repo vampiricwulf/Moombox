@@ -93,7 +93,7 @@ func TestTheLimitStopsAnEndlessLoop(t *testing.T) {
 		"({toString:function(){for(;;){}}})",      // reading the result runs script
 		"throw {toString:function(){for(;;){}}}",  // and so does reading what was thrown
 		"/(a+)+b/.test('a'.repeat(99))",           // the loop is the engine's own
-		"for(;;)nap()",                            // the engine looks at the clock every 10,000 steps
+		"for(;;)nap()",                            // the time passes outside the engine
 		"for(;;){try{nap()}catch(e){}finally{1}}", // which a script must not catch
 	} {
 		start := time.Now()
@@ -108,6 +108,154 @@ func TestTheLimitStopsAnEndlessLoop(t *testing.T) {
 	e.SetLimit(0)
 	if got := eval(t, e, "var t=Date.now();while(Date.now()-t<300);'done'"); got != "done" {
 		t.Errorf("without a limit a long script gave %q, want done", got)
+	}
+}
+
+// endsInTime runs a script that has no end, with a limit of 200 ms or until
+// Stop. One that is still running after 2 s is ended by a panic that goes up
+// through the engine, so that the test fails instead of hanging.
+func endsInTime(t *testing.T, e *Engine, stop bool, call func() error) {
+	t.Helper()
+	start, armed := time.Now(), false
+	lib.XJS_SetInterruptHandler(e.tls, e.runtime, e.callback(func(tls *libc.TLS, runtime, opaque uintptr) int32 {
+		if stop && !armed {
+			armed = true
+			time.AfterFunc(50*time.Millisecond, e.Stop)
+		}
+		if time.Since(start) > 2*time.Second {
+			panic("still running")
+		}
+		return e.poll(tls, runtime, opaque)
+	}), 0)
+	if !stop {
+		e.SetLimit(200 * time.Millisecond)
+	}
+	defer func() {
+		took := time.Since(start).Round(10 * time.Millisecond)
+		if p := recover(); p != nil {
+			t.Errorf("%v after %v", p, took)
+		} else if took > 2*time.Second {
+			t.Errorf("it ended only after %v", took)
+		}
+	}()
+	if err := call(); err != ErrStopped {
+		t.Errorf("it gave %v, want ErrStopped", err)
+	}
+}
+
+// The interruption ends the code that is running. What called that code can
+// swallow it: promises take every exception for a rejection, and what closes an
+// iterator throws it again as one that a script can catch. Each script here
+// does so in another part of the engine, and then goes on.
+func TestNoScriptOutlivesItsLimit(t *testing.T) {
+	eval := func(t *testing.T, e *Engine, src string) func() error {
+		return func() error { _, err := e.Eval(src); return err }
+	}
+	compiled := func(t *testing.T, e *Engine, src string) func() error {
+		code, err := Compile(src, StripAll)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func() error { return e.RunCompiled(bytes.NewReader(code), len(code)) }
+	}
+	job := func(t *testing.T, e *Engine, src string) func() error {
+		if _, err := e.Eval("Promise.resolve().then(function(){" + src + "})"); err != nil {
+			t.Fatal(err)
+		}
+		return e.RunJobs
+	}
+	check := func(way string, stop bool, src string, prepare func(*testing.T, *Engine, string) func() error) {
+		t.Run(way+" "+src, func(t *testing.T) {
+			t.Parallel()
+			e := open(t, 64*mb)
+			e.turn = nil // no dates here, so they can run side by side
+			define(t, e, "nap", func(string) string { time.Sleep(5 * time.Millisecond); return "" })
+			endsInTime(t, e, stop, prepare(t, e, src))
+		})
+	}
+	for _, src := range []string{
+		"for(;;)(async function(){for(;;){}})()",
+		"for(;;)new Promise(function(){for(;;){}})",
+		"for(;;)try{new Map([{get 0(){for(;;);}}])}catch(e){}",
+		"for(;;)try{Array.from([1].values(),function(){for(;;);})}catch(e){}",
+		"for(;;)(async function(){nap()})()",
+	} {
+		check("Eval, limit", false, src, eval)
+		check("Eval, Stop", true, src, eval)
+		check("RunCompiled, limit", false, src, compiled)
+		check("RunCompiled, Stop", true, src, compiled)
+		check("RunJobs, limit", false, src, job)
+		check("RunJobs, Stop", true, src, job)
+	}
+	for _, src := range []string{
+		// Promises
+		"for(;;)Promise.try(function(){for(;;);})",
+		"for(;;)Promise.resolve({get then(){for(;;);}})",
+		"for(;;)Promise.all({get [Symbol.iterator](){for(;;);}})",
+		"for(;;)Promise.race({[Symbol.iterator]:function(){return {next:function(){for(;;);}}}})",
+		"for(;;)Promise.all.call(class extends Promise{static get resolve(){for(;;);}},[1])",
+		"for(;;)(async function*(){for(;;);})().next()",
+		"for(;;)(async function*(){})().return({get then(){for(;;);}})",
+		"for(;;)(async function(){for await(var x of [{get then(){for(;;);}}]);})()",
+		"for(;;)import({toString:function(){for(;;);}})",
+		"for(;;)import('x',{get with(){for(;;);}})",
+		"(async function f(){f();f()})()",
+		// Iterators that are closed
+		"for(;;)try{Array.from({[Symbol.iterator]:function(){return {next:function(){return {}},return:function(){for(;;);}}}},function(){throw 1})}catch(e){}",
+		"for(;;)try{Array.from({[Symbol.iterator]:function(){return {next:function(){return {}},get return(){for(;;);}}}},function(){throw 1})}catch(e){}",
+		"for(;;)try{for(var x of {[Symbol.iterator]:function(){return {next:function(){return {}},return:function(){for(;;);}}}})throw 1}catch(e){}",
+		"for(;;)try{new (class extends Set{add(){for(;;);}})([1])}catch(e){}",
+		"for(;;)try{new WeakMap([{get 0(){for(;;);}}])}catch(e){}",
+		"for(;;)try{Object.fromEntries([{get 0(){for(;;);}}])}catch(e){}",
+		"for(;;)try{Object.groupBy([1],function(){for(;;);})}catch(e){}",
+		"for(;;)try{[1].values().forEach(function(){for(;;);})}catch(e){}",
+		"for(;;)try{[1].values().map(function(){for(;;);}).next()}catch(e){}",
+		"for(;;)try{[1].values().flatMap(function(){for(;;);}).next()}catch(e){}",
+		"for(;;)try{[1,2].values().reduce(function(){for(;;);})}catch(e){}",
+		"for(;;)try{[...{[Symbol.iterator]:function(){return {next:function(){for(;;);}}}}]}catch(e){}",
+	} {
+		check("limit", false, src, eval)
+	}
+	// Nothing is swallowed here, but a step of the engine takes long: each error
+	// lists the 5,000 calls in which it happened.
+	const slow = "(function f(){try{f()}finally{f()}})()"
+	check("limit", false, slow, eval)
+	check("Stop", true, slow, eval)
+}
+
+// A deep recursion that is ended gets such an error for every call in it. If
+// each of them listed its callers, that alone would take seconds.
+func TestAnInterruptionListsNoCallers(t *testing.T) {
+	e := open(t, 64*mb)
+	e.SetLimit(50 * time.Millisecond)
+	const src = "var error;(function deep(n){if(n)return deep(n-1);try{new Map([{get 0(){for(;;);}}])}catch(e){error=e}})(100)"
+	if _, err := e.Eval(src); err != ErrStopped {
+		t.Fatalf("Eval gave %v, want ErrStopped", err)
+	}
+	if got := eval(t, e, "error+' '+error.stack"); got != "InternalError: interrupted " {
+		t.Errorf("the interruption reads %.80q, %d bytes, want no list of callers", got, len(got))
+	}
+}
+
+func TestNothingRunsAfterAPanic(t *testing.T) {
+	for _, src := range []string{
+		"(async function(){fail()})();later()",
+		"new Promise(fail);later()",
+		"try{new Map([{get 0(){fail()}}])}catch(e){}later()",
+		"Promise.resolve({get then(){fail()}});[1].forEach(later)",
+	} {
+		e := open(t, 64*mb)
+		calls := 0
+		define(t, e, "fail", func(string) string { panic("no such page") })
+		define(t, e, "later", func(string) string { calls++; return "" })
+		got := func() (p any) {
+			defer func() { p = recover() }()
+			e.Eval(src)
+			return "nothing"
+		}()
+		if got != "no such page" || calls != 0 {
+			t.Errorf("%s: the Go code saw %v, and %d more function calls ran, want the panic and none", src, got, calls)
+		}
 	}
 }
 
@@ -171,8 +319,8 @@ func TestStopBeforeTheScriptStarts(t *testing.T) {
 	})
 }
 
-// The engine asks whether to go on at its first step and then every 10,000. A
-// Stop can come right after it asked, and the script end before it asks again.
+// A Stop can come right after the engine asked whether to go on, and the script
+// end before it asks again.
 func TestStopTooLateForTheScript(t *testing.T) {
 	e := open(t, 64*mb)
 	lib.XJS_SetInterruptHandler(e.tls, e.runtime, e.callback(func(*libc.TLS, uintptr, uintptr) int32 {
