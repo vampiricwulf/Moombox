@@ -68,7 +68,8 @@ type Options struct {
 // one bad moment alarms nobody. It goes on checking until a success ends the cycle.
 //
 // Neither works without a worker. So jshost.ErrUnavailable is a failure of both,
-// whoever reports it, and any success ends that for both.
+// whoever reports it, and any success ends that for both. The method conclude has the
+// one exception, a player that ends every worker.
 //
 // Reports and checks come from many goroutines, but the state changes in one place,
 // the method change. Run makes the checks, and tells others what has changed.
@@ -100,8 +101,8 @@ type cycle struct {
 	failing time.Time // when enough of them had, and the state began to fail
 	next    time.Time // when the next check is due
 
-	// own is what fails for another reason than the lack of a worker. If nothing
-	// does, the cycle ends as soon as there is a worker again.
+	// own is what fails for a reason of its own, and would do so with a worker. If
+	// nothing does, the cycle ends as soon as there is a worker again.
 	own *failure
 }
 
@@ -309,12 +310,17 @@ func (w *Watch) learn(c Capability, key string, err error, now time.Time) {
 		w.fail(Tokens, err, now)
 		w.fail(Signatures, err, now)
 	default:
-		cy := w.fail(c, err, now)
-		if cy.own == nil || cy.own.player == "" && key != "" {
-			cy.own = &failure{player: key, at: w.reports}
-		}
-		cy.own.reason = cy.reason
+		w.failAlone(c, key, err, now)
 	}
+}
+
+// failAlone notes a failure that says nothing about the other of the two.
+func (w *Watch) failAlone(c Capability, key string, err error, now time.Time) {
+	cy := w.fail(c, err, now)
+	if cy.own == nil || cy.own.player == "" && key != "" {
+		cy.own = &failure{player: key, at: w.reports}
+	}
+	cy.own.reason = cy.reason
 }
 
 // disproves reports whether f is over when an attempt with this player works. Another
@@ -335,8 +341,21 @@ func (w *Watch) fail(c Capability, err error, now time.Time) *cycle {
 		cy.next = now.Add(cy.wait(now))
 		w.cycles[c] = cy
 	}
-	cy.reason = reasonOf(err)
+	// Whoever is turned away while they wait behind another caller does not hear why there
+	// is no worker. If the reason that is there says it, it stays: it can be what tells the
+	// operator what to do.
+	reason := reasonOf(err)
+	if !errors.Is(err, jshost.ErrUnavailable) || saysWhy(reason) || !saysWhy(cy.reason) {
+		cy.reason = reason
+	}
 	return cy
+}
+
+// saysWhy reports whether a reason tells why there is no worker. That stands behind the
+// text of jshost.ErrUnavailable.
+func saysWhy(reason string) bool {
+	_, why, _ := strings.Cut(reason, jshost.ErrUnavailable.Error())
+	return why != ""
 }
 
 // reasonOf returns the first line of an error, cut to maxReason characters.
@@ -468,12 +487,20 @@ func (w *Watch) ask(ctx context.Context, c Capability, key string) error {
 func (w *Watch) conclude(made []check) {
 	paused := w.o.Paused()
 	w.change(func(now time.Time) {
+		tokenMade := false // just now, by the check before
 		for _, c := range made {
 			if paused || c.err == errNotMade || errors.Is(c.err, jshost.ErrClosed) {
 				c.cycle.next = now.Add(lookAgain) // it says nothing, so once more
 				continue
 			}
-			w.learn(c.of, c.key, c.err, now)
+			if tokenMade && errors.Is(c.err, jshost.ErrUnavailable) {
+				// So there was a worker, and it is the player that ends each one. As an
+				// outage this would be over with the next token, and nobody would hear of it.
+				w.failAlone(c.of, c.key, c.err, now)
+			} else {
+				w.learn(c.of, c.key, c.err, now)
+			}
+			tokenMade = c.of == Tokens && c.err == nil
 			if w.cycles[c.of] != c.cycle {
 				continue // that has ended, and this is not one of the checks of a later one
 			}

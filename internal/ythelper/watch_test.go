@@ -580,6 +580,85 @@ func TestAFailureOfItsOwnOutlivesTheOutage(t *testing.T) {
 	})
 }
 
+// Whoever is turned away while they wait behind another caller only hears that there is no
+// worker. What that other one was told can be what tells the operator what to do, so it
+// stays.
+func TestAReasonThatSaysLess(t *testing.T) {
+	errTurnedAway := jshost.ErrUnavailable
+	turnedAway := errTurnedAway.Error()
+	errRestart := fmt.Errorf("%w: it is another release, so Moombox has to be restarted", jshost.ErrUnavailable)
+	tokens := func(err error) func(x *trial) { return func(x *trial) { x.Report(Tokens, "", err) } }
+	signatures := func(err error) func(x *trial) { return func(x *trial) { x.Report(Signatures, "B", err) } }
+	for name, c := range map[string]struct {
+		found   error // by the checks
+		reports []func(x *trial)
+		// what is shown for each in the end
+		tokens, signatures string
+	}{
+		"after one that says more": {errNoWorker,
+			[]func(x *trial){tokens(errTurnedAway)}, noWorker, noWorker},
+		"after it, passed on by a solver": {errNoWorker,
+			[]func(x *trial){signatures(fmt.Errorf("no solver: %w", errTurnedAway))}, noWorker, noWorker},
+		"before one that says more": {errTurnedAway,
+			[]func(x *trial){signatures(errNoWorker)}, noWorker, noWorker},
+		"with nothing better": {errTurnedAway,
+			[]func(x *trial){tokens(errTurnedAway)}, turnedAway, turnedAway},
+		"another reason": {errNoWorker,
+			[]func(x *trial){tokens(errRestart)}, errRestart.Error(), errRestart.Error()},
+		"after a failure of its own": {errNoWorker,
+			[]func(x *trial){tokens(errNoAnswer), tokens(errTurnedAway)}, turnedAway, noWorker},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				x := newTrial(t).run()
+				x.finds(Tokens, c.found, 0)
+				x.finds(Signatures, c.found, 0)
+				x.Report(Tokens, "", c.found)
+				synctest.Sleep(2 * time.Minute)
+				for _, report := range c.reports {
+					report(x)
+				}
+				x.wantStatus("tokens since 0s, next 6m30s: " + c.tokens + "; signatures since 0s, next 6m30s: " + c.signatures)
+
+				// The next outage has reasons of its own.
+				x.Report(Tokens, "", nil)
+				x.finds(Tokens, errTurnedAway, 0)
+				x.finds(Signatures, errTurnedAway, 0)
+				x.Report(Tokens, "", errTurnedAway)
+				synctest.Sleep(2 * time.Minute)
+				x.wantStatus("tokens since 2m0s, next 8m30s: " + turnedAway + "; signatures since 2m0s, next 8m30s: " + turnedAway)
+			})
+		})
+	}
+}
+
+// A player that ends every worker looks like an outage: nobody finds a worker that could
+// solve it. But if a token was made just before, it is the player, and then no token ends
+// the failure.
+func TestAPlayerThatEndsTheWorker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		x := newTrial(t).run()
+		x.finds(Tokens, nil, time.Second)
+		x.finds(Signatures, errNoWorker, 0)
+		x.Report(Signatures, "B", errNoWorker)
+		synctest.Sleep(80 * time.Second)
+		x.wantChecks("30s tokens", "31s signatures") // nothing is wrong with tokens
+		x.Report(Tokens, "", nil)
+		synctest.Sleep(50 * time.Second)
+		// No token was made just before the last check of signatures. So it can be the
+		// worker that is missing, and tokens are checked once more.
+		x.wantChecks("30s tokens", "31s signatures", "1m31s signatures", "2m1s tokens")
+		failing := "signatures since 0s, next 6m31s: " + noWorker
+		x.wantTold("1m31s " + failing)
+		x.Report(Tokens, "", nil)
+		synctest.Wait()
+		x.wantStatus(failing)
+		x.Report(Signatures, "C", nil)
+		synctest.Wait()
+		x.wantStatus("all is well")
+	})
+}
+
 // During an outage the check chooses the player, and then nobody can say which one
 // fails. It can be any, so the next one that works ends the failure.
 func TestAFailureThatNamesNoPlayer(t *testing.T) {
