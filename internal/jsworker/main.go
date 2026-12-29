@@ -9,9 +9,7 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
-	"runtime/metrics"
 	"sync"
-	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
 )
@@ -33,53 +31,16 @@ func Main(version string, args []string) int {
 	debug.SetGCPercent(50) // memory counts more here than time
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	stderr, limits := os.Stderr, memoryLimits(goMemory, processMemory)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				panicked("watching the memory", r)
 			}
 		}()
-		watchMemory(ctx, maxMemory, goMemory, os.Exit)
+		watchMemory(ctx, stderr, limits, os.Exit)
 	}()
 	return w.run(version, args, os.Stdin)
-}
-
-// maxMemory is how much memory Go may have from the system. Each engine has a limit, but
-// what else works on scripts here is Go, the port of ejs above all, and a few kilobytes
-// made for it can take gigabytes. Real scripts were seen to take 78 MB at most: BotGuard
-// on two pages, a player prepared by the port and one by ejs, and four loaded ones that
-// solve, all at once.
-const maxMemory = 512 << 20
-
-// watchMemory ends the worker when it finds more than limit taken. It looks every 100 ms.
-// For Moombox that is a death like any other: it asks once more, and then in another way.
-// It takes a line on stderr that begins as Go's own does for the reason.
-func watchMemory(ctx context.Context, limit uint64, taken func() uint64, end func(exitCode int)) {
-	look := time.NewTicker(100 * time.Millisecond)
-	defer look.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-look.C:
-		}
-		if now := taken(); now > limit {
-			fmt.Fprintf(os.Stderr, "fatal error: the script worker took %d MB of memory, and %d MB is its limit\n", now>>20, limit>>20)
-			end(2) // as Go does when there is no memory left
-			return
-		}
-	}
-}
-
-// goMemory returns how much memory Go has from the system: what is mapped, less what it
-// has given back. The engines' is not in it. To ask stops nothing.
-func goMemory() uint64 {
-	samples := []metrics.Sample{
-		{Name: "/memory/classes/total:bytes"},
-		{Name: "/memory/classes/heap/released:bytes"},
-	}
-	metrics.Read(samples)
-	return samples[0].Value.Uint64() - samples[1].Value.Uint64()
 }
 
 // worker answers requests. Each begins when it comes, in a goroutine of its own, and
