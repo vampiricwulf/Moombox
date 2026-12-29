@@ -2,10 +2,10 @@ package worker
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"testing"
 
-	"github.com/vampiricwulf/Moombox/internal/cipher"
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/cookies"
 	"github.com/vampiricwulf/Moombox/internal/database"
@@ -83,8 +83,8 @@ func TestRefreshGvsCredentialsAdoptsTheFreshPlayerURL(t *testing.T) {
 // nothing, drops no solver for the empty player URL, and returns "".
 //
 // Mutants: the PlayerURL gate restored on the DASH video, DASH audio or HLS
-// hook (that hook is nil); invalidate403Caches dropping a solver for "" (the
-// solver's "invalidated" line). The hook's own empty-player return is belt
+// hook (that hook is nil); a report for "" passed on to the solver (the players
+// hear of it). The hook's own empty-player return is belt
 // and braces since audit W7: without it resolveFreshDashURL asks no solver
 // either (RoutedDecryptNInURL refuses an n it has no player for), and returns
 // "" for a URL it did not change.
@@ -118,24 +118,21 @@ func TestCipherFailureHooksNeedNoPlayerURL(t *testing.T) {
 				nCalls.Add(1)
 				return "solved", nil
 			}}
-			gojaLogs := &captureLogger{}
-			goja, err := cipher.NewGojaResolver(t.TempDir(), gojaLogs)
-			if err != nil {
-				t.Fatalf("NewGojaResolver: %v", err)
-			}
+			players, heard := playersThatHear(t)
 			info := &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlaybackWaitExempt: true} // no PlayerURL
 			h := &manifestHandler{}
 			var res *DownloadResult
+			var err error
 			if kind == "DASH" {
 				h.body = mpd
 				info.DashManifestURL, info.DashManifestSource = "http://m.invalid/api/manifest/dash/id/abc", "tv_auth"
 				serveInBubble(t, h)
-				res, err = DownloadDash(context.Background(), job, info, routed, goja, nil, nil)
+				res, err = DownloadDash(context.Background(), job, info, routed, players, nil, nil)
 			} else {
 				h.body = potTestMaster
 				info.HlsManifestURL, info.HlsManifestSource = "http://m.invalid/api/manifest/hls_variant/id/abc/file/index.m3u8", "tv_auth"
 				serveInBubble(t, h)
-				res, err = DownloadHls(context.Background(), job, info, routed, goja, nil, nil)
+				res, err = DownloadHls(context.Background(), job, info, routed, players, nil, nil)
 			}
 			if err != nil {
 				t.Fatalf("Download%s: %v", kind, err)
@@ -159,30 +156,24 @@ func TestCipherFailureHooksNeedNoPlayerURL(t *testing.T) {
 			if n := nCalls.Load(); n != 0 {
 				t.Errorf("the solver was asked %d times; with no player there is nothing to ask it", n)
 			}
-			for _, line := range gojaLogs.lines() {
-				if line[0] == "cipher: invalidated solver" {
-					t.Errorf("a solver was invalidated for the empty player URL: %v", line)
-				}
+			if got := heard(); len(got) != 0 {
+				t.Errorf("the solver has heard of a refused link of the players %q, but there is none", got)
 			}
 		})
 	}
 }
 
-// TestARefusedURLDropsItsPlayer follows Solver and Players from the worker's
+// TestARefusedURLReportsItsPlayer follows Solver and Players from the worker's
 // dependencies to the 403 hooks of the segmented streams, set up for the start
 // of a recording and for a refresh of one: the n of the URLs is solved by that
-// solver, and a refused URL drops its player in those players.
+// solver, and a refused URL is reported to those players, with its own player.
 //
 // Mutants: either one not handed on at any step in between. Without the solver
-// the n stays unsolved and the setup fails; without the players no line says
-// that the player was dropped.
-func TestARefusedURLDropsItsPlayer(t *testing.T) {
+// the n stays unsolved and the setup fails; without the players nobody hears of
+// the refused URL.
+func TestARefusedURLReportsItsPlayer(t *testing.T) {
 	solver, _ := nSolver(solvedAs, nil)
-	playerLogs := &captureLogger{}
-	players, err := cipher.NewGojaResolver(t.TempDir(), playerLogs)
-	if err != nil {
-		t.Fatalf("NewGojaResolver: %v", err)
-	}
+	players, heard := playersThatHear(t)
 	o := NewDownloadWorker(openTestDB(t), nil, &config.MoomboxConfig{}, &discardLogger{},
 		&DownloadWorkerDeps{Solver: solver, Players: players}).orchestrator
 
@@ -238,10 +229,9 @@ func TestARefusedURLDropsItsPlayer(t *testing.T) {
 					t.Fatalf("%d hooks, want %d", len(hooks), tc.hooks)
 				}
 				for i, hook := range hooks {
-					playerLogs.reset()
 					hook()
-					if id, _ := playerLogs.field("cipher: invalidated solver", "playerID"); id != "cafef00d" {
-						t.Errorf("hook %d dropped the player %v, want cafef00d", i, id)
+					if got := heard(); !slices.Equal(got, []string{nPlayer}) {
+						t.Errorf("hook %d has reported the players %q, want %q", i, got, nPlayer)
 					}
 				}
 			})

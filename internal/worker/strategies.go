@@ -272,6 +272,12 @@ type DownloadResult struct {
 	// segment (streamIdentityChanged).
 	VideoItag int
 	AudioItag int
+	// VideoPlayerURL / AudioPlayerURL name YouTube's player that each live
+	// download's link was made with, "" when that is unknown. When YouTube
+	// refuses the link, its player is what gets the blame (renewRefusedLink).
+	// The two can differ, because the streams can come from two clients.
+	VideoPlayerURL string
+	AudioPlayerURL string
 	// SegmentDurationSec is the live stream's advertised per-segment
 	// duration where no VideoFormat/AudioFormat carries it (0 when unknown):
 	// the live HLS path, whose variants map to no player-response format, sets
@@ -301,10 +307,16 @@ type DownloadResult struct {
 	LiveEdgeReason string
 }
 
-// invalidate403Caches clears cipher solver state, POT caches, and visitor data
-// after a 403 burst. Cipher rotation and POT expiry both surface as 403 from
-// segment fetches; without distinguishing signal, invalidate everything that
-// could be stale and let the next manifest refresh repopulate.
+// invalidate403Caches clears what was learned from the player, POT caches, and
+// visitor data after a 403 burst. A wrong cipher answer and POT expiry both
+// surface as 403 from segment fetches; without distinguishing signal, invalidate
+// everything that could be stale and let the next manifest refresh repopulate.
+//
+// The player's script stays (cipher.GojaResolver.LinkRefused). The solver hears
+// of the link, and asks YouTube whether the script is still the current one
+// before it uses it again. That is one small request, while downloading and
+// preparing the player anew would take a good part of the 10 to 45 s that a
+// recovery has.
 //
 // The refused link is reported to the token maker first
 // (bgutils.PotProvider.LinkRefused): what the last tokens were made from is used
@@ -321,13 +333,10 @@ type DownloadResult struct {
 // `tag` is a short label included in the log line for triage (e.g. "DASH
 // video", "DASH audio", "HLS").
 func invalidate403Caches(job *JobContext, playerURL string, players *cipher.GojaResolver, potProvider *bgutils.PotProvider, tag string) {
-	job.Logger.Warn("[Cipher] "+tag+" 403 signal — invalidating solver and POT", "jobID", job.Job.ID, "playerURL", playerURL)
-	// A job that has no player URL compiled no solver to drop; "" names
-	// none, and InvalidateSolver would only hash it into a key nothing holds
-	// (and warn that "" is no player URL). The POT and visitor-data halves
-	// below apply with or without a player.
-	if players != nil && playerURL != "" {
-		players.InvalidateSolver(playerURL)
+	job.Logger.Warn("[Cipher] "+tag+" 403 signal — dropping tokens, visitor data and what was learned from the player",
+		"jobID", job.Job.ID, "playerID", cipher.PlayerIDOf(playerURL))
+	if players != nil {
+		players.LinkRefused(playerURL)
 	}
 	if potProvider != nil {
 		potProvider.LinkRefused()
@@ -340,11 +349,17 @@ func invalidate403Caches(job *JobContext, playerURL string, players *cipher.Goja
 
 // reportRefusedLink tells the token maker that YouTube refused a link of this
 // job, and then has the finished tokens go: one of them is in that link, and the
-// next setup would take it again, for hours if nobody else clears it. what says
-// which link it was. This is for the refusals that no 403 hook answers: those
-// that end a run of downloads (renewRefusedLink), and those of a setup's own
-// master playlist or manifest.
-func reportRefusedLink(job *JobContext, potProvider *bgutils.PotProvider, what string) {
+// next setup would take it again, for hours if nobody else clears it. The players
+// hear of it as well (cipher.GojaResolver.LinkRefused): playerURLs are those that
+// had a part in the link. what says which link it was. This is for the refusals
+// that no 403 hook answers: those that end a run of downloads (renewRefusedLink),
+// and those of a setup's own master playlist or manifest.
+func reportRefusedLink(job *JobContext, playerURLs []string, players *cipher.GojaResolver, potProvider *bgutils.PotProvider, what string) {
+	if players != nil {
+		for _, playerURL := range playerURLs {
+			players.LinkRefused(playerURL)
+		}
+	}
 	if potProvider == nil {
 		return
 	}

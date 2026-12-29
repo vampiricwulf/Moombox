@@ -2195,7 +2195,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 - “A GVS answer names the head itself, so the…”: pinned by `TestHlsVodRidesOutAOneOffRefusal` and `TestHeadlessRefusalIsBounded`, `internal/engine/downloader_hls_robust_test.go`
 - Worker half: `TestRefreshGvsCredentialsAdoptsTheFreshPlayerURL`
-- Worker half: `TestCipherFailureHooksNeedNoPlayerURL`, `TestARefusedURLDropsItsPlayer`
+- Worker half: `TestCipherFailureHooksNeedNoPlayerURL`, `TestARefusedURLReportsItsPlayer`
 - Renewal before expiry: `TestProactiveRefreshRenewsBeforeTheURLExpires`, `TestStartRunsTheProactiveRefresh`
 - Renewal before expiry: `TestManifestlessLiveDownloadersRenewBeforeExpiry`, `internal/worker/live_url_renewal_test.go`
 

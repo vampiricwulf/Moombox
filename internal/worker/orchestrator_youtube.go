@@ -1500,8 +1500,9 @@ func qualityChangeQuiet(waiting bool, sinceLastSeg time.Duration) time.Duration 
 
 // renewRefusedLink goes before a rebuild. When the downloads that stopped holds
 // ended on a refusal (engine.SegmentDownloader.StoppedOnRefusal), the rebuild
-// renews a refused link: the token maker hears of that first, and the finished
-// tokens go (reportRefusedLink), so that the setup has a new one made.
+// renews a refused link: the token maker and the link's player hear of that
+// first, and the finished tokens go (reportRefusedLink), so that the setup has a
+// new one made.
 //
 // The 403 hooks report most refusals themselves (invalidate403Caches), and then
 // the maker hears of the link twice, which costs one more BotGuard run at most.
@@ -1510,9 +1511,15 @@ func qualityChangeQuiet(waiting bool, sinceLastSeg time.Duration) time.Duration 
 // them alone when the answer to a DASH segment names the token, because they
 // drop the cipher solver as well, which is not at fault then.
 func (o *DownloadOrchestrator) renewRefusedLink(jobCtx *JobContext, stopped *DownloadResult) {
-	refused := func(d *engine.SegmentDownloader) bool { return d != nil && d.StoppedOnRefusal() }
-	if refused(stopped.VideoDownloader) || refused(stopped.AudioDownloader) {
-		reportRefusedLink(jobCtx, o.potProvider, "the link of a live capture")
+	var playerURLs []string
+	if d := stopped.VideoDownloader; d != nil && d.StoppedOnRefusal() {
+		playerURLs = append(playerURLs, stopped.VideoPlayerURL)
+	}
+	if d := stopped.AudioDownloader; d != nil && d.StoppedOnRefusal() {
+		playerURLs = append(playerURLs, stopped.AudioPlayerURL)
+	}
+	if len(playerURLs) > 0 {
+		reportRefusedLink(jobCtx, playerURLs, o.players, o.potProvider, "the link of a live capture")
 	}
 }
 

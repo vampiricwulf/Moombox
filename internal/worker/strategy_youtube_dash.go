@@ -177,7 +177,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		return nil, fmt.Errorf("fetch DASH manifest: %w", err)
 	}
 	if status == http.StatusForbidden {
-		reportRefusedLink(job, potProvider, "the DASH manifest (HTTP 403)")
+		reportRefusedLink(job, []string{videoInfo.DashPlayerURL()}, players, potProvider, "the DASH manifest (HTTP 403)")
 	}
 	// A manifest refused (403) the token minted under a guessed binding was
 	// refused for that token, most likely: it is bound to an identity the
@@ -242,6 +242,9 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		// does.
 		if streams[i].Initialization != "" {
 			init, err := cipher.RoutedDecryptNInURL(ctx, solver, videoInfo.DashPlayerURL(), streams[i].Initialization)
+			if err != nil && ctx.Err() != nil {
+				return nil, fmt.Errorf("DASH: resolve the initialization URL for itag %d: %w", streams[i].Itag, err)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("DASH: n challenge unsolved in the initialization URL for itag %d — its init segment would be refused: %w", streams[i].Itag, err)
 			}
@@ -251,6 +254,10 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 			continue
 		}
 		decrypted, err := cipher.RoutedDecryptNInURL(ctx, solver, videoInfo.DashPlayerURL(), streams[i].BaseURL)
+		if err != nil && ctx.Err() != nil {
+			// The setup is over, which says nothing about the challenge.
+			return nil, fmt.Errorf("DASH: resolve the segment URLs for itag %d: %w", streams[i].Itag, err)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("DASH: n challenge unsolved for itag %d — the manifest's segments would be refused: %w", streams[i].Itag, err)
 		}
@@ -325,7 +332,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		})
 	}
 
-	result := &DownloadResult{}
+	result := &DownloadResult{VideoPlayerURL: videoInfo.DashPlayerURL(), AudioPlayerURL: videoInfo.DashPlayerURL()}
 
 	// Populate stream dimensions for quality monitoring
 	if videoStream != nil {

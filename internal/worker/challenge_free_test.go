@@ -388,7 +388,8 @@ func TestAWaitingWorkerChangesNoPath(t *testing.T) {
 // or for the audio, or from resolveManifestlessStream (the free format is
 // taken); from DownloadManifestlessDash's last resort (a token is minted, and the
 // setup succeeds); from DownloadHls (its error says "unsolved"); DownloadDash
-// going on after a manifest URL that did not resolve (a token is minted).
+// going on after a manifest URL that did not resolve (a token is minted), or
+// calling the n of a segment's or of an init's URL unsolved.
 func TestASetupOutOfTimeTriesNothingElse(t *testing.T) {
 	w, h, fps := 1280, 720, 30
 	video := youtube.Format{Itag: 302, URL: "https://r1.googlevideo.com/videoplayback?itag=302&n=" + nChal,
@@ -433,6 +434,17 @@ func TestASetupOutOfTimeTriesNothingElse(t *testing.T) {
 			_, err := DownloadDash(ctx, job, &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlayerURL: nPlayer, DashManifestSource: "web",
 				DashManifestURL: "http://127.0.0.1:1/api/manifest/dash/id/abc?n=" + nChal}, solver, nil, &bgutils.PotProvider{}, nil)
 			return mints.Load() == 0, err
+		}},
+		{"a DASH segment", func(ctx context.Context, job *JobContext, solver cipher.Solver) (bool, error) {
+			_, err := DownloadDash(ctx, job, &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlayerURL: nPlayer, DashManifestSource: "tv_auth",
+				DashManifestURL: newManifestServer(t, nMPD).URL + "/api/manifest/dash/id/abc"}, solver, nil, nil, nil)
+			return true, err
+		}},
+		{"a DASH init", func(ctx context.Context, job *JobContext, solver cipher.Solver) (bool, error) {
+			mpd := strings.Replace(nMPD, "</BaseURL>", `</BaseURL><SegmentList><Initialization sourceURL="init"/></SegmentList>`, 1)
+			_, err := DownloadDash(ctx, job, &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlayerURL: nPlayer, DashManifestSource: "tv_auth",
+				DashManifestURL: newManifestServer(t, mpd).URL + "/api/manifest/dash/id/abc"}, solver, nil, nil, nil)
+			return true, err
 		}},
 		{"an HLS master", func(ctx context.Context, job *JobContext, solver cipher.Solver) (bool, error) {
 			orig, asked := fetchCookielessHls, false

@@ -140,7 +140,7 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 		return nil, fmt.Errorf("fetch HLS manifest: %w", err)
 	}
 	if statusCode == http.StatusForbidden || statusCode == http.StatusGone {
-		reportRefusedLink(job, potProvider, fmt.Sprintf("the HLS master playlist (HTTP %d)", statusCode))
+		reportRefusedLink(job, []string{videoInfo.HlsPlayerURL()}, players, potProvider, fmt.Sprintf("the HLS master playlist (HTTP %d)", statusCode))
 	}
 	if statusCode != http.StatusOK {
 		return nil, fmt.Errorf("failed to fetch HLS manifest: HTTP %d", statusCode)
@@ -229,7 +229,9 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	}
 
 	result := &DownloadResult{
-		IsHls: true,
+		IsHls:          true,
+		VideoPlayerURL: videoInfo.HlsPlayerURL(),
+		AudioPlayerURL: videoInfo.HlsPlayerURL(),
 		// An HLS variant maps to no player-response format, so no
 		// VideoFormat says how long a segment runs; the finalize's join
 		// point (owner decision CJ-3) needs it for an MPEG-TS that joined

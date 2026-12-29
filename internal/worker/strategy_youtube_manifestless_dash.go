@@ -389,6 +389,7 @@ func DownloadManifestlessDash(
 		result.VideoHeight = videoStream.Height
 		result.VideoFps = videoStream.FPS
 		result.VideoItag = videoStream.Itag
+		result.VideoPlayerURL = formatByItag(videoInfo.Formats, videoStream.Itag).SolverPlayerURL(videoInfo.PlayerURL)
 		// A part that force-starts mid-stream (quality split / restart) begins
 		// at sq>0, but manifest-free DASH carries the ftyp+moov init only inline
 		// at sq=0. Point InitURL at sq=0 so the engine prepends the extracted
@@ -448,7 +449,7 @@ func DownloadManifestlessDash(
 		// DashStreamInfo copy was mutated with the resolved one.
 		if videoInfo.PlayerURL != "" && solver != nil {
 			result.VideoDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, formatByItag(videoInfo.Formats, videoItagChosen).SolverPlayerURL(videoInfo.PlayerURL), players, potProvider, "manifestless DASH video")
+				invalidate403Caches(job, result.VideoPlayerURL, players, potProvider, "manifestless DASH video")
 				fresh, err := resolveFormatURLByItag(ctx, videoInfo.Formats, videoItagChosen, solver, videoInfo.PlayerURL, job.Logger)
 				if err != nil {
 					job.Logger.Warn("manifestless DASH video: fresh URL re-resolve failed", "jobID", job.Job.ID, "err", err)
@@ -469,6 +470,7 @@ func DownloadManifestlessDash(
 	if audioStream != nil {
 		result.HasAudio = true
 		result.AudioItag = audioStream.Itag
+		result.AudioPlayerURL = formatByItag(videoInfo.Formats, audioStream.Itag).SolverPlayerURL(videoInfo.PlayerURL)
 		result.AudioPath = filepath.Join(job.StagingDir, "audio_stream")
 		audioInitURL := ""
 		if forceAudioSeq && audioStartSeq > 0 {
@@ -512,7 +514,7 @@ func DownloadManifestlessDash(
 		})
 		if videoInfo.PlayerURL != "" && solver != nil {
 			result.AudioDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, formatByItag(videoInfo.Formats, audioItagChosen).SolverPlayerURL(videoInfo.PlayerURL), players, potProvider, "manifestless DASH audio")
+				invalidate403Caches(job, result.AudioPlayerURL, players, potProvider, "manifestless DASH audio")
 				fresh, err := resolveFormatURLByItag(ctx, videoInfo.Formats, audioItagChosen, solver, videoInfo.PlayerURL, job.Logger)
 				if err != nil {
 					job.Logger.Warn("manifestless DASH audio: fresh URL re-resolve failed", "jobID", job.Job.ID, "err", err)
