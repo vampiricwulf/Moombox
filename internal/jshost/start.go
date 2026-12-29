@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,12 +81,18 @@ func (o Options) start(stderr io.Writer) (*process, error) {
 }
 
 // environment is Moombox's own without what is meant for Moombox alone: the marks that
-// its launcher sets, and the switch for its profiler.
+// its launcher sets, and the switch for its profiler. PATH is not in it either. Each
+// start of a worker initialises all packages of Moombox, and one of them,
+// github.com/atotto/clipboard, looks for its programs in the whole PATH. In WSL, which
+// has the folders of Windows there, that takes half a second. A worker starts no
+// program.
 func environment(moombox []string) []string {
 	return slices.DeleteFunc(moombox, func(v string) bool {
 		name, _, _ := strings.Cut(v, "=")
-		name = strings.ToUpper(name) // on Windows both spellings are the same variable
-		return strings.HasPrefix(name, "_MOOMBOX_") || name == "MOOMBOX_PPROF"
+		if runtime.GOOS == "windows" { // Path is the same variable there
+			name = strings.ToUpper(name)
+		}
+		return strings.HasPrefix(name, "_MOOMBOX_") || name == "MOOMBOX_PPROF" || name == "PATH"
 	})
 }
 

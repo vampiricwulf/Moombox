@@ -1372,28 +1372,32 @@ func TestWhyAProcessEnded(t *testing.T) {
 }
 
 func TestTheEnvironment(t *testing.T) {
-	t.Setenv("_MOOMBOX_CHILD", "1")
-	t.Setenv("_MOOMBOX_LAUNCHER_VERSION", "9.9.9")
-	t.Setenv("MOOMBOX_PPROF", "1")
-	t.Setenv("MOOMBOX_NO_TUI", "1") // stays, like everything else
+	kept := []string{"_MOOMBOX_CHILD", "_MOOMBOX_LAUNCHER_VERSION", "MOOMBOX_PPROF", "PATH"} // from the worker
+	path := os.Getenv("PATH")
+	for _, name := range kept {
+		t.Setenv(name, path)
+	}
+	if runtime.GOOS == "windows" { // where it is the same variable under its usual name
+		os.Unsetenv("PATH")
+		kept[3] = "Path"
+	}
+	t.Setenv("Path", path) // elsewhere it is another one, which stays like everything else
+	t.Setenv("MOOMBOX_NO_TUI", "1")
 	t.Setenv("JSHOST_TEST_VALUE", "ü = \"x\"")
 	s := newInstalled(t, standInArgs(behaviour{Tells: "environment"}))
 	got, err := s.PreparePlayer(inAHurry(t), wire.ByPort, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := slices.DeleteFunc(os.Environ(), func(v string) bool {
-		return strings.HasPrefix(v, "_MOOMBOX_") || strings.HasPrefix(v, "MOOMBOX_PPROF=")
-	})
-	seen := strings.Split(string(got), "\n")
-	for _, v := range want {
-		if !slices.Contains(seen, v) {
-			name, _, _ := strings.Cut(v, "=")
-			t.Errorf("the worker does not see %s as it is", name)
+	seen, all := strings.Split(string(got), "\n"), os.Environ()
+	for _, v := range all {
+		name, _, _ := strings.Cut(v, "=")
+		if sees := slices.Contains(seen, v); sees == slices.Contains(kept, name) {
+			t.Errorf("the worker sees %s as it is: %v, want %v", name, sees, !sees)
 		}
 	}
-	if len(seen) != len(want) {
-		t.Errorf("the worker sees %d variables, want %d", len(seen), len(want))
+	if len(seen) != len(all)-len(kept) {
+		t.Errorf("of %d variables the worker sees %d, want all but %d", len(all), len(seen), len(kept))
 	}
 }
 
