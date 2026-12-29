@@ -60,6 +60,9 @@ var allowedInterpreterHosts = []string{
 	"youtube.com",
 }
 
+// hostNameRe is what a host name looks like that is written in ASCII.
+var hostNameRe = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
+
 // checkedChallenge is a challenge that canonicalizeChallenge has let through.
 type checkedChallenge struct {
 	program, globalName string
@@ -136,7 +139,15 @@ func canonicalizeChallenge(raw json.RawMessage) (checked checkedChallenge, reaso
 		// sees; refuse rather than reason about it.
 		return checkedChallenge{}, atnBadInterpHost + ": userinfo present"
 	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	// Look at the host BEFORE it is in lower case: ToLower makes an ASCII i of
+	// a capital I with a dot (U+0130), so s.ytİmg.com would pass for
+	// s.ytimg.com. But the DNS knows it as s.xn--ytimg-9fd.com, and that is
+	// where the script would come from.
+	host := strings.TrimSuffix(u.Hostname(), ".")
+	if !hostNameRe.MatchString(host) {
+		return checkedChallenge{}, atnBadInterpHost
+	}
+	host = strings.ToLower(host)
 	if !slices.Contains(allowedInterpreterHosts, host) {
 		return checkedChallenge{}, atnBadInterpHost
 	}

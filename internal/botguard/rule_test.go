@@ -62,6 +62,21 @@ func TestAllowedInterpreterHosts(t *testing.T) {
 	}
 }
 
+// The letter in these hosts is a capital I with a dot (U+0130). In lower case it is a
+// plain i, and the host looks like one on the list. But it is another one: Go would
+// fetch the first script here from s.xn--ytimg-9fd.com.
+func TestAHostThatOnlyLooksAllowed(t *testing.T) {
+	for _, address := range []string{
+		"//s.yt\u0130mg.com/js/th/a.js",
+		"//s.yt%C4%B0mg.com/js/th/a.js", // the same letter in an address
+		"//www.gstat\u0130c.com/js/th/a.js",
+		"//ssl.gstat\u0130c.com/js/th/a.js",
+		"//gstat\u0130c.com/js/th/a.js",
+	} {
+		wantRefused(t, address, homepage(challengeWith(address)), atnBadInterpHost)
+	}
+}
+
 // TestCanonicalizeChallengeDefeatsParserDifferential pins the rebuild-don't-
 // forward rule. Go's encoding/json matches the fields of a struct
 // case-insensitively, with the last match winning, and JSON.parse does not. So
