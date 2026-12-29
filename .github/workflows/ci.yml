@@ -20,10 +20,10 @@ name: CI
 #          download, no sidecar build, no FFmpeg.
 #   js     bgutil-sidecar's `npm test` and the frontend suite (`node --test`
 #          in web/tests after its own `npm ci`, so jsdom is present). No Go.
-#          It and the windows shards that run internal/bgutils/sidecar or
-#          internal/cipher are the jobs that download the real YouTube
-#          player the cipher tests read (fetch-cipher-fixture.sh);
-#          everywhere else they skip.
+#          It and the windows shards that run internal/bgutils/sidecar,
+#          internal/jsassets or internal/jsworker are the jobs that download
+#          the real YouTube player some tests read
+#          (fetch-cipher-fixture.sh); everywhere else those tests skip.
 #   test   the Go suite, `go test -count=1`, in three flavours, each split
 #          by package into shards that run side by side:
 #            linux    go test on ubuntu

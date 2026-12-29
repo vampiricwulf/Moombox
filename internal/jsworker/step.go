@@ -15,6 +15,13 @@ import (
 // engineMemory is how much the scripts of one page or one player can hold.
 const engineMemory = 128 << 20
 
+// Every engine of the worker comes from one of these. The tests watch what they
+// return, to see that each engine is closed in the end.
+var (
+	newEngine             = jsengine.New
+	newEngineWithoutDates = jsengine.NewWithoutDates
+)
+
 // call makes one call on e as a part of a step. The step's context has a
 // deadline, and when it is over the call ends with jsengine.ErrStopped. The time
 // for which e waits for its turn counts, so the worker answers within its limit

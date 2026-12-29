@@ -2,8 +2,8 @@
 // requests, how they fail, and how long they may take. The worker is a copy of
 // Moombox, so both sides use this one package.
 //
-// It imports nothing of Moombox. The solver in internal/cipher uses it, and the
-// worker uses a part of that solver.
+// It must not import anything of Moombox. Then every package that asks something of
+// the worker can import it, also one that the worker itself is made of.
 //
 // Most of what a request holds must never be logged: tokens, challenges, and what
 // YouTube knows about the visitor.
@@ -114,20 +114,41 @@ func (e *Error) Error() string { return e.Text }
 // maxText is how many characters the text of an Error has at most.
 const maxText = 300
 
+// secretLength is how long a word has to be to count as a secret. Hardly any name
+// that an error mentions is that long.
+const secretLength = 32
+
 // NewError makes one line of text and cuts it, because a script puts into its
-// error text what it likes, and as much as it likes.
+// error text what it likes, and as much as it likes. The text goes into the log, so
+// what could be a token, a challenge or visitor data becomes … before that.
 func NewError(kind, text string) *Error {
-	line := make([]rune, 0, maxText)
+	var line []rune
+	word := 0 // the length of the word that r ends, if a secret can look like it
 	for _, r := range text {
-		if !unicode.IsPrint(r) {
-			r = ' '
+		if inSecrets(r) {
+			word++
+		} else {
+			word = 0
 		}
-		if r == ' ' && (len(line) == 0 || line[len(line)-1] == ' ') {
-			continue
-		}
-		if line = append(line, r); len(line) == maxText {
+		if word == 0 && len(line) >= maxText {
 			break
 		}
+		switch {
+		case word > secretLength: // nothing: the … stands for this one too
+		case word == secretLength:
+			line = append(line[:len(line)-secretLength+1], '…')
+		case r != ' ' && unicode.IsPrint(r):
+			line = append(line, r)
+		case len(line) > 0 && line[len(line)-1] != ' ':
+			line = append(line, ' ')
+		}
 	}
+	line = line[:min(len(line), maxText)]
 	return &Error{kind, strings.TrimSuffix(string(line), " ")}
+}
+
+// inSecrets reports whether r is one of the characters that tokens and the like
+// are written in: base64 of both kinds, also as a part of an address.
+func inSecrets(r rune) bool {
+	return 'A' <= r && r <= 'Z' || 'a' <= r && r <= 'z' || '0' <= r && r <= '9' || strings.ContainsRune("+/_=%-", r)
 }

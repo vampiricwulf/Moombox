@@ -52,7 +52,7 @@ func preparePlayer(ctx context.Context, by, js string) ([]byte, error) {
 // prepareWithEjs has yt-dlp's own ejs prepare a player. That takes it many
 // seconds, so its engine is one that no other has to wait for.
 func prepareWithEjs(ctx context.Context, js string) (string, error) {
-	e, err := jsengine.NewWithoutDates(ejsMemory)
+	e, err := newEngineWithoutDates(ejsMemory)
 	if err != nil {
 		return "", err
 	}
@@ -111,7 +111,7 @@ func (p *players) loadBefore(ctx context.Context, name string, compiled []byte) 
 	if len(p.loaded) == maxPlayers {
 		p.take(p.loaded[0].name).engine.Close()
 	}
-	e, err := jsengine.New(engineMemory)
+	e, err := newEngine(engineMemory)
 	if err != nil {
 		return failure(doing, err)
 	}
@@ -162,6 +162,11 @@ func (l *player) solve(ctx context.Context, in wire.SolveIn) (wire.SolveOut, err
 	out := wire.SolveOut{Sigs: map[string]string{}, Ns: map[string]string{}}
 	for _, sig := range in.Sigs {
 		answer, err := l.answer(ctx, "sig", sig)
+		// The solver puts it into an address, has the player work on that, and reads
+		// it back. So a player that does nothing gives back what it got.
+		if err == nil && answer == sig {
+			err = errors.New("the player left the signature as it was")
+		}
 		if err != nil {
 			return out, err
 		}

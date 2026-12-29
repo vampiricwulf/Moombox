@@ -18,13 +18,39 @@ func TestTheTextOfAnErrorIsOneShortLine(t *testing.T) {
 		{"short", "no token function", "no token function"},
 		{"several lines", "TypeError: no\r\n    at f (<eval>:1:2)\n\tat g\n", "TypeError: no at f (<eval>:1:2) at g"},
 		{"too long", strings.Repeat("ü", 100_000), strings.Repeat("ü", 300)},
-		{"a space where it is cut", strings.Repeat("a", 299) + " b", strings.Repeat("a", 299)},
+		{"a space where it is cut", strings.Repeat("ü", 299) + " b", strings.Repeat("ü", 299)},
 		{"what a terminal obeys", "\x1b[2Jgone\x00\u202e\u2028end", "[2Jgone end"},
 		{"bytes that are no text", "a\xffb", "a\uFFFDb"},
 		{"nothing", " \n", ""},
 	} {
 		if got := NewError(KindScript, c.text); got.Kind != KindScript || got.Text != c.want {
 			t.Errorf("%s: %+q of kind %q, want %+q", c.name, got.Text, got.Kind, c.want)
+		}
+	}
+}
+
+// The text goes into the log, which must not hold a token, a challenge or what
+// YouTube knows about the visitor. Those here are made up.
+func TestTheTextOfAnErrorHoldsNoSecret(t *testing.T) {
+	const visitor, token = "CgtNYWRlVXAxMjM0NSj-_7q8BjIKCgJERRIEEgAgSA%3D%3D", "MnRoaXMvaXMrbWFkZS91cCthbmQvb25seS9hL3Rlc3Q+Lz8/Lz4="
+	for _, c := range []struct{ text, want string }{
+		{"CanvasRenderingContext2D is not defined", "CanvasRenderingContext2D is not defined"},
+		{strings.Repeat("a", 31) + " " + strings.Repeat("b", 32) + ".", strings.Repeat("a", 31) + " …."},
+		{"no '" + visitor + "' in\n" + token, "no '…' in …"},
+		{strings.Repeat(token, 1000) + " is long", "… is long"},
+	} {
+		if got := NewError(KindScript, c.text).Text; got != c.want {
+			t.Errorf("%.80q became %q, want %q", c.text, got, c.want)
+		}
+	}
+	// Wherever it begins, also just before the place where the text is cut.
+	for before := range 310 {
+		text := strings.Repeat("ü", before)
+		want := []rune(text + "… and more")
+		want = want[:min(len(want), 300)]
+		got := NewError(KindScript, text+visitor+" and more").Text
+		if got != strings.TrimSuffix(string(want), " ") {
+			t.Fatalf("a secret after %d characters became %q", before, strings.TrimLeft(got, "ü"))
 		}
 	}
 }

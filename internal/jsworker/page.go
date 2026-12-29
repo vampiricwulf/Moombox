@@ -50,7 +50,7 @@ func openPage(ctx context.Context) (*page, error) {
 	const doing = "opening the page"
 	ctx, cancel := context.WithTimeout(ctx, wire.Limit(wire.OpOpenPage, ""))
 	defer cancel()
-	e, err := jsengine.New(engineMemory)
+	e, err := newEngine(engineMemory)
 	if err != nil {
 		return nil, failure(doing, err)
 	}
@@ -134,6 +134,8 @@ func (p *page) token(ctx context.Context, integrityToken, binding string) (strin
 		return "", errClosed()
 	case !p.ran:
 		return "", wire.NewError(wire.KindRequest, "BotGuard has not run on this page")
+	case integrityToken == "": // BotGuard would make a token all the same
+		return "", wire.NewError(wire.KindRequest, "the integrity token is empty")
 	}
 	return p.step(ctx, wire.Limit(wire.OpToken, ""), "making the token",
 		fmt.Sprintf("%s.token(%s,%s)", driver, quote(integrityToken), quote(binding)))

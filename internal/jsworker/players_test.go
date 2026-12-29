@@ -5,9 +5,13 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"runtime"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,8 +21,64 @@ import (
 )
 
 // TestMain runs the package's tests through treeguard.Run, which fails the
-// run when they leave a file in this directory.
-func TestMain(m *testing.M) { os.Exit(treeguard.Run(m)) }
+// run when they leave a file in this directory. An engine that is still open at
+// the end fails it too: the worker would never get its memory back.
+func TestMain(m *testing.M) {
+	openEngines := watchEngines()
+	code := treeguard.Run(m)
+	if open := openEngines(); len(open) > 0 {
+		fmt.Fprintf(os.Stderr, "%d engines were never closed. They were made by:\n  %s\n", len(open), strings.Join(open, "\n  "))
+		code = 1
+	}
+	os.Exit(code)
+}
+
+// watchEngines notes every engine that the worker's code makes from now on. The
+// function that it returns says who made those that are still open.
+func watchEngines() (open func() []string) {
+	var mu sync.Mutex
+	made := map[*jsengine.Engine]string{}
+	watch := func(create func(int) (*jsengine.Engine, error)) func(int) (*jsengine.Engine, error) {
+		return func(memoryLimit int) (*jsengine.Engine, error) {
+			e, err := create(memoryLimit)
+			if err == nil {
+				mu.Lock()
+				defer mu.Unlock()
+				made[e] = callers()
+			}
+			return e, err
+		}
+	}
+	newEngine, newEngineWithoutDates = watch(newEngine), watch(newEngineWithoutDates)
+	return func() (open []string) {
+		for e, by := range made {
+			// A closed engine takes no function. Eval would tell as well, but not of
+			// an engine from a synctest bubble, whose channels are no good out here.
+			if e.Define("open", func(string) string { return "" }) == nil {
+				open = append(open, by)
+			}
+		}
+		slices.Sort(open)
+		return open
+	}
+}
+
+// callers lists the functions of this package that called the one that asks, up to
+// the test.
+func callers() string {
+	var names []string
+	pc := make([]uintptr, 32)
+	frames := runtime.CallersFrames(pc[:runtime.Callers(3, pc)])
+	for {
+		frame, more := frames.Next()
+		if _, name, ours := strings.Cut(frame.Function, "/internal/jsworker."); ours {
+			names = append(names, name)
+		}
+		if !more {
+			return strings.Join(names, " < ")
+		}
+	}
+}
 
 // A small player with the shape of YouTube's: synthPlayer(builderAlr) of
 // internal/cipher/extractor_test.go, where its parts are explained.
@@ -137,7 +197,12 @@ func TestAnAnswerThatIsNone(t *testing.T) {
 			t.Errorf("an n that gives %s: the answer is %q, want none", answer, got)
 		}
 	}
-	for _, answer := range []string{`""`, `5`, `null`} {
+	for _, answer := range []string{
+		`""`,
+		`5`,
+		`null`,
+		`challenge`, // what comes out of a player that does nothing with it
+	} {
 		load(t, p, "sig", "_result.sig = (challenge) => "+answer)
 		_, err := p.solve(t.Context(), wire.SolveIn{Player: "sig", Sigs: []string{"abcd"}})
 		wantKind(t, "a signature that gives "+answer, err, wire.KindScript)

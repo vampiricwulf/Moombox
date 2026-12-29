@@ -90,17 +90,36 @@ func TestAPageRunsBotGuardAndMakesTokens(t *testing.T) {
 	}
 }
 
-// BotGuard puts the list of its callers into its answer. A page whose tokens
-// YouTube accepts has one function without a name there, which a script calls.
+// BotGuard reads who calls it and puts that into its answer. These are the callers
+// on the page whose tokens YouTube accepted, for each of its four functions that
+// the page calls. The first in a list is the function itself.
 func TestWhoCallsBotGuard(t *testing.T) {
 	p := openTestPage(t)
-	callers := mustRun(t, p, `globalThis.standin={a:function(program,ready){
-		var callers=new Error().stack;
-		ready(function(done,args){args[2].push(function(){});done(callers)})
-	}}`)
-	got := regexp.MustCompile(`:\d+:\d+`).ReplaceAllString(strings.Join(strings.Fields(callers), " "), "")
-	if want := "at a (<input>) at <anonymous> (<eval>) at <eval> (<eval>)"; got != want {
-		t.Errorf("BotGuard is called by %s, want %s", got, want)
+	mustRun(t, p, `globalThis.callers={};
+		globalThis.standin={a:function(program,ready){
+			callers.start=new Error().stack;
+			ready(function(done,args){
+				callers.answer=new Error().stack;
+				args[2].push(function(){
+					callers.tokenMaker=new Error().stack;
+					return function(){callers.token=new Error().stack;return new Uint8Array(1)}
+				});
+				done("answer")
+			})
+		}}`)
+	if _, err := p.token(t.Context(), "AAAA", "vid"); err != nil {
+		t.Fatal(err)
+	}
+	for function, want := range map[string]string{
+		"start":      "at a (<input>) at <anonymous> (<eval>) at <eval> (<eval>)",
+		"answer":     "at <anonymous> (<input>) at <anonymous> (<eval>) at <eval> (<eval>)",
+		"tokenMaker": "at <anonymous> (<input>) at <anonymous> (<eval>) at <eval> (<eval>)",
+		"token":      "at <anonymous> (<input>) at <anonymous> (<eval>)", // from a promise
+	} {
+		stack := strings.Join(strings.Fields(evalOn(t, p, "callers."+function)), " ")
+		if got := regexp.MustCompile(`:\d+:\d+`).ReplaceAllString(stack, ""); got != want {
+			t.Errorf("%s has the callers\n%s, want\n%s", function, got, want)
+		}
 	}
 }
 
@@ -270,6 +289,16 @@ func TestAPageServesOneRun(t *testing.T) {
 	wantKind(t, "a second run", err, wire.KindRequest)
 	token, err := p.token(t.Context(), "AAAA", "vid")
 	wantBytes(t, "a token after the second run", token, err, "\x03vid")
+}
+
+// BotGuard itself makes a token out of an empty one.
+func TestATokenNeedsAnIntegrityToken(t *testing.T) {
+	p := openTestPage(t)
+	mustRun(t, p, standin)
+	_, err := p.token(t.Context(), "", "vid")
+	wantKind(t, "a token with an empty integrity token", err, wire.KindRequest)
+	token, err := p.token(t.Context(), "AAAA", "vid") // nothing was tried before
+	wantBytes(t, "a token after that", token, err, "\x03vid")
 }
 
 func TestAPageThatFailedIsClosed(t *testing.T) {
@@ -443,9 +472,13 @@ func TestSavedChallenges(t *testing.T) {
 			p := openTestPage(t)
 			in := wire.BotGuardIn{Ytcfg: saved.Ytcfg, Program: saved.Program, GlobalName: saved.GlobalName}
 			answer, err := p.botGuard(t.Context(), in, saved.Interpreter)
-			var e *wire.Error
-			if errors.As(err, &e) {
-				t.Fatalf("BotGuard failed: %s, with a text of %d characters", e.Kind, len(e.Text))
+			if err != nil {
+				kind := "an error that is none of the worker's"
+				var e *wire.Error
+				if errors.As(err, &e) {
+					kind = e.Kind
+				}
+				t.Fatalf("BotGuard failed: %s, with a text of %d bytes", kind, len(err.Error()))
 			}
 			t.Logf("an answer of %d characters", len(answer))
 		})
