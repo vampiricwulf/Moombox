@@ -41,12 +41,22 @@ type solverWorld struct {
 	scripts map[string]int           // the numbers of YouTube's scripts, which begin with 1
 	cached  map[string]string        // the digest of each player's main script in the files' cache
 	told    map[string]string        // the one that the solver was told of since the start
-	worker  int                      // goes up when the worker ends
 	loaded  []string                 // the names of the players in the worker; the one used longest ago comes first
 	names   map[string]string        // what each name has ever stood for
-	starts  chan struct{}            // nil while a worker can be started; closed when one can be again
-	outage  time.Time                // since when none can be started
 	fails   func(n solverNote) error // what goes wrong; nil for nothing
+
+	// The host's rules. One worker that ends without having answered anything is followed
+	// by the next at once. With the second in a row an outage begins. There is a pause
+	// before each start then, and the first answer ends it.
+	worker   int           // goes up when the worker ends
+	gone     chan struct{} // closed when this worker dies
+	serves   bool          // it has been started
+	answered bool          // it has answered something
+	deaths   int           // in a row
+	outage   time.Time     // since when there is one
+	pause    time.Duration
+	next     time.Time     // when the next start is due
+	starts   chan struct{} // nil while a worker can be started; closed when one can be again
 }
 
 // solverNote is one thing that was asked of a solverWorld.
@@ -100,6 +110,7 @@ func newSolverWorld(dir string, patterns solverPatterns) *solverWorld {
 		cached:   map[string]string{},
 		told:     map[string]string{},
 		names:    map[string]string{},
+		gone:     make(chan struct{}),
 	}
 	w.solver = NewWorkerSolver(w, w, NewCompiledStore(dir, w.log), w.log)
 	return w
@@ -113,20 +124,51 @@ func (w *solverWorld) restart() {
 	w.workerEnds()
 }
 
+// workerEnds has the worker leave because it is idle. What it is doing all the same comes
+// to its end.
 func (w *solverWorld) workerEnds() {
 	w.mu.Lock()
-	worker := w.worker
-	w.mu.Unlock()
-	w.dies(worker)
+	defer w.mu.Unlock()
+	w.ends()
 }
 
-// dies ends a worker, once for all whose requests were in it.
+// ends is for whoever holds w.mu.
+func (w *solverWorld) ends() {
+	w.worker++
+	w.gone = make(chan struct{})
+	w.serves, w.answered, w.loaded = false, false, nil
+}
+
+// dies ends a worker over a request, once for all whose requests were in it.
 func (w *solverWorld) dies(worker int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.worker != worker {
+		return
+	}
+	if !w.answered {
+		w.deaths++
+		if w.deaths == 2 && w.outage.IsZero() {
+			w.outage = time.Now()
+		}
+		if !w.outage.IsZero() {
+			w.pause = min(max(2*w.pause, 500*time.Millisecond), 30*time.Second)
+			w.next = time.Now().Add(w.pause)
+		}
+	}
+	close(w.gone)
+	w.ends()
+}
+
+// answers notes that a worker has answered something.
+func (w *solverWorld) answers(worker int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.worker == worker {
-		w.worker++
-		w.loaded = nil
+		w.answered = true
+	}
+	if w.starts == nil {
+		w.deaths, w.outage, w.pause = 0, time.Time{}, 0
 	}
 }
 
@@ -142,7 +184,7 @@ func (w *solverWorld) outageEnds() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	close(w.starts)
-	w.starts = nil
+	w.starts, w.outage = nil, time.Time{}
 }
 
 // youTubeChanges gives a script another content at the same address.
@@ -429,71 +471,110 @@ func (w *solverWorld) knowsPattern(sig string) {
 func (w *solverWorld) CanStart() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.starts == nil
+	return w.starts == nil && (w.outage.IsZero() || w.serves)
 }
 
-var errSolverNoWorker = fmt.Errorf("%w: exit code 3", jshost.ErrUnavailable)
+var (
+	errSolverNoWorker = fmt.Errorf("%w: exit code 3", jshost.ErrUnavailable)
+	errSolverGone     = fmt.Errorf("%w: exit code 3", jshost.ErrGone)
+)
 
-// inWorker does something in the worker. While none can be started, a caller waits as
-// the host lets it: not at all, or until a minute of the outage has passed. Loading and
-// solving happen one at a time, and a caller that waits for its turn can leave. When it
-// leaves later, the work goes on.
-func (w *solverWorld) inWorker(ctx context.Context, oneAtATime bool, do func() error) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	w.mu.Lock()
-	starts, over := w.starts, time.Until(w.outage.Add(time.Minute))
-	w.mu.Unlock()
-	if starts != nil {
-		if !jshost.MayWait(ctx) || over <= 0 {
+// aWorker waits until there is a worker, as the host lets a caller wait: not at all, or
+// until a minute of the outage has passed. A start that is due is made for whoever asks,
+// also when that one is turned away.
+func (w *solverWorld) aWorker(ctx context.Context) error {
+	for mayWait := false; ; {
+		w.mu.Lock()
+		starts, over := w.starts, w.outage.Add(time.Minute)
+		if starts == nil && (w.outage.IsZero() || w.serves) {
+			w.serves = true
+			w.mu.Unlock()
+			return nil
+		}
+		w.serves = starts == nil && !time.Now().Before(w.next)
+		serves, next := w.serves, w.next
+		w.mu.Unlock()
+		if mayWait = mayWait || jshost.MayWait(ctx); !mayWait || !time.Now().Before(over) {
 			return errSolverNoWorker
+		}
+		if serves {
+			return nil
+		}
+		if starts != nil || over.Before(next) {
+			next = over
 		}
 		select {
 		case <-starts:
-		case <-time.After(over):
-			return errSolverNoWorker
+		case <-time.After(time.Until(next)):
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	release := func() {}
-	if oneAtATime {
-		select {
-		case w.turn <- struct{}{}:
-			release = func() { <-w.turn }
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	w.mu.Lock()
-	worker := w.worker
-	w.mu.Unlock()
-	done := make(chan error, 1)
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				done <- fmt.Errorf("panic: %v", r)
-			}
-		}()
-		defer release()
-		err := do()
-		if errors.Is(err, jshost.ErrGone) {
-			w.dies(worker)
-		}
-		done <- err
-	}()
-	select {
-	case err := <-done:
+}
+
+// inWorker does something in the worker. When that dies over another request, this one
+// fails with it, or is repeated once. Loading and solving happen one at a time, and a
+// caller that waits for its turn can leave. When it leaves later, the work goes on.
+func (w *solverWorld) inWorker(ctx context.Context, repeats bool, do func() error) error {
+	if err := ctx.Err(); err != nil {
 		return err
-	case <-ctx.Done():
-		return ctx.Err()
+	}
+	oneAtATime := !repeats
+	for {
+		if err := w.aWorker(ctx); err != nil {
+			return err
+		}
+		release := func() {}
+		if oneAtATime {
+			select {
+			case w.turn <- struct{}{}:
+				release = func() { <-w.turn }
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		w.mu.Lock()
+		worker, gone, there := w.worker, w.gone, w.serves
+		w.mu.Unlock()
+		if !there { // it has ended while others had their turn
+			release()
+			continue
+		}
+		done := make(chan error, 1)
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					done <- fmt.Errorf("panic: %v", r)
+				}
+			}()
+			defer release()
+			err := do()
+			switch {
+			case errors.Is(err, jshost.ErrGone):
+				w.dies(worker)
+			case !errors.Is(err, jshost.ErrUnavailable) && !errors.Is(err, jshost.ErrClosed):
+				w.answers(worker)
+			}
+			done <- err
+		}()
+		var err error
+		select {
+		case err = <-done:
+		case <-gone:
+			err = errSolverGone
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if !errors.Is(err, jshost.ErrGone) || !repeats {
+			return err
+		}
+		repeats = false
 	}
 }
 
 func (w *solverWorld) PreparePlayer(ctx context.Context, by string, raw []byte) ([]byte, error) {
 	what := by + " " + string(raw)
-	if err := w.inWorker(ctx, false, func() error { return w.note("prepare", what, "") }); err != nil {
+	if err := w.inWorker(ctx, true, func() error { return w.note("prepare", what, "") }); err != nil {
 		return nil, err
 	}
 	return []byte(what), nil
@@ -501,7 +582,7 @@ func (w *solverWorld) PreparePlayer(ctx context.Context, by string, raw []byte) 
 
 func (w *solverWorld) LoadPlayer(ctx context.Context, name string, compiled []byte) error {
 	what := string(compiled)
-	return w.inWorker(ctx, true, func() error {
+	return w.inWorker(ctx, false, func() error {
 		if err := w.note("load", what, ""); err != nil {
 			return err
 		}
@@ -528,7 +609,7 @@ func (w *solverWorld) use(name string) {
 func (w *solverWorld) SolvePlayer(ctx context.Context, name string, sigs, ns []string) (wire.SolveOut, error) {
 	out := wire.SolveOut{Sigs: map[string]string{}, Ns: map[string]string{}}
 	_ = w.note("send", "", strings.Join(append(sigs, ns...), " "))
-	err := w.inWorker(ctx, true, func() error {
+	err := w.inWorker(ctx, false, func() error {
 		w.mu.Lock()
 		what, loaded := w.names[name], slices.Contains(w.loaded, name)
 		if loaded {
@@ -536,7 +617,9 @@ func (w *solverWorld) SolvePlayer(ctx context.Context, name string, sigs, ns []s
 		}
 		w.mu.Unlock()
 		if !loaded {
-			_ = w.note("miss", what, "")
+			if err := w.note("miss", what, ""); err != nil {
+				return err
+			}
 			return wire.NewError(wire.KindNotLoaded, "the player is not loaded")
 		}
 		for _, sig := range sigs {
@@ -663,7 +746,57 @@ func TestTheOrder(t *testing.T) {
 		w.wantN(t, "at first", "ejs tv#1")
 		w.knowsPattern(solverSigA)
 		w.onlySolves()
+		w.log.lines = nil
 		w.wantSig(t, "with a pattern", solverSigA)
+		if lines := w.log.aboveDebug(); len(lines) > 0 {
+			t.Errorf("the log says %q, although the signature is answered", lines)
+		}
+		if !w.solver.ChallengesSolvable(PlayerURLForID(solverPlayerID)) {
+			t.Error("the player counts as one that nobody can solve, although the signature is answered")
+		}
+	})
+	runInSolverWorld(t, "a signature whose player moves on meanwhile", func(t *testing.T, w *solverWorld) {
+		w.wantN(t, "at first", "port main#1")
+		w.knowsPattern(solverSigA)
+		sent := false
+		w.failing(func(n solverNote) error {
+			switch {
+			case n.doing == "send" && n.challenge == solverSigA && !sent:
+				sent = true
+				time.Sleep(5 * time.Second)
+			case n.doing == "solve" && (n.what != "ejs main#1" || n.challenge == solverSigA):
+				return wire.NewError(wire.KindScript, "no solutions from "+n.what)
+			}
+			return nil
+		})
+		done := solverGo(t, func() { w.wantSig(t, "with a pattern", solverSigA) })
+		synctest.Wait()
+		w.wantN(t, "from the others", "ejs main#1")
+		<-done
+		w.wantDid(t, "in the end", "prepare", solverFour[:3]...) // and not the last one, for the signature
+	})
+	// Without a folder, ejs has to prepare its player again when the worker has left.
+	t.Run("a signature of a player that ejs has to prepare again", func(t *testing.T) {
+		inSolverBubble(t, func(t *testing.T) {
+			w := newSolverWorld("", &solverSpecs{})
+			w.onlySolves("ejs main#1")
+			w.wantN(t, "at first", "ejs main#1")
+			w.knowsPattern(solverSigA)
+			w.workerEnds()
+			w.forget()
+			w.wantSig(t, "with a new worker", solverSigA)
+			w.wantDid(t, "with a new worker", "prepare")
+		})
+	})
+	// With one, it only has to be loaded.
+	runInSolverWorld(t, "a signature of a player that ejs has prepared before", func(t *testing.T, w *solverWorld) {
+		w.onlySolves("ejs main#1")
+		w.wantN(t, "at first", "ejs main#1")
+		w.knowsPattern(solverSigA)
+		w.workerEnds()
+		w.forget()
+		w.wantSig(t, "with a new worker", solverSigA)
+		w.wantDid(t, "with a new worker", "solve", "ejs main#1")
 	})
 }
 
@@ -882,6 +1015,7 @@ func TestEjsIsRefusedInThePortsPlace(t *testing.T) {
 		w.forget()
 		w.wantN(t, "with players that do solve", "ejs tv#1")
 		w.wantDid(t, "with players that do solve", "solve", "ejs tv#1")
+		w.wantNoFile(t, "with players that do solve", VariantMain) // the player stays with tv
 	})
 }
 
@@ -1417,6 +1551,40 @@ func TestNoWorker(t *testing.T) {
 		w.failing(func(n solverNote) error { return errSolverNoWorker })
 		w.wantSig(t, "without a worker", solverSigA)
 	})
+	runInSolverWorld(t, "a signature when it begins, whose player is being prepared", func(t *testing.T, w *solverWorld) {
+		w.knowsPattern(solverSigA)
+		w.failing(func(n solverNote) error {
+			if n.doing == "prepare" {
+				time.Sleep(10 * time.Second)
+			}
+			return nil
+		})
+		start := time.Now()
+		outage := solverGo(t, func() { time.Sleep(3 * time.Second); w.outageBegins() })
+		w.wantSig(t, "in an outage that has just begun", solverSigA)
+		wantTook(t, "an answer that is at hand", start, 3*time.Second)
+		<-outage
+		w.outageEnds()
+	})
+	runInSolverWorld(t, "a signature when it begins, whose player is there", func(t *testing.T, w *solverWorld) {
+		w.wantN(t, "at first", "port main#1")
+		w.knowsPattern(solverSigA)
+		w.failing(func(n solverNote) error {
+			if n.doing == "solve" && n.challenge == solverN {
+				time.Sleep(10 * time.Second)
+			}
+			return nil
+		})
+		others := solverGo(t, func() { _, _ = w.n(t) }) // so the signature has to wait for its turn
+		synctest.Wait()
+		start := time.Now()
+		outage := solverGo(t, func() { time.Sleep(3 * time.Second); w.outageBegins() })
+		w.wantSig(t, "in an outage that has just begun", solverSigA)
+		wantTook(t, "an answer that is at hand", start, 3*time.Second)
+		<-outage
+		w.outageEnds()
+		<-others
+	})
 	runInSolverWorld(t, "Moombox closes", func(t *testing.T, w *solverWorld) {
 		w.knowsPattern(solverSigA)
 		w.failing(func(n solverNote) error {
@@ -1540,6 +1708,11 @@ func TestAPlayerThatCannotBeFetched(t *testing.T) {
 		})
 		w.wantStale(t, "without main")
 		w.wantDid(t, "without main", "fetch", "main", "tv", "tv") // ejs asks for main no second time
+	})
+	runInSolverWorld(t, "a signature with a learned pattern needs none", func(t *testing.T, w *solverWorld) {
+		w.knowsPattern(solverSigA)
+		w.failing(unfetched(fmt.Errorf("%w: connection reset", ErrPlayerJSFetch), VariantMain, VariantTV))
+		w.wantSig(t, "without YouTube", solverSigA)
 	})
 	runInSolverWorld(t, "the connection breaks", func(t *testing.T, w *solverWorld) {
 		w.failing(unfetched(fmt.Errorf("%w: connection reset", ErrPlayerJSFetch), VariantMain))
@@ -1771,6 +1944,257 @@ func TestAWorkerThatEndsWhileLoading(t *testing.T) {
 		w.forget()
 		w.wantN(t, "after ten minutes", "ejs main#1") // which was the last to prepare that script
 		w.wantDid(t, "after ten minutes", "prepare")  // the file has done nothing wrong
+	})
+}
+
+// While no worker can be started, one that ends says nothing about the player that it was
+// to prepare. The host has just begun to look for the reason itself.
+func TestAPassingTrouble(t *testing.T) {
+	// trouble has every worker end over a preparation, for so long.
+	trouble := func(w *solverWorld, lasts time.Duration) {
+		over := time.Now().Add(lasts)
+		w.failing(func(n solverNote) error {
+			if n.doing == "prepare" && time.Now().Before(over) {
+				return errSolverGone
+			}
+			return nil
+		})
+	}
+	runInSolverWorld(t, "it ends when the solve has come to ejs", func(t *testing.T, w *solverWorld) {
+		trouble(w, 5*time.Second)
+		w.wantN(t, "during the trouble", "ejs main#1")
+		w.wantN(t, "after it", "ejs main#1")
+		// The tv script has done nothing wrong, so the port is still to try it.
+		w.onlySolves("port tv#1")
+		w.wantN(t, "when ejs cannot do it", "port tv#1")
+	})
+	runInSolverWorld(t, "it ends when the solve has come to the last one", func(t *testing.T, w *solverWorld) {
+		trouble(w, 20*time.Second)
+		w.wantN(t, "during the trouble", "ejs tv#1")
+		time.Sleep(10 * time.Minute)
+		w.wantN(t, "ten minutes later", "port main#1")
+	})
+	runInSolverWorld(t, "it outlasts the solve", func(t *testing.T, w *solverWorld) {
+		var reported []error
+		w.solver.OnResult(func(_ string, err error) { reported = append(reported, err) })
+		trouble(w, 35*time.Second)
+		_, err := w.n(t)
+		if !errors.Is(err, ErrSidecarUnavailable) || !errors.Is(err, jshost.ErrUnavailable) || errors.Is(err, ErrPlayerJSStale) || !strings.Contains(err.Error(), "exit code 3") {
+			t.Errorf("N = %v, want ErrSidecarUnavailable and what the host said", err)
+		}
+		if len(reported) != 1 || !errors.Is(reported[0], jshost.ErrUnavailable) {
+			t.Errorf("reported %v, want ErrUnavailable", reported)
+		}
+		w.wantDid(t, "during the trouble", "prepare", "port main#1", "port main#1", "port tv#1", "port tv#1",
+			"ejs main#1", "ejs main#1", "ejs tv#1", "ejs tv#1") // the host tries each twice
+		if lines := w.log.aboveDebug(); len(lines) > 0 {
+			t.Errorf("the log says %q, want nothing about the player", lines)
+		}
+		time.Sleep(time.Minute)
+		_, _ = w.n(t) // which has the host start a worker
+		synctest.Wait()
+		if !w.solver.ChallengesSolvable(PlayerURLForID(solverPlayerID)) {
+			t.Error("the player counts as one that nobody can solve")
+		}
+		w.wantN(t, "after it", "port tv#1")
+	})
+	// What fails for a reason of its own does so in an outage, too.
+	runInSolverWorld(t, "it ends when the solve has come to one that cannot do it", func(t *testing.T, w *solverWorld) {
+		over := time.Now().Add(5 * time.Second)
+		w.failing(func(n solverNote) error {
+			switch {
+			case n.doing != "prepare":
+			case time.Now().Before(over):
+				return errSolverGone
+			case n.what == "ejs main#1":
+				return wire.NewError(wire.KindScript, "no such player")
+			}
+			return nil
+		})
+		w.wantN(t, "during the trouble", "ejs tv#1")
+		w.forget()
+		w.onlySolves()
+		w.wantStale(t, "after it")
+		w.wantDid(t, "after it", "prepare") // and not ejs main again
+	})
+	// Solves of this player begin with ejs, and the first thing to do is to load it.
+	for _, before := range []bool{false, true} {
+		runInSolverWorld(t, fmt.Sprintf("it is over the loading, and has begun before: %v", before), func(t *testing.T, w *solverWorld) {
+			w.onlySolves("ejs main#1")
+			w.wantN(t, "at first", "ejs main#1")
+			w.restart()
+			over := time.Now().Add(time.Second)
+			if before {
+				over = over.Add(4 * time.Second)
+			}
+			w.failing(func(n solverNote) error {
+				if (n.doing == "prepare" || n.doing == "load") && time.Now().Before(over) {
+					return errSolverGone
+				}
+				return nil
+			})
+			if before {
+				if _, err := w.solver.run.PreparePlayer(t.Context(), wire.ByPort, []byte("something else")); !errors.Is(err, jshost.ErrGone) {
+					t.Fatalf("the workers end with %v, want ErrGone", err)
+				}
+			}
+			w.forget()
+			w.wantN(t, "during the trouble", "ejs tv#1")
+			w.wantDid(t, "during the trouble", "load", "ejs main#1", "ejs main#1", "ejs tv#1")
+			if before { // which was no fault of ejs main, then
+				w.wantN(t, "after it", "ejs main#1")
+			} else {
+				w.wantN(t, "after it", "ejs tv#1")
+			}
+		})
+	}
+	// One worker has ended over this solve in the trouble, and one after it.
+	runInSolverWorld(t, "it ends between two tries", func(t *testing.T, w *solverWorld) {
+		w.wantN(t, "at first", "port main#1")
+		time.Sleep(time.Hour)
+		w.workerEnds()
+		w.failing(func(n solverNote) error { return errSolverGone })
+		if _, err := w.solver.run.PreparePlayer(t.Context(), wire.ByPort, []byte("something else")); !errors.Is(err, jshost.ErrGone) {
+			t.Fatalf("the workers end with %v, want ErrGone", err)
+		}
+		died := map[string]bool{}
+		w.failing(func(n solverNote) error {
+			if (n.doing == "miss" || n.doing == "solve") && n.what == "port main#1" && !died[n.doing] {
+				died[n.doing] = true
+				return errSolverGone
+			}
+			return nil
+		})
+		w.wantN(t, "during the trouble", "port tv#1")
+		w.wantDid(t, "during the trouble", "recheck") // nothing speaks against the script
+		w.wantN(t, "after it", "port main#1")
+	})
+	runInSolverWorld(t, "it is over whatever a worker does", func(t *testing.T, w *solverWorld) {
+		w.wantN(t, "at first", "port main#1")
+		w.workerEnds()
+		over := time.Now().Add(20 * time.Second)
+		w.failing(func(n solverNote) error {
+			if slices.Contains([]string{"prepare", "load", "miss", "solve"}, n.doing) && time.Now().Before(over) {
+				return errSolverGone
+			}
+			return nil
+		})
+		w.wantN(t, "during the trouble", "ejs tv#1")
+		w.wantN(t, "after it", "port main#1") // which has never been at fault
+	})
+}
+
+// A player that ends every worker over it still comes to ejs, and the players beside it
+// are not taken for the like.
+func TestAPlayerThatEndsWorkers(t *testing.T) {
+	inSolverWorld(t, func(t *testing.T, w *solverWorld) {
+		const healthy = "aaaa0001"
+		solve := func(player, who string) {
+			t.Helper()
+			if got, err := w.solver.N(t.Context(), player, solverN); err != nil || got != solverN+" by "+who {
+				t.Errorf("%s: N = %q, %v, want the answer of %s", player, got, err, who)
+			}
+		}
+		solve(healthy, "port main#1")
+		w.failing(func(n solverNote) error {
+			switch {
+			case n.doing == "prepare" && strings.HasPrefix(n.what, "port"):
+				time.Sleep(700 * time.Millisecond) // so the healthy one is loaded again long before
+				return errSolverGone
+			case n.doing == "load":
+				time.Sleep(50 * time.Millisecond)
+			}
+			return nil
+		})
+		others := solverGo(t, func() {
+			for range 20 {
+				solve(healthy, "port main#1")
+				time.Sleep(200 * time.Millisecond)
+			}
+		})
+		solve(solverPlayerID, "ejs main#1")
+		<-others
+		w.forget()
+		solve(solverPlayerID, "ejs main#1")
+		w.wantDid(t, "later", "solve", "ejs main#1")
+		w.wantDid(t, "later", "prepare")
+	})
+}
+
+// One worker ends over the port's version of a script, and the next one over ejs's. That
+// is once for each of them, and not twice in a row.
+func TestADeathCountsForOnePlayer(t *testing.T) {
+	inSolverWorld(t, func(t *testing.T, w *solverWorld) {
+		const bad, unlucky = "aBadChallenge_16", "anUnluckySolve_1"
+		w.wantN(t, "at first", "port main#1")
+		died := map[string]bool{}
+		w.failing(func(n solverNote) error {
+			switch {
+			case n.challenge == bad && n.doing == "solve":
+				return wire.NewError(wire.KindScript, "no solutions")
+			case n.doing == "prepare" && n.what == "ejs main#1":
+				time.Sleep(10 * time.Second)
+			case n.challenge == unlucky && n.doing == "solve" && !died[n.what]:
+				died[n.what] = true
+				time.Sleep(time.Second)
+				return errSolverGone
+			}
+			return nil
+		})
+		done := solverGo(t, func() { _, _ = w.solver.N(t.Context(), solverPlayerID, bad) })
+		time.Sleep(9500 * time.Millisecond) // ejs's version comes while the unlucky one is asked
+		if got, err := w.solver.N(t.Context(), solverPlayerID, unlucky); err != nil || got != unlucky+" by ejs main#1" {
+			t.Errorf("N = %q, %v, want the answer of ejs main#1", got, err)
+		}
+		<-done
+	})
+}
+
+// What has failed with an old script is no reason to leave the new one alone.
+func TestARefusalDoesNotHitANewScript(t *testing.T) {
+	for _, doing := range []string{"prepare", "solve"} {
+		runInSolverWorld(t, "during a "+doing, func(t *testing.T, w *solverWorld) {
+			w.failing(func(n solverNote) error {
+				if n.doing == doing && n.what == "port main#1" {
+					time.Sleep(20 * time.Second)
+					return wire.NewError(wire.KindTime, "it did not finish")
+				}
+				return nil
+			})
+			done := solverGo(t, func() { w.wantN(t, "from the one that waits", "port main#2") })
+			time.Sleep(10 * time.Second)
+			w.youTubeChanges(VariantMain)
+			w.somebodyFetches()
+			<-done
+			w.wantDid(t, "in the end", "prepare", "port main#1", "port main#2")
+		})
+	}
+}
+
+// The main script changes while a solve that it has failed is on its way to the next one.
+// The new one has not had its try yet.
+func TestAPlayerStaysOnlyAfterRealFailures(t *testing.T) {
+	inSolverWorld(t, func(t *testing.T, w *solverWorld) {
+		const odd = "anOddChallenge16"
+		w.failing(func(n solverNote) error {
+			switch {
+			case n.challenge == odd && n.what == "port main#1":
+				return wire.NewError(wire.KindScript, "no solutions")
+			case n.doing == "prepare" && n.what == "port tv#1":
+				time.Sleep(2 * time.Second)
+			}
+			return nil
+		})
+		done := solverGo(t, func() {
+			if got, err := w.solver.N(t.Context(), solverPlayerID, odd); err != nil || got != odd+" by port tv#1" {
+				t.Errorf("the odd challenge gives %q, %v, want the answer of port tv#1", got, err)
+			}
+		})
+		time.Sleep(time.Second)
+		w.youTubeChanges(VariantMain)
+		w.somebodyFetches()
+		<-done
+		w.wantN(t, "with a new main script", "port main#2")
 	})
 }
 
@@ -2053,6 +2477,21 @@ func TestWhichScriptsAreUsed(t *testing.T) {
 		}
 		w.wantDid(t, "with a file from the future", "recheck", "main") // and not in ten years
 	})
+	// Without a folder ejs has to prepare it again, but the port is not tried again before.
+	t.Run("one address for both scripts, and ejs has to do it", func(t *testing.T) {
+		inSolverBubble(t, func(t *testing.T) {
+			const player = "75013312" + tclIDSuffix // variantOverrides
+			w := newSolverWorld("", &solverSpecs{})
+			w.onlySolves("ejs main#1")
+			for range 2 {
+				if _, err := w.solver.N(t.Context(), player, solverN); err != nil {
+					t.Errorf("N = %v, want an answer", err)
+				}
+				w.workerEnds()
+			}
+			w.wantDid(t, "with one address", "prepare", "port main#1", "ejs main#1", "ejs main#1")
+		})
+	})
 	runInSolverWorld(t, "one address for both scripts", func(t *testing.T, w *solverWorld) {
 		const player = "75013312" + tclIDSuffix // variantOverrides
 		w.onlySolves()
@@ -2063,6 +2502,104 @@ func TestWhichScriptsAreUsed(t *testing.T) {
 		if w.solver.ChallengesSolvable(PlayerURLForID(player)) {
 			t.Error("the player counts as one that somebody can solve")
 		}
+	})
+}
+
+// When a player's own n function throws, its signatures are answered all the same. Those
+// answers must not hide that no download works.
+func TestSignaturesAndNAreKeptApart(t *testing.T) {
+	noN := func(n solverNote) error {
+		if n.doing == "solve" && !strings.HasPrefix(n.challenge, "AOq0") {
+			return wire.NewError(wire.KindScript, "n is not a function")
+		}
+		return nil
+	}
+	inSolverWorld(t, func(t *testing.T, w *solverWorld) {
+		player := PlayerURLForID(solverPlayerID)
+		var reported []error
+		w.solver.OnResult(func(_ string, err error) { reported = append(reported, err) })
+		want := func(when string, solvable bool, want ...error) {
+			t.Helper()
+			if got := w.solver.ChallengesSolvable(player); got != solvable {
+				t.Errorf("%s: ChallengesSolvable = %v, want %v", when, got, solvable)
+			}
+			if !slices.EqualFunc(reported, want, errors.Is) {
+				t.Errorf("%s: reported %v, want %v", when, reported, want)
+			}
+			reported = nil
+		}
+		w.failing(func(n solverNote) error {
+			if n.doing == "solve" && n.what == "port main#1" {
+				return wire.NewError(wire.KindScript, "no solutions")
+			}
+			return noN(n)
+		})
+		w.wantStale(t, "n")
+		want("after an n", false, ErrPlayerJSStale)
+		w.wantSig(t, "a signature", solverSigA)
+		want("after a signature", false)
+		if err := w.solver.Check(t.Context(), player); !errors.Is(err, ErrPlayerJSStale) {
+			t.Errorf("Check = %v, want ErrPlayerJSStale", err)
+		}
+		time.Sleep(3 * time.Hour)
+		w.wantSig(t, "a signature hours later", solverSigA)
+		want("hours later", true) // it is worth another try, but nobody has seen an n work
+		for _, line := range w.log.aboveDebug() {
+			if strings.Contains(line, "Downloads work") {
+				t.Errorf("the log says %q, although no n is answered", line)
+			}
+		}
+
+		w.failing(nil)
+		w.wantN(t, "an n that works", "ejs main#1")
+		w.wantSig(t, "a signature after that", solverSigA)
+		want("after an n that works", true, nil, nil)
+		found := 0
+		for _, line := range w.log.aboveDebug() {
+			if strings.Contains(line, "Downloads work") {
+				found++
+			}
+		}
+		if found == 0 {
+			t.Errorf("the log says %q, want now what the player is solved with", w.log.aboveDebug())
+		}
+	})
+	runInSolverWorld(t, "the other way round", func(t *testing.T, w *solverWorld) {
+		var reported []error
+		w.solver.OnResult(func(_ string, err error) { reported = append(reported, err) })
+		w.failing(func(n solverNote) error {
+			if n.doing == "solve" && strings.HasPrefix(n.challenge, "AOq0") {
+				return wire.NewError(wire.KindScript, "no solutions")
+			}
+			return nil
+		})
+		if _, err := w.solver.Sig(t.Context(), solverPlayerID, solverSigA); !errors.Is(err, ErrPlayerJSStale) {
+			t.Errorf("Sig = %v, want ErrPlayerJSStale", err)
+		}
+		if _, err := w.n(t); err != nil {
+			t.Errorf("N = %v, want an answer", err)
+		}
+		if len(reported) != 1 {
+			t.Errorf("reported %v, want only that signatures fail", reported)
+		}
+		if w.solver.ChallengesSolvable(PlayerURLForID(solverPlayerID)) {
+			t.Error("the player counts as solvable, although no signature is answered")
+		}
+	})
+	runInSolverWorld(t, "a new script ends both", func(t *testing.T, w *solverWorld) {
+		w.failing(func(n solverNote) error {
+			if strings.HasSuffix(n.what, "#1") {
+				return noN(n)
+			}
+			return nil
+		})
+		w.wantStale(t, "n")
+		w.youTubeChanges(VariantMain)
+		w.somebodyFetches()
+		if !w.solver.ChallengesSolvable(PlayerURLForID(solverPlayerID)) {
+			t.Error("a new script that nobody has tried counts as one that nobody can solve")
+		}
+		w.wantN(t, "with a new script", "port main#2")
 	})
 }
 
@@ -2128,7 +2665,7 @@ func TestWhatIsReported(t *testing.T) {
 		w.wantStale(t, "with players that do not solve")
 		want("a player that nobody solves", ErrPlayerJSStale)
 		w.wantStale(t, "while all four are refused")
-		want("a solve that asked nobody")
+		want("a solve that met only refusals", ErrPlayerJSStale)
 		w.wantSig(t, "from the pattern again", solverSigA)
 		want("an answer from the pattern while all four are refused")
 

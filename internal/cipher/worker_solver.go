@@ -81,10 +81,15 @@ const (
 // others must go on being answered. So it only sends this one solve on to the next way. A
 // way is left alone for a while (solverRest) when trying it again would cost much and
 // change nothing: its preparation failed, it took too long or too much memory, or the
-// worker ended over it twice in a row.
+// worker ended over it twice in a row. But while no worker can be started, one that ends
+// says nothing about the way.
 //
 // When a way answers what those before it could not, the player stays with it. The folder
 // then has no file of the others, so that a new start of Moombox begins there as well.
+//
+// A player can have lost the one of its two functions and not the other. A download needs
+// both. So an answer to a signature does not hide that no n is answered, or the other way
+// round.
 type WorkerSolver struct {
 	run    PlayerRunner
 	files  playerFiles
@@ -122,15 +127,6 @@ func NewWorkerSolver(run PlayerRunner, files playerFiles, store *CompiledStore, 
 
 // Sig answers an encrypted signature. Its errors are those of N.
 func (s *WorkerSolver) Sig(ctx context.Context, playerID, encryptedSig string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	// Whoever asks the host now may have to wait a minute, and the pattern is at hand.
-	if !s.run.CanStart() {
-		if answer, ok := s.fromPattern(playerID, encryptedSig); ok {
-			return answer, nil
-		}
-	}
 	one := &oneSolve{challenge: encryptedSig, pattern: true}
 	answer, err := s.solve(ctx, playerID, one)
 	s.report(ctx, one, err)
@@ -174,8 +170,8 @@ func (s *WorkerSolver) Check(ctx context.Context, playerURL string) error {
 
 // ChallengesSolvable reports whether it makes sense to ask for the answers of the player
 // at an address. That no worker runs does not matter, as long as one can be started. It
-// makes no sense for a player that all ways have failed on a short time ago, unless one
-// has led to an answer since.
+// makes no sense for a player that all ways have failed on a short time ago, be it with a
+// signature or with an n, unless one has led to such an answer since.
 func (s *WorkerSolver) ChallengesSolvable(playerURL string) bool {
 	if !s.run.CanStart() {
 		return false
@@ -186,13 +182,16 @@ func (s *WorkerSolver) ChallengesSolvable(playerURL string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.players[PlayerIDFromURL(playerURL)]
-	return p == nil || !recently(p.nobody, solverRest)
+	return p == nil || !recently(p.nobody[true], solverRest) && !recently(p.nobody[false], solverRest)
 }
 
-// OnResult sets the function that hears of every solve that asked for a way: nil when
-// one led to an answer, and the error when the solve failed. It does not hear of an
-// answer from the learned pattern, which proves nothing about the ways, nor of a caller
-// whose time was over.
+// OnResult sets the function that hears of every solve: nil when a way has led to an
+// answer, and the error when none has. It does not hear of
+//
+//   - an answer from the learned pattern, which proves nothing about the ways
+//   - an answer to a signature while no n of the player is answered, or the other way
+//     round: no download works then
+//   - a caller whose time was over
 func (s *WorkerSolver) OnResult(fn func(playerID string, err error)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -200,14 +199,14 @@ func (s *WorkerSolver) OnResult(fn func(playerID string, err error)) {
 }
 
 func (s *WorkerSolver) report(ctx context.Context, one *oneSolve, err error) {
-	switch {
-	case err == nil && one.by == nil, // the pattern has answered
-		err != nil && ctx.Err() != nil,
-		err != nil && !one.asked:
+	if err != nil && ctx.Err() != nil {
 		return
 	}
 	s.mu.Lock()
 	fn := s.onResult
+	if err == nil && (one.by == nil || one.p.failsOn(!one.isN)) {
+		fn = nil
+	}
 	s.mu.Unlock()
 	if fn != nil {
 		fn(one.p.id, err)
@@ -218,40 +217,64 @@ func (s *WorkerSolver) report(ctx context.Context, one *oneSolve, err error) {
 type oneSolve struct {
 	challenge string
 	isN       bool // else it is a signature
-	pattern   bool // the learned pattern may answer it
+
+	pattern bool   // the learned pattern may answer it, and has not been asked yet
+	known   string // the pattern's answer
 
 	p        *solverPlayer
-	at       solveWay        // the way that it has come to
-	tried    map[string]bool // the loaded players that have failed on it, by name
-	patience time.Duration   // what is left of solverPatience
-	asked    bool            // it did not only meet ways that are left alone
-	by       *loadedPlayer   // who has answered it, nil for the pattern
+	at       solveWay            // the way that it has come to
+	tried    map[string]bool     // the loaded players that have failed on it, by name
+	gaveUp   map[solveWay]string // the ways that have failed for a reason of their own, each with the script that it had
+	patience time.Duration       // what is left of solverPatience
+	by       *loadedPlayer       // who has answered it, nil for the pattern
 }
+
+// errPatternKnows ends a solve whose answer is in oneSolve.known.
+var errPatternKnows = errors.New("the learned pattern knows the answer")
 
 // solve finds an answer. That the caller's time is over comes before everything else
 // that could be said.
+//
+// For a signature the learned pattern is asked once, before anything that takes long: the
+// end of an outage, or a preparation by ejs. At the latest it is asked before the solve
+// fails.
 func (s *WorkerSolver) solve(ctx context.Context, playerID string, one *oneSolve) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	one.p, one.tried, one.patience = s.player(playerID), map[string]bool{}, solverPatience
+	one.p, one.patience = s.player(playerID), solverPatience
+	one.tried, one.gaveUp = map[string]bool{}, map[solveWay]string{}
+	if !s.run.CanStart() && s.patternKnows(one) {
+		return one.known, nil
+	}
 	answer, err := s.tryWays(ctx, one)
-	if err == nil {
+	switch {
+	case err == nil:
 		return answer, nil
-	}
-	if ctx.Err() != nil {
+	case ctx.Err() != nil:
 		return "", ctx.Err()
+	case errors.Is(err, jshost.ErrClosed):
+		return "", err
+	case s.patternKnows(one):
+		return one.known, nil
 	}
-	// Not every solve has come past the pattern when it fails.
-	if one.pattern && !errors.Is(err, jshost.ErrClosed) {
-		if answer, ok := s.fromPattern(playerID, one.challenge); ok {
-			return answer, nil
-		}
+	if errors.Is(err, jshost.ErrUnavailable) {
+		err = fmt.Errorf("%w: %w", ErrSidecarUnavailable, err)
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		err = notTheCallers{err}
 	}
 	return "", err
+}
+
+// patternKnows asks the learned pattern, if that has not been done in this solve, and
+// reports whether the answer is there.
+func (s *WorkerSolver) patternKnows(one *oneSolve) bool {
+	if one.pattern {
+		one.pattern = false
+		one.known = s.fromPattern(one.p.id, one.challenge)
+	}
+	return one.known != ""
 }
 
 // notTheCallers is an error that comes from the end of somebody else's time: the HTTP
@@ -270,31 +293,19 @@ func (e notTheCallers) As(target any) bool { return errors.As(e.error, target) }
 // begin, until one leads to an answer.
 func (s *WorkerSolver) tryWays(ctx context.Context, one *oneSolve) (string, error) {
 	p := one.p
-	first, err := s.begin(ctx, one)
-	if err != nil {
-		return "", err
-	}
 	var failed []*wayFailed
-	for one.at = first; one.at < solveWays; {
+	for one.at < solveWays {
 		if p.oneScript && one.at.variant() == VariantTV {
 			one.at++
 			continue
 		}
-		// The pattern comes before ejs has to prepare anything. Where solves begin with
-		// ejs, it has done that, and its answer is the better one.
-		if one.pattern && one.at == max(ejsMain, first+1) {
-			if answer, ok := s.fromPattern(p.id, one.challenge); ok {
-				return answer, nil
-			}
-		}
-
 		c, err := s.playerFor(ctx, one)
 		if err == nil {
 			if one.tried[c.name] {
 				one.at++
 				continue
 			}
-			changed, end := s.newsOfDoubt(ctx, one, c)
+			changed, end := s.changedBeforeUse(ctx, one, c)
 			if end != nil {
 				return "", end
 			}
@@ -305,7 +316,7 @@ func (s *WorkerSolver) tryWays(ctx context.Context, one *oneSolve) (string, erro
 			var answer string
 			if answer, c, err = s.ask(ctx, one, c); err == nil {
 				one.by = c
-				s.answered(p, min(one.at, c.way), c)
+				s.answered(one)
 				return answer, nil
 			}
 		}
@@ -314,43 +325,39 @@ func (s *WorkerSolver) tryWays(ctx context.Context, one *oneSolve) (string, erro
 			return "", err
 		}
 		failed = append(failed, f)
-		s.noteFailure(p, f)
-		if c == nil { // it is left alone
+		if !f.outage {
+			s.noteFailure(one, f)
+		}
+		if c == nil { // it is left alone, or could not be got ready
 			one.at++
 			continue
 		}
 
 		one.tried[c.name] = true
-		changed, err := s.scriptHasChanged(ctx, one, c)
-		switch {
-		case err != nil:
-			return "", err
-		case changed:
-			one.at = solveWayOf(wire.ByPort, c.way.variant())
-		case c.way >= one.at:
+		if !f.outage {
+			changed, err := s.changedAfterFailure(ctx, one, c)
+			if err != nil {
+				return "", err
+			}
+			if changed {
+				one.at = solveWayOf(wire.ByPort, c.way.variant())
+				continue
+			}
+		}
+		// When the port's player was in ejs's place, because it was new, ejs has its turn yet.
+		if c.way >= one.at {
 			one.at++
-		default: // The port's player was in ejs's place, because it was new. ejs has its turn yet.
 		}
 	}
-	return "", s.nobodyAnswers(p, failed)
-}
-
-// begin returns the way with which the solves of a player begin.
-func (s *WorkerSolver) begin(ctx context.Context, one *oneSolve) (solveWay, error) {
-	p := one.p
-	s.mu.Lock()
-	if p.begun {
-		defer s.mu.Unlock()
-		return p.first, nil
+	if s.patternKnows(one) {
+		return "", errPatternKnows
 	}
-	work := s.join(p, "begin", func() error { return s.meet(p) })
-	s.mu.Unlock()
-	if err := s.wait(ctx, one, work); err != nil {
-		return 0, err
+	for _, f := range failed {
+		if f.outage { // so not all of them have had a try
+			return "", fmt.Errorf("%w: %v", jshost.ErrUnavailable, f.why)
+		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return p.first, nil
+	return "", s.nobodyAnswers(one, failed)
 }
 
 // meet finds out where the solves of a player begin that the solver does not know yet:
@@ -375,18 +382,25 @@ func (s *WorkerSolver) meet(p *solverPlayer) error {
 }
 
 // playerFor returns the loaded player whose turn it is (solverPlayer.turn), and has it
-// loaded or prepared first if need be. A *wayFailed says that the way is left alone.
+// loaded or prepared first if need be. A *wayFailed says that the way is left alone, or
+// that an outage kept it from being got ready.
 func (s *WorkerSolver) playerFor(ctx context.Context, one *oneSolve) (*loadedPlayer, error) {
 	p := one.p
-	for {
+	for looked := false; ; {
 		var work *solverWork
 		s.mu.Lock()
 		// Another solve may have found out meanwhile that the player's solves have to begin
 		// further on. What comes before that is given up, and must not be prepared again.
 		one.at = max(one.at, p.first)
 		c, refusal := p.turn(one.at, one.tried)
+		look := one.pattern && !looked && p.begun && one.at.by() == wire.ByEjs
 		if c == nil && refusal == nil {
-			work = s.joinWay(p, one.at, nil)
+			switch {
+			case !p.begun:
+				work = s.join(p, "begin", func() error { return s.meet(p) })
+			case !look:
+				work = s.joinWay(p, one.at, nil)
+			}
 		}
 		s.mu.Unlock()
 		switch {
@@ -394,8 +408,18 @@ func (s *WorkerSolver) playerFor(ctx context.Context, one *oneSolve) (*loadedPla
 			return nil, refusal
 		case c != nil:
 			return c, nil
+		case work == nil:
+			// ejs only has to prepare what the folder does not have.
+			if s.fromFolder(p, one.at) == nil && s.patternKnows(one) {
+				return nil, errPatternKnows
+			}
+			looked = true
+			continue
 		}
 		if err := s.wait(ctx, one, work); err != nil {
+			s.mu.Lock()
+			one.at = max(one.at, p.first) // the way that err is about, if the solve has just begun
+			s.mu.Unlock()
 			return nil, err
 		}
 	}
@@ -405,45 +429,71 @@ func (s *WorkerSolver) playerFor(ctx context.Context, one *oneSolve) (*loadedPla
 // more, it is loaded again first. It returns the player that was asked last, or nil if
 // there was none to load any more.
 func (s *WorkerSolver) ask(ctx context.Context, one *oneSolve, c *loadedPlayer) (string, *loadedPlayer, error) {
-	for deaths, losses := 0, 0; ; {
-		one.asked = true
-		answer, err := s.askWorker(ctx, c, one.challenge, one.isN)
+	var ended [solveWays]struct { // the workers that have ended over a way's player
+		times  int
+		outage bool // none could be started anyway, at one of these times
+	}
+	for losses := 0; ; {
+		couldStart := s.run.CanStart()
+		answer, err := s.askUnlessKnown(ctx, one, c)
 		if err == nil {
 			return answer, c, nil
 		}
-		if ctx.Err() != nil {
+		switch {
+		case ctx.Err() != nil:
 			return "", c, ctx.Err()
+		case errors.Is(err, errPatternKnows), noWorker(err):
+			return "", c, err
 		}
-		if end := noWorker(err); end != nil {
-			return "", c, end
-		}
-		no := &wayFailed{c.way, wallClock(), err}
+		f := &wayFailed{way: c.way, at: wallClock(), why: err}
 		refused := false
 		switch kind := workerKind(err); {
 		case errors.Is(err, jshost.ErrGone):
-			deaths++
-			refused = deaths == 2
+			e := &ended[c.way]
+			e.times++
+			e.outage = e.outage || !couldStart
+			refused, f.outage = e.times == 2, e.outage
 		case kind == wire.KindTime, kind == wire.KindMemory:
 			refused = true
 		case kind == wire.KindNotLoaded && losses < solverReloads:
 			losses++
 		default:
-			return "", c, no
+			return "", c, f
 		}
 
 		s.mu.Lock()
 		one.p.slots[c.way.variant()].lose(c)
-		if refused {
-			one.p.refused[c.way] = no
-		}
 		s.mu.Unlock()
 		if refused {
-			return "", c, no
+			_ = s.refuse(one.p, f, c.body)
+			return "", c, f
 		}
 		if c, err = s.playerFor(ctx, one); err != nil {
 			return "", nil, err
 		}
 	}
+}
+
+// askUnlessKnown asks the worker. The host lets a request wait for the end of an outage,
+// also of one that begins meanwhile. A signature does not have to wait if its pattern
+// knows the answer.
+func (s *WorkerSolver) askUnlessKnown(ctx context.Context, one *oneSolve, c *loadedPlayer) (answer string, err error) {
+	if !one.pattern {
+		return s.askWorker(ctx, c, one.challenge, one.isN)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var got string
+	s.mu.Lock()
+	work := s.join(one.p, fmt.Sprintf("ask %p", one), func() (err error) {
+		got, err = s.askWorker(ctx, c, one.challenge, one.isN)
+		return err
+	})
+	s.mu.Unlock()
+	if err := s.wait(ctx, one, work); err != nil {
+		return "", err
+	}
+	return got, nil
 }
 
 // askWorker asks the worker once. An answer that is none is a failure of the script.
@@ -472,11 +522,11 @@ func (s *WorkerSolver) askWorker(ctx context.Context, c *loadedPlayer, challenge
 	return answer, nil
 }
 
-// newsOfDoubt reports whether YouTube has another script by now than the one that c is made
-// of. c is about to be asked. YouTube only has to say something when the script is in
-// doubt, and without an answer in time c is asked all the same. The time counts from the
-// question, so whoever comes later does not wait for it once more.
-func (s *WorkerSolver) newsOfDoubt(ctx context.Context, one *oneSolve, c *loadedPlayer) (changed bool, err error) {
+// changedBeforeUse reports whether YouTube has another script by now than the one that c
+// is made of. c is about to be asked. YouTube only has to say something when the script is
+// in doubt, and without an answer in time c is asked all the same. The time counts from
+// the question, so whoever comes later does not wait for it once more.
+func (s *WorkerSolver) changedBeforeUse(ctx context.Context, one *oneSolve, c *loadedPlayer) (changed bool, err error) {
 	p := one.p
 	slot := p.slots[c.way.variant()]
 	for {
@@ -500,9 +550,9 @@ func (s *WorkerSolver) newsOfDoubt(ctx context.Context, one *oneSolve, c *loaded
 	}
 }
 
-// scriptHasChanged reports the same when c has just failed. Then YouTube is asked, unless
-// it was a short time ago, and its answer is worth waiting for.
-func (s *WorkerSolver) scriptHasChanged(ctx context.Context, one *oneSolve, c *loadedPlayer) (bool, error) {
+// changedAfterFailure reports the same when c has just failed. Then YouTube is asked,
+// unless it was a short time ago, and its answer is worth waiting for.
+func (s *WorkerSolver) changedAfterFailure(ctx context.Context, one *oneSolve, c *loadedPlayer) (changed bool, err error) {
 	p := one.p
 	slot := p.slots[c.way.variant()]
 	for {
@@ -521,21 +571,24 @@ func (s *WorkerSolver) scriptHasChanged(ctx context.Context, one *oneSolve, c *l
 	}
 }
 
-// answered remembers that c has answered a challenge, at way w of the solve. It is also
-// the moment to ask YouTube the daily question about the script: nobody waits for it.
-func (s *WorkerSolver) answered(p *solverPlayer, w solveWay, c *loadedPlayer) {
+// answered remembers who has answered a challenge. It is also the moment to ask YouTube
+// the daily question about the script: nobody waits for it.
+func (s *WorkerSolver) answered(one *oneSolve) {
+	p, c := one.p, one.by
 	var other string // the script whose file has failed
 	var main, port *wayFailed
 	s.mu.Lock()
-	p.nobody = time.Time{}
-	if w > p.first {
+	delete(p.nobody, one.isN)
+	if w := min(one.at, c.way); w > p.first && one.allFailedBefore(w) {
 		other = p.stayWith(w)
 	}
-	if c.way.variant() == VariantTV && !p.toldTV && p.mainFailed != nil {
-		p.toldTV, main = true, p.mainFailed
-	}
-	if c.way.by() == wire.ByEjs && !p.toldEjs && p.portFailed != nil {
-		p.toldEjs, port = true, p.portFailed
+	if !p.failsOn(!one.isN) { // else downloads do not work
+		if c.way.variant() == VariantTV && !p.toldTV && p.mainFailed != nil {
+			p.toldTV, main = true, p.mainFailed
+		}
+		if c.way.by() == wire.ByEjs && !p.toldEjs && p.portFailed != nil {
+			p.toldEjs, port = true, p.portFailed
+		}
 	}
 	slot := p.slots[c.way.variant()]
 	if !recently(slot.checked, solverDaily) && !recently(p.unreachable, solverRest) {
@@ -556,9 +609,32 @@ func (s *WorkerSolver) answered(p *solverPlayer, w solveWay, c *loadedPlayer) {
 	}
 }
 
-// noteFailure remembers what a way has failed with.
-func (s *WorkerSolver) noteFailure(p *solverPlayer, f *wayFailed) {
+// allFailedBefore reports whether every way before w has failed for a reason of its own,
+// or was left alone because it had. An outage is no such reason, nor is a script that
+// YouTube has replaced since. The caller holds WorkerSolver.mu.
+func (one *oneSolve) allFailedBefore(w solveWay) bool {
+	p := one.p
+	for v := p.first; v < w; v++ {
+		if p.oneScript && v.variant() == VariantTV {
+			continue
+		}
+		if script, failed := one.gaveUp[v]; !failed || script != p.slots[v.variant()].script {
+			return false
+		}
+	}
+	return true
+}
+
+// noteFailure remembers what a way has failed with. If ejs's version of the script was in
+// the port's place, the port's way is done with, too.
+func (s *WorkerSolver) noteFailure(one *oneSolve, f *wayFailed) {
+	p := one.p
 	s.mu.Lock()
+	script := p.slots[f.way.variant()].script
+	one.gaveUp[f.way] = script
+	if f.way > one.at {
+		one.gaveUp[one.at] = script
+	}
 	if f.way.variant() == VariantMain {
 		p.mainFailed = f
 	}
@@ -570,7 +646,8 @@ func (s *WorkerSolver) noteFailure(p *solverPlayer, f *wayFailed) {
 }
 
 // nobodyAnswers is the end of a solve for which all ways have failed.
-func (s *WorkerSolver) nobodyAnswers(p *solverPlayer, failed []*wayFailed) error {
+func (s *WorkerSolver) nobodyAnswers(one *oneSolve, failed []*wayFailed) error {
+	p := one.p
 	first, last := failed[0], failed[len(failed)-1]
 	err := fmt.Errorf("%w: %w", ErrPlayerJSStale, first)
 	if last != first {
@@ -582,8 +659,8 @@ func (s *WorkerSolver) nobodyAnswers(p *solverPlayer, failed []*wayFailed) error
 
 	s.mu.Lock()
 	for _, f := range failed { // those that are left alone have failed earlier
-		if f.at.After(p.nobody) {
-			p.nobody = f.at
+		if f.at.After(p.nobody[one.isN]) {
+			p.nobody[one.isN] = f.at
 		}
 	}
 	tell := !recently(p.toldNobody, solverRest)
@@ -605,7 +682,8 @@ type solverWork struct {
 	done  chan struct{}
 
 	// err is there when done is closed: why those who wait for the work have to stop. That
-	// a way has failed is no such reason. They see it in the player.
+	// a way has failed is no such reason. They see it in the player, unless it is the fault
+	// of an outage, which the player does not remember. Then err is a *wayFailed.
 	err error
 }
 
@@ -648,8 +726,9 @@ func (s *WorkerSolver) joinRecheck(p *solverPlayer, c *loadedPlayer) *solverWork
 // that waits here. The rule is asked for once, when the caller meets the outage: by then
 // it can have too little time, and one that has enough keeps on waiting. The work has
 // begun before in any case, because only asking the host makes it try again.
+//
+// Nobody waits for the end of an outage if the learned pattern knows the answer.
 func (s *WorkerSolver) wait(ctx context.Context, one *oneSolve, work *solverWork) error {
-	one.asked = true
 	poll := time.NewTicker(solverPoll)
 	defer poll.Stop()
 	for mayWait := false; ; {
@@ -662,8 +741,11 @@ func (s *WorkerSolver) wait(ctx context.Context, one *oneSolve, work *solverWork
 			return err
 		}
 		if !mayWait && !s.run.CanStart() {
+			if s.patternKnows(one) {
+				return errPatternKnows
+			}
 			if mayWait = jshost.MayWait(ctx); !mayWait {
-				return noWorker(jshost.ErrUnavailable)
+				return jshost.ErrUnavailable
 			}
 		}
 		select {
@@ -683,18 +765,17 @@ func (s *WorkerSolver) loadOrPrepare(p *solverPlayer, w solveWay, file *Compiled
 	}
 	if file != nil {
 		c := newLoadedPlayer(p.id, solveWayOf(file.By, variant), file.Body)
-		err := s.loadCode(c, file.Code)
+		outage, err := s.loadCode(c, file.Code)
 		switch {
 		case err == nil:
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			p.slots[variant].take(c, file.Checked)
 			return nil
-		case noWorker(err) != nil:
-			return noWorker(err)
+		case noWorker(err):
+			return err
 		case !doesNotLoad(err): // the worker ended over it, twice
-			s.refuse(p, err, w)
-			return nil
+			return s.refuse(p, &wayFailed{w, wallClock(), err, outage}, file.Body)
 		}
 		s.store.Remove(p.id, variant) // It is damaged. One that is made anew may do better.
 	}
@@ -744,13 +825,14 @@ func (s *WorkerSolver) prepare(p *solverPlayer, w solveWay) error {
 	s.mu.Unlock()
 	raw := []byte(body.JS)
 	body.JS = "" // 3 MB, and nobody needs it any more
+	couldStart := s.run.CanStart()
 	code, err := s.run.PreparePlayer(ctx, w.by(), raw)
-	if end := noWorker(err); end != nil {
-		return end
+	if noWorker(err) {
+		return err
 	}
 	if err != nil {
-		s.refuse(p, err, w)
-		return nil
+		outage := errors.Is(err, jshost.ErrGone) && !couldStart
+		return s.refuse(p, &wayFailed{w, wallClock(), err, outage}, body)
 	}
 
 	c := newLoadedPlayer(p.id, w, body)
@@ -761,16 +843,15 @@ func (s *WorkerSolver) prepare(p *solverPlayer, w solveWay) error {
 		return nil
 	}
 	s.store.Put(p.id, variant, &CompiledPlayer{By: w.by(), Body: body, Checked: checked, Code: code})
-	err = s.loadCode(c, code)
-	if end := noWorker(err); end != nil {
-		return end
+	outage, err := s.loadCode(c, code)
+	if noWorker(err) {
+		return err
 	}
 	if err != nil {
 		if doesNotLoad(err) {
 			s.store.Remove(p.id, variant)
 		}
-		s.refuse(p, err, w)
-		return nil
+		return s.refuse(p, &wayFailed{w, wallClock(), err, outage}, body)
 	}
 	s.logger.Debug("cipher: a player is prepared", "playerID", p.id, "way", w.String(), "took", wallClock().Sub(checked))
 
@@ -780,13 +861,16 @@ func (s *WorkerSolver) prepare(p *solverPlayer, w solveWay) error {
 	return nil
 }
 
-// loadCode loads a player, once more when the worker ends meanwhile.
-func (s *WorkerSolver) loadCode(c *loadedPlayer, code []byte) error {
-	err := s.run.LoadPlayer(context.Background(), c.name, code)
-	if errors.Is(err, jshost.ErrGone) {
-		err = s.run.LoadPlayer(context.Background(), c.name, code)
+// loadCode loads a player, once more when the worker ends meanwhile. When it ends both
+// times, outage says that none could be started anyway, at one of them.
+func (s *WorkerSolver) loadCode(c *loadedPlayer, code []byte) (outage bool, err error) {
+	for range 2 {
+		outage = outage || !s.run.CanStart()
+		if err = s.run.LoadPlayer(context.Background(), c.name, code); !errors.Is(err, jshost.ErrGone) {
+			return false, err
+		}
 	}
-	return err
+	return outage, err
 }
 
 // doesNotLoad reports whether it is the code's fault that it was not loaded.
@@ -809,16 +893,28 @@ func (s *WorkerSolver) notFetched(p *solverPlayer, variant string, err error) er
 	if !errors.Is(err, ErrPlayerJSFetch) {
 		err = fmt.Errorf("%w: %w", ErrPlayerJSFetch, err)
 	}
-	s.refuse(p, err, solveWayOf(wire.ByPort, variant), solveWayOf(wire.ByEjs, variant))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, by := range []string{wire.ByPort, wire.ByEjs} {
+		w := solveWayOf(by, variant)
+		p.refused[w] = &wayFailed{way: w, at: wallClock(), why: err}
+	}
 	return nil
 }
 
-func (s *WorkerSolver) refuse(p *solverPlayer, why error, ways ...solveWay) {
+// refuse leaves a way alone for a while, because it has failed with this script. If an
+// outage is to blame, nothing is remembered, and those who wait have to hear of it: then
+// refuse returns f. An old script is no reason to leave the new one alone.
+func (s *WorkerSolver) refuse(p *solverPlayer, f *wayFailed, body PlayerBody) error {
+	if f.outage {
+		return f
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, w := range ways {
-		p.refused[w] = &wayFailed{w, wallClock(), why}
+	if !p.slots[f.way.variant()].isOld(body) {
+		p.refused[f.way] = f
 	}
+	return nil
 }
 
 // recheck asks YouTube whether the script that c is made of is still the current one. If
@@ -886,15 +982,19 @@ func (s *WorkerSolver) confirm(p *solverPlayer, c *loadedPlayer, now time.Time) 
 	s.store.Put(p.id, variant, file)
 }
 
-// fromPattern answers a signature from the pattern that was learned for its length.
-func (s *WorkerSolver) fromPattern(playerID, encryptedSig string) (string, bool) {
+// fromPattern answers a signature from the pattern that was learned for its length, or
+// with nothing if there is none.
+func (s *WorkerSolver) fromPattern(playerID, encryptedSig string) string {
 	in := []rune(encryptedSig)
 	spec, ok := s.files.sigSpec(playerID, len(in))
 	if !ok {
-		return "", false
+		return ""
 	}
 	answer, ok := applySigSpec(in, spec)
-	return answer, ok && answer != ""
+	if !ok {
+		return ""
+	}
+	return answer
 }
 
 // learn learns the pattern for signatures as long as the one that was just answered, if
@@ -941,7 +1041,7 @@ func (s *WorkerSolver) learn(ctx context.Context, one *oneSolve, answer string) 
 			}
 			again = true // when it is dropped
 		}
-	case ctx.Err() != nil, noWorker(err) != nil, workerKind(err) == wire.KindNotLoaded:
+	case ctx.Err() != nil, noWorker(err), workerKind(err) == wire.KindNotLoaded:
 		again = true
 	}
 	if again {
@@ -1016,9 +1116,10 @@ func (w solveWay) String() string { return w.by() + "/" + w.variant() }
 
 // wayFailed is the error of one way. The next one may do better.
 type wayFailed struct {
-	way solveWay
-	at  time.Time
-	why error
+	way    solveWay
+	at     time.Time
+	why    error
+	outage bool // the worker has ended, but none could be started anyway: that says nothing about the way
 }
 
 func (f *wayFailed) Error() string { return f.way.String() + ": " + f.why.Error() }
@@ -1037,7 +1138,7 @@ type solverPlayer struct {
 	begun bool     // that is known
 
 	refused     [solveWays]*wayFailed // the last time that each way was refused, which counts for a while
-	nobody      time.Time             // when all ways had failed, zero after an answer
+	nobody      map[bool]time.Time    // when all ways had failed on an n (true) or a signature (false), until one is answered
 	unreachable time.Time             // when YouTube could not be asked about it
 	noPattern   map[int]bool          // the lengths of signatures whose pattern is being learned or cannot be
 
@@ -1054,9 +1155,14 @@ func newSolverPlayer(playerID string) *solverPlayer {
 		oneScript: variantURL(playerID, VariantMain) == variantURL(playerID, VariantTV),
 		slots:     map[string]*playerSlot{VariantMain: {}, VariantTV: {}},
 		works:     map[string]*solverWork{},
+		nobody:    map[bool]time.Time{},
 		noPattern: map[int]bool{},
 	}
 }
+
+// failsOn reports whether the last n, or the last signature, was one that nobody could
+// answer.
+func (p *solverPlayer) failsOn(n bool) bool { return !p.nobody[n].IsZero() }
 
 // refusal says why a way is left alone, nil if it is not.
 func (p *solverPlayer) refusal(w solveWay) *wayFailed {
@@ -1115,6 +1221,7 @@ func (p *solverPlayer) scriptIs(variant, digest string, now time.Time) {
 	slot.now = nil
 	p.refused[port], p.refused[ejs] = nil, nil
 	p.first = min(p.first, port)
+	clear(p.nobody)
 	clear(p.noPattern)
 }
 
@@ -1183,16 +1290,10 @@ func newLoadedPlayer(playerID string, w solveWay, body PlayerBody) *loadedPlayer
 	return &loadedPlayer{fmt.Sprintf("%s/%v/%.12s", playerID, w, body.SHA256), w, body}
 }
 
-// noWorker returns what a solve ends with when it is not about the player: no worker can
-// be started, or Moombox closes. Otherwise it returns nil.
-func noWorker(err error) error {
-	switch {
-	case errors.Is(err, jshost.ErrUnavailable):
-		return fmt.Errorf("%w: %w", ErrSidecarUnavailable, err)
-	case errors.Is(err, jshost.ErrClosed):
-		return err
-	}
-	return nil
+// noWorker reports whether err is not about a player: no worker can be started, or
+// Moombox closes.
+func noWorker(err error) bool {
+	return errors.Is(err, jshost.ErrUnavailable) || errors.Is(err, jshost.ErrClosed)
 }
 
 // workerKind is how the worker says that a request has failed, "" if err is not from it.
