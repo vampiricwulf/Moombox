@@ -116,16 +116,7 @@ func TestLivePortVerify(t *testing.T) {
 				continue
 			}
 			seen[f.Source] = true
-			// A response with a pre-roll ad serves no media until the ad may
-			// be skipped (playbackAvailableAt); asked sooner, YouTube
-			// answers 403.
-			if wait := time.Until(f.AvailableAt); wait > 0 {
-				t.Logf("SERVE itag %d (%s): waiting %s for the pre-roll ad", f.Itag, f.Source, wait.Round(time.Second))
-				select {
-				case <-time.After(wait + time.Second):
-				case <-ctx.Done():
-				}
-			}
+			awaitAd(t, ctx, fmt.Sprintf("SERVE itag %d (%s)", f.Itag, f.Source), f)
 			u, err := cipher.ResolveFormatURL(ctx, solver, f.SolverPlayerURL(info.PlayerURL), cipher.ResolveFormatRequest{
 				URL: f.URL, EncryptedSig: f.EncryptedSig, SigKey: f.SigKey,
 			})

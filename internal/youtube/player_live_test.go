@@ -25,7 +25,7 @@ import (
 // liveSolver is what cmd/moombox builds to solve YouTube's challenges: the
 // host, whose script worker is this test program (TestMain), the player files,
 // and the solver over both. The folders are new, so nothing is known before.
-func liveSolver(t *testing.T) (*jshost.Host, *cipher.GojaResolver, cipher.Solver) {
+func liveSolver(t *testing.T) (*jshost.Host, *cipher.GojaResolver, workerSolver) {
 	t.Helper()
 	host := jshost.New(jshost.Options{
 		Exe:    jshost.SelfPath,
@@ -39,14 +39,28 @@ func liveSolver(t *testing.T) (*jshost.Host, *cipher.GojaResolver, cipher.Solver
 		t.Fatalf("player files: %v", err)
 	}
 	store := cipher.NewCompiledStore(t.TempDir(), noopLogger{})
-	return host, players, workerSolver{cipher.NewWorkerSolver(host, players, store, noopLogger{})}
+	return host, players, workerSolver{cipher.NewWorkerSolver(host, players, store, noopLogger{}), store}
 }
 
-// workerSolver adds what cipher.Solver asks for and nobody here calls.
-type workerSolver struct{ *cipher.WorkerSolver }
+type workerSolver struct {
+	*cipher.WorkerSolver
+	store *cipher.CompiledStore
+}
 
+// Batch is what cipher.Solver asks for and nobody here calls.
 func (workerSolver) Batch(context.Context, string, []string, []string) (sigs, ns map[string]string, err error) {
 	return nil, nil, errors.New("not here")
+}
+
+// answeredBy says who has given the last answer for a player, and with which of
+// its scripts. The solver keeps no other file of the player than that one's.
+func (s workerSolver) answeredBy(playerURL string) string {
+	for _, script := range []string{cipher.VariantMain, cipher.VariantTV} {
+		if file, ok := s.store.Get(cipher.PlayerIDFromURL(playerURL), script); ok {
+			return file.By + "/" + script
+		}
+	}
+	return "nobody"
 }
 
 // TestLiveCurrentPlayerSolves has the Go port of ejs and ejs itself solve
@@ -87,8 +101,9 @@ func solveBothFamilies(t *testing.T, ctx context.Context, host *jshost.Host, pla
 		name string
 		tcl  bool
 	}{{"main", false}, {"tcl", true}} {
-		what := "its script did not come"
+		what := "not asked" // -run can leave any part of this out
 		t.Run(family.name, func(t *testing.T) {
+			what = "its script did not come"
 			id := cipher.PlayerIDFromURL(cipher.PlayerURLOfFamily(playerURL, family.tcl))
 			body, err := players.PlayerBody(ctx, id, cipher.VariantMain)
 			if err != nil {
@@ -98,7 +113,7 @@ func solveBothFamilies(t *testing.T, ctx context.Context, host *jshost.Host, pla
 			var port, ejs solvedBy
 			t.Run(wire.ByPort, func(t *testing.T) { port.solve(t, ctx, host, wire.ByPort, id, body.JS) })
 			t.Run(wire.ByEjs, func(t *testing.T) { ejs.solve(t, ctx, host, wire.ByEjs, id, body.JS) })
-			what = fmt.Sprintf("the port solves %s, ejs %s", port, ejs)
+			what = fmt.Sprintf("the port %s, ejs %s", port, ejs)
 			var differ []string
 			if port.sig != "" && ejs.sig != "" && port.sig != ejs.sig {
 				differ = append(differ, "signatures")
@@ -118,18 +133,23 @@ func solveBothFamilies(t *testing.T, ctx context.Context, host *jshost.Host, pla
 
 // solvedBy holds the answers of a player that one of the two has prepared, ""
 // for none.
-type solvedBy struct{ sig, n string }
+type solvedBy struct {
+	asked  bool
+	sig, n string
+}
 
 func (s solvedBy) String() string {
 	switch {
+	case !s.asked:
+		return "was not asked"
 	case s.sig != "" && s.n != "":
-		return "both"
+		return "solves both"
 	case s.sig != "":
-		return "the signature only"
+		return "solves the signature only"
 	case s.n != "":
-		return "the n only"
+		return "solves the n only"
 	}
-	return "nothing"
+	return "solves nothing"
 }
 
 // solve has the script worker prepare the player by the port or by ejs, and
@@ -139,6 +159,7 @@ func (s *solvedBy) solve(t *testing.T, ctx context.Context, host *jshost.Host, b
 	const sig = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_.0123456789ab"
 	const n = "abcdefghij_12345"
 
+	s.asked = true
 	start := time.Now()
 	took := func() time.Duration {
 		d := time.Since(start).Round(time.Millisecond)
@@ -178,8 +199,9 @@ func (s *solvedBy) solve(t *testing.T, ctx context.Context, host *jshost.Host, b
 // whose client needs a GVS PO token (GvsTokenRequired) are left out: they are
 // for the tests of the tokens. A format that needs the player's JS is
 // preferred, so the solve is on the path; one that does not is checked too
-// when the extraction has one. What each needed is logged: only where that was
-// a signature or an n has YouTube accepted an answer.
+// when the extraction has one. What each needed is logged, and who has answered.
+// Where no format needed an answer, YouTube has accepted none, and the test is
+// skipped at its end.
 //
 // Enable with MOOMBOX_LIVE_YT_TEST=1; the signed-in half also needs
 // MOOMBOX_LIVE_YT_COOKIES.
@@ -190,6 +212,7 @@ func TestLiveFormatURLServes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	_, players, solver := liveSolver(t)
+	needed := false // did a format need an answer of its player?
 
 	t.Run("anonymous", func(t *testing.T) {
 		svc := NewService(cookies.NewCookieJar(), noopLogger{})
@@ -198,7 +221,7 @@ func TestLiveFormatURLServes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetVideoInfoPublic: %.300v", err)
 		}
-		checkFormatURLs(t, ctx, solver, info)
+		needed = checkFormatURLs(t, ctx, solver, info) || needed
 	})
 	t.Run("signed_in", func(t *testing.T) {
 		path := liveCookieFile(t, "MOOMBOX_LIVE_YT_COOKIES")
@@ -218,13 +241,17 @@ func TestLiveFormatURLServes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetVideoInfoAuthenticated: %.300v", err)
 		}
-		checkFormatURLs(t, ctx, solver, info)
+		needed = checkFormatURLs(t, ctx, solver, info) || needed
 	})
+	if !needed && !t.Failed() {
+		t.Skip("no format needed an answer of its player, so YouTube has accepted none")
+	}
 }
 
 // checkFormatURLs asks for the first KiB of up to two audio formats of a
-// video: one that needs an answer of its player, and one that does not.
-func checkFormatURLs(t *testing.T, ctx context.Context, solver cipher.Solver, info *VideoInfo) {
+// video: one that needs an answer of its player, and one that does not. It
+// reports whether there was one that needs an answer.
+func checkFormatURLs(t *testing.T, ctx context.Context, solver workerSolver, info *VideoInfo) (needed bool) {
 	var withJS, without *Format
 	for i := range info.Formats {
 		f := &info.Formats[i]
@@ -248,12 +275,16 @@ func checkFormatURLs(t *testing.T, ctx context.Context, solver cipher.Solver, in
 		}
 		playerURL := f.SolverPlayerURL(info.PlayerURL)
 		what := fmt.Sprintf("itag %d (%s, needs %s)", f.Itag, f.Source, needsOfPlayer(f, playerURL))
+		awaitAd(t, ctx, what, f)
 		u, err := cipher.ResolveFormatURL(ctx, solver, playerURL, cipher.ResolveFormatRequest{
 			URL: f.URL, EncryptedSig: f.EncryptedSig, SigKey: f.SigKey,
 		})
 		if err != nil {
 			t.Errorf("%s: resolve failed: %.200v", what, err)
 			continue
+		}
+		if f.NeedsPlayerJS() {
+			what += ", last answered by " + solver.answeredBy(playerURL)
 		}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		req.Header.Set("User-Agent", constants.UserAgents.Web)
@@ -268,6 +299,22 @@ func checkFormatURLs(t *testing.T, ctx context.Context, solver cipher.Solver, in
 		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 			t.Errorf("%s: YouTube answered %d to the first KiB", what, resp.StatusCode)
 		}
+	}
+	return withJS != nil
+}
+
+// awaitAd waits until YouTube serves a format. A response with a pre-roll ad
+// serves no media until the ad may be skipped (playbackAvailableAt); asked
+// sooner, YouTube answers 403.
+func awaitAd(t *testing.T, ctx context.Context, what string, f *Format) {
+	wait := time.Until(f.AvailableAt)
+	if wait <= 0 {
+		return
+	}
+	t.Logf("%s: waiting %s for the pre-roll ad", what, wait.Round(time.Second))
+	select {
+	case <-time.After(wait + time.Second):
+	case <-ctx.Done():
 	}
 }
 
