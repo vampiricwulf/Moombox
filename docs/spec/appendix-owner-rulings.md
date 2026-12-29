@@ -217,5 +217,5 @@ The terminal's narrow label for a failure of both is `HLP`. The owner had approv
 Four decisions of earlier chains that have no entry of their own on this page:
 
 - **R2-O1** ended with Node (SW-1): the weekly scan failed when Node had a newer security release than the one in the program. No vulnerability service covers the new engine, so each upstream review looks at it by hand (upstream-ports.md § The script engine's open flaws).
-- **PR-R3 and R-F1** hold on, for the script worker. While none can be started, a signature or a token waits up to 60 s, counted from the beginning of the outage, and a caller that has less time than that left gets its error at once (`MayWait`, `internal/jshost/errors.go`).
+- **PR-R3 and R-F1** hold on, for the script worker. While none can be started, a signature or a token waits up to 60 s, counted from the beginning of the outage, and after that only for a start that is under way. A caller that has less than 60 s left gets its error at once (`MayWait`, `internal/jshost/errors.go`).
 - **D21** has nothing left to do: the page's globals were saved and restored around every ejs call, because both shared one Node. Every page and every player has an engine of its own now.
