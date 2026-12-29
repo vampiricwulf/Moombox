@@ -398,20 +398,19 @@ download_chat = false
 |---|---|---|---|
 | `600` (seconds) | Whole number of seconds ≥ 30 (no maximum) | Next job run | Dashboard: Settings → Downloader → **YouTube Maximum Timeout (seconds)**. TUI: Settings → Downloader → **YouTube max timeout**. |
 
-YouTube livestreams only. When a live recording stops receiving new segments,
-Moombox keeps retrying — checking every 30 seconds whether the stream has
-ended — for this long, and then finalizes the recording even if YouTube
-still reports the stream as live. The clock restarts whenever a segment
-arrives.
+YouTube only. When a live recording stops receiving new segments, Moombox
+keeps retrying — checking every 30 seconds whether the stream has ended — for
+this long, and then finalizes the recording even if YouTube still reports the
+stream as live. The clock restarts whenever a segment arrives.
 
 When to change it: raise it for streamers whose broadcasts often freeze for
 several minutes and then continue; lower it to finalize faster after a
 stream that YouTube fails to mark as ended.
 
-It also limits how long Moombox may take to replace a link that YouTube has
-refused in the middle of a recording: a third of this time, and at most 45
-seconds. With the lowest value, `30`, that leaves 10 seconds. On a very slow
-board this can be too short for the new
+For livestreams and ordinary videos alike, it also limits how long Moombox may
+take to replace a link that YouTube refuses in the middle of a download: a
+third of this time, and at most 45 seconds. With the lowest value, `30`, that
+leaves 10 seconds. On a very slow board this can be too short for the new
 [PO token](../guide/youtube.md#po-tokens-and-the-youtube-helper) such a link
 needs. The default is right for nearly everybody.
 

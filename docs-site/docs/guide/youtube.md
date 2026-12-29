@@ -398,7 +398,8 @@ on or to set.
   when Moombox tries out tokens and signatures once, so that a problem shows
   before the next stream and not during it.
 - **Memory.** The helper takes memory only while it runs. Between downloads it
-  is gone.
+  is gone. Rough figures are under
+  [Memory](../configuration/disk-memory-connectivity.md#memory).
 - **Closed off.** YouTube's scripts run in the helper and nowhere else. It
   opens no files and no network connections: Moombox fetches what the scripts
   need and hands it over.
@@ -424,26 +425,34 @@ notification is sent:
 | Both | **YouTube helper failing** | `HELPER DOWN` (`HLP`) | *YouTube Helper Failing* | Most YouTube downloads may fail or use lower quality. |
 
 - **The reason** is in the hover text of the dashboard's warning, in the
-  notification (field **Reason**) and in the log.
+  notification and in the log. The notification has it in the field **Reason**
+  or, if both fail for different reasons, in **Reason (tokens)** and
+  **Reason (signatures)**.
 - **Moombox checks again by itself**, every 5 minutes and, after the first
   hour, every 30 minutes. The dashboard's hover text says when the next check
   is due. As soon as one succeeds the warning goes, and *YouTube Tokens
   Working Again*, *YouTube Signatures Working Again* or *YouTube Helper
-  Working Again* is sent. You do not have to restart anything.
+  Working Again* is sent.
 - **The notifications** belong to the events `sidecar_down` (the warnings,
   which ping your mention by default) and `sidecar_restored` (the all-clears,
   no ping); see [Notifications](notifications.md#system).
 - **While Moombox is offline** or waits out a
   [rate limit or a captcha](#rate-limits-and-captchas), it runs no checks and
-  raises no such warning. Those have messages of their own.
+  raises no such warning. Those have messages of their own. The exception is a
+  captcha or a rate limit on YouTube's homepage alone, which Moombox needs to
+  make tokens. Nothing else would tell you about that, so the token warning
+  does, and gives it as the reason.
 
-Moombox does not stop recording. It works around the missing pieces: a VOD
-switches to a copy that needs neither a token nor the player JavaScript,
-looked up again without cookies; a live capture falls back to formats that
-need neither, and if there are none, to the live HLS playlist (recorded from
-the live edge). If the helper cannot be started at all, a download first waits
-up to a minute for it. The job's log says which path it took and why. Some
-qualities may be missing until the warning has gone.
+Moombox works around the missing pieces where it can. If YouTube offers a copy
+of the video that needs neither a token nor the player JavaScript, Moombox
+records that one: for a VOD it looks the video up again without cookies; a
+live capture falls back to formats that need neither, and if there are none,
+to the live HLS playlist (recorded from the live edge). Some qualities may be
+missing then. If there is no such copy, the job fails. It stays in `Error`
+until you [start it again](jobs.md#error).
+
+If the helper cannot be started at all, a download first waits up to a minute
+for it. The job's log says which path it took and why.
 
 What you can do about a warning that stays is in
 [Troubleshooting](../help/troubleshooting.md#youtube-tokens-or-signatures-are-failing).
@@ -467,8 +476,9 @@ version starts faster:
   days. If you delete them yourself, it makes them again.
 - Once a day while a player is in use, and after YouTube has refused a link,
   Moombox asks YouTube whether the script has changed.
-- If Moombox has no cache folder it can write to, everything works as usual,
-  but nothing is kept.
+- Without a cache folder it can write to, Moombox works too, but it has to
+  prepare the script again each time the helper starts. On a small board that
+  is slow.
 
 The script as YouTube sent it is kept apart from that, in the system temp
 folder under `yt-cipher`.
@@ -488,8 +498,8 @@ Two more things help to get the answers right:
   even while the helper cannot run.
 - When YouTube refuses a link, yt-dlp's solver checks Moombox's answers in the
   background, once per player version. If they differ, Moombox uses yt-dlp's
-  from then on. The helper keeps one processor core busy for about ten seconds
-  meanwhile.
+  from then on. Meanwhile the helper keeps one processor core busy, for about
+  ten seconds on a fast PC and longer on a small board.
 
 A URL whose `n` no solver can answer is never sent. When the challenges
 cannot be solved at all — a new player version no solver understands yet, or
@@ -497,16 +507,18 @@ a player script that cannot be downloaded — Moombox drops every format that
 needs them and uses the ones that do not (log line *the player's JS challenges
 cannot be solved — dropping every format that needs them*). For a live capture
 that means the formats that need no player JavaScript, recorded from the
-start, or failing those, the live HLS playlist. If this happens in the middle
-of a live recording, the part so far is kept as its own file and recording
-continues in a new part on the fallback path. While it lasts, new jobs prefer
-formats that need no player JavaScript from the outset, and the job's log
-warns that some formats may be missing.
+start, or failing those, the live HLS playlist. A job for which nothing is
+left ends in `Error`. If this happens in the middle of a live recording, the
+part so far is kept as its own file and recording continues in a new part on
+the fallback path. While it lasts, new jobs prefer formats that need no player
+JavaScript from the outset, and the job's log warns that some formats may be
+missing.
 
 !!! tip
     A new YouTube player version can occasionally break challenge solving
-    until Moombox is updated. Recordings keep going on the fallback formats
-    meanwhile; check for an update (see [Updating](../getting-started/updating.md)).
+    until Moombox is updated. Meanwhile Moombox records what YouTube also
+    offers without challenges, and other jobs fail. Check for an update (see
+    [Updating](../getting-started/updating.md)).
 
 ## Rate limits and captchas
 

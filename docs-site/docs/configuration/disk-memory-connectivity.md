@@ -176,8 +176,15 @@ which is the easiest way to see where you stand before changing anything.
 
 The [YouTube helper](../guide/youtube.md#po-tokens-and-the-youtube-helper), which
 Moombox starts for moments to run YouTube's scripts, has fixed limits of its
-own and no settings. It ends by itself and gives its memory back. The two
-`sidecar_…` keys of older versions are gone; see
+own and no settings. As rough figures:
+
+- In an ordinary session with one download at a time, Moombox and its helper
+  together take about 100 MB at the most.
+- When yt-dlp's own solver has to prepare a player, the helper takes 170 to
+  230 MB for some seconds, and longer on a small board.
+- When the helper ends, all of its memory goes with it.
+
+The two `sidecar_…` keys of older versions are gone; see
 [Retired keys](index.md#retired-keys).
 
 ### `memory.go_soft_limit_mb`

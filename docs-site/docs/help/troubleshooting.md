@@ -438,28 +438,38 @@ Lower [`downloader.segment_workers`](../configuration/downloader.md#downloaderse
 
 ### YouTube tokens or signatures are failing
 
-The dashboard's status bar shows **YouTube tokens failing**, **YouTube
-signatures failing** or, for both, **YouTube helper failing**. The TUI's shows
-`TOKENS FAILING`, `SIGS FAILING` or `HELPER DOWN` in red (`POT`, `SIG` or `HLP`
-on a narrow terminal). You also get a notification: *YouTube Tokens Failing*,
-*YouTube Signatures Failing* or *YouTube Helper Failing*.
+The status bars of both UIs show one of these warnings, and a notification of
+the same name arrives:
+
+| Dashboard | TUI (narrow) | What it means for your downloads |
+|---|---|---|
+| **YouTube tokens failing** | `TOKENS FAILING` (`POT`) | Some YouTube downloads may fail, such as members-only and age-restricted videos. |
+| **YouTube signatures failing** | `SIGS FAILING` (`SIG`) | Most YouTube downloads may fail or use lower quality. |
+| **YouTube helper failing** (both) | `HELPER DOWN` (`HLP`) | Most YouTube downloads may fail or use lower quality. |
 
 Moombox has then failed three times in a row to make the PO tokens YouTube
-asks for, or to solve YouTube's signatures. It keeps recording on formats that
-need neither, so some qualities may be missing. It also checks again by
-itself, every 5 minutes and, after the first hour, every 30 minutes, and takes
-the warning back when it works again.
+asks for, or to solve YouTube's signatures. Where YouTube offers a copy of a
+video that needs neither, Moombox records that one. Where it does not, the job
+fails. It stays in `Error`, so start it again once the warning has gone; see
+[A job ended in `Error`](#a-job-ended-in-error).
 
-If the warning stays:
+Moombox checks again by itself, every 5 minutes and, after the first hour,
+every 30 minutes, and takes the warning back when it works again. If the
+warning stays:
 
 - **Read the reason first.** It is in the hover text of the dashboard's
-  warning, in the notification under **Reason**, and in the log.
+  warning, in the notification and in the log. The notification has it under
+  **Reason** or, if both fail for different reasons, under **Reason (tokens)**
+  and **Reason (signatures)**.
 - **Signatures fail:** most likely YouTube has published a player version that
   Moombox cannot read yet. Check for an update; fixes for this arrive as
   releases (see [Updating](../getting-started/updating.md)).
-- **Tokens fail:** check that this machine reaches YouTube, through your
-  [proxy](../configuration/network.md#outbound-proxy) if you use one. If it
-  does, check for an update.
+- **Tokens fail:** if the reason says that YouTube refused its homepage, with
+  a captcha or a rate limit, an update will not help; see
+  [Rate limits and captchas](../guide/youtube.md#rate-limits-and-captchas).
+  Otherwise check that this machine reaches YouTube, through your
+  [proxy](../configuration/network.md#outbound-proxy) if you use one, and then
+  for an update.
 - **Both fail:** usually the YouTube helper, one more copy of the Moombox
   program, cannot start. If you replaced the program file while Moombox was
   running, restart Moombox. Otherwise the reason says what stopped it.
@@ -581,7 +591,7 @@ Docker image. Newer versions do not use it, and delete it once they have
 started properly. They look only in the cache folder of the account they run
 under, so one that Moombox left under another account stays.
 
-You can delete the folder yourself. Take only `sidecar`: the `Moombox` folder
+You can delete the folder yourself. Delete only `sidecar`: the `Moombox` folder
 around it also holds the prepared YouTube players and, on Windows, the lock
 file of the running Moombox.
 
@@ -623,7 +633,9 @@ See [Notifications](../guide/notifications.md).
   killed.
 - The [YouTube helper](../guide/youtube.md#po-tokens-and-the-youtube-helper),
   which shows up as one more `moombox` process, takes memory only while it
-  runs. It ends about 30 seconds after its last task and gives all of it back.
+  runs: 170 to 230 MB for some seconds when yt-dlp's own solver has to prepare
+  a player, and less otherwise. It ends about 30 seconds after its last task,
+  and all of its memory goes with it.
 - Each download may hold out-of-order segments in memory while one segment
   is retried, up to
   [`reorder_buffer_mb`](../configuration/downloader.md#downloaderreorder_buffer_mb)

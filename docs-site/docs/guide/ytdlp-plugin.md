@@ -191,7 +191,7 @@ setting. From the same machine no dashboard password is needed.
 | Symptom | Cause and fix |
 |---|---|
 | yt-dlp warns *Moombox server not reachable at …* | Moombox is not running, or the plugin points at an old port or scheme. Start Moombox, then check the card for **Config mismatch** and click **Update**. |
-| yt-dlp reports *Error reaching Moombox POST /get_pot* | Moombox is up but could not make a token (its log says *failed to generate PO token*). If the dashboard shows **YouTube tokens failing** or **YouTube helper failing** (TUI: `TOKENS FAILING`, `HELPER DOWN`), see [Troubleshooting](../help/troubleshooting.md#youtube-tokens-or-signatures-are-failing). |
+| yt-dlp reports *Error reaching Moombox POST /get_pot* | Moombox is up but could not make a token. The line *failed to generate PO token* in its log says why. After a single failure, run yt-dlp again. If the dashboard shows **YouTube tokens failing** or **YouTube helper failing** (TUI: `TOKENS FAILING`, `HELPER DOWN`), see [Troubleshooting](../help/troubleshooting.md#youtube-tokens-or-signatures-are-failing). |
 | `403` *Forbidden: loopback only* | yt-dlp is connecting from another machine or container. Run it on the Moombox machine. |
 | `429` responses | More than 10 token requests a minute from one client. Slow down, or let yt-dlp's own token cache do its job. |
 | Card shows **Unrecognized file** | Click **Reinstall** (TUI: ++i++). |

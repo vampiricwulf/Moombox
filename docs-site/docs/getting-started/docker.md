@@ -324,7 +324,9 @@ docker compose up -d
 
 Your data stays in `./data`. On the first start of the new version Moombox
 migrates the database if needed and records the version change (an
-**Update Applied** notification is sent if you have webhooks set up).
+**Update Applied** notification is sent if you have webhooks set up). What
+changes when you come from 2.10.4 or earlier is listed in
+[Updating](updating.md#coming-from-2104-or-earlier).
 
 In the dashboard, **Check Now** under Settings → Updates still works, and the
 update dialog still shows release notes and **Skip this version**. **Update

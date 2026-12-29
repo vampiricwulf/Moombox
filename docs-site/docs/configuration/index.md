@@ -336,7 +336,7 @@ Some keys of older versions are no longer used:
 
 | Key | What it was, and why it is gone |
 |---|---|
-| `bgutils.use_sidecar` | Switched the old helper for YouTube's PO tokens and signatures on or off. The [YouTube helper](../guide/youtube.md#po-tokens-and-the-youtube-helper) runs only while it is needed, so switching it off would save nothing. If you had this at `false`, Moombox makes PO tokens again, and that costs no memory between downloads. |
+| `bgutils.use_sidecar` | Switched the old helper for YouTube's PO tokens and signatures on or off. The [YouTube helper](../guide/youtube.md#po-tokens-and-the-youtube-helper) runs only while it is needed and has no such switch. If you had this at `false`, Moombox makes PO tokens again, and that costs no memory between downloads. |
 | `memory.sidecar_soft_limit_mb`, `memory.sidecar_hard_limit_mb` | Limited the memory of the old helper, which ran all the time. The YouTube helper has fixed limits and ends by itself. |
 | `downloader.po_token`, `downloader.visitor_data` | Were accepted as a manual PO token override. Moombox makes the tokens itself, and a pasted one would expire within hours. |
 

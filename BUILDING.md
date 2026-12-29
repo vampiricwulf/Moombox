@@ -7,7 +7,7 @@ This document covers prerequisites and build commands for Moombox on Windows and
 - **Go 1.27+** — https://go.dev/dl/ (go.mod carries `toolchain go1.27.5`; any Go ≥ 1.21 auto-downloads it)
 - **FFmpeg** — only required at runtime, not at build time
 
-That is all: a fresh checkout builds with `go build` and no other step. Only someone who [updates jsdom or ejs](#updating-jsdom-or-ejs) needs Node.js.
+That is all: a fresh checkout builds with `go build` and no other step. Node.js is needed only to [update jsdom, ejs or the script engine](#updating-jsdom-ejs-or-the-script-engine) and to run the node test suites.
 
 ## Build Commands
 
@@ -61,7 +61,7 @@ go build -o Moombox.exe ./cmd/moombox
 
 The generated `.syso` files are gitignored. Skipping this step produces a working `Moombox.exe` without the embedded icon/version info.
 
-## Updating jsdom or ejs
+## Updating jsdom, ejs or the script engine
 
 Moombox runs two bundled scripts for YouTube: jsdom, the page that Google's token check runs on, and yt-dlp's ejs, the safety net behind Moombox's own signature solver. The npm project in `jspage/` turns them into the compiled files in `internal/jsassets/`. Those are committed, which is why an ordinary build needs neither that folder nor Node.js.
 

@@ -495,7 +495,8 @@ variables instead.
 - `NO_PROXY` lists hosts (or IP ranges) that go direct. Requests to
   `localhost` and loopback addresses never go through the proxy.
 - Lowercase spellings (`https_proxy`, …) work too; `ALL_PROXY` is not read.
-  A value without a scheme, such as `proxy.corp:3128`, is read as `http://`.
+- The proxy's address can begin with `http://`, `https://` or `socks5://`. One
+  without a scheme, such as `proxy.corp:3128`, is read as `http://`.
 
 The requests for YouTube's
 [PO tokens](../guide/youtube.md#po-tokens-and-the-youtube-helper) go through
