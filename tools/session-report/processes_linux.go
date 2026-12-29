@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -21,15 +22,15 @@ func hide(*exec.Cmd) {}
 
 // family is a program with all the processes that it has led to. These are all the
 // descendants of this process, which starts nothing else meanwhile.
-type family struct{}
+type family struct{ program int }
 
 // newFamily is to be called before the program has started anything.
-func newFamily(*os.Process) (*family, error) {
+func newFamily(program *os.Process) (*family, error) {
 	// A process whose parent ends becomes a child of this one then, and not of init.
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
 		return nil, fmt.Errorf("PR_SET_CHILD_SUBREAPER: %w", err)
 	}
-	return &family{}, nil
+	return &family{program.Pid}, nil
 }
 
 // members returns who is running. With an error somebody is missing in it, or somebody's
@@ -49,7 +50,8 @@ func (f *family) members() (members []member, failed error) {
 		switch {
 		case err == nil:
 			parents[id], names[id] = parent, name
-		case err != errEnded && !errors.Is(err, fs.ErrPermission): // those that we may not see are not ours
+		case err == errEnded, errors.Is(err, fs.ErrPermission) && f.foreign(id): // nothing to us
+		default:
 			failed = fmt.Errorf("process %d: %w", id, err)
 		}
 	}
@@ -64,7 +66,7 @@ func (f *family) members() (members []member, failed error) {
 		if err != nil {
 			failed = fmt.Errorf("process %d: %w", id, err) // or it is just ending
 		}
-		members = append(members, member{id, name, memory})
+		members = append(members, member{id: id, name: name, memory: memory})
 	}
 	return members, failed
 }
@@ -76,6 +78,23 @@ var read = func(id int, file string) ([]byte, error) {
 		err = errEnded
 	}
 	return text, err
+}
+
+// foreign reports whether a process that Linux hides (hidepid) is somebody else's, or has
+// just ended. Who descends from the program belongs to the same user as this one.
+func (f *family) foreign(id int) bool {
+	user, err := owner(id)
+	return id != f.program && (err == nil && user != os.Geteuid() || errors.Is(err, fs.ErrNotExist))
+}
+
+// owner returns whose process it is, which Linux tells also of one that it hides. The
+// tests let it say something else.
+var owner = func(id int) (int, error) {
+	info, err := os.Stat(fmt.Sprintf("/proc/%d", id))
+	if err != nil {
+		return 0, err
+	}
+	return int(info.Sys().(*syscall.Stat_t).Uid), nil
 }
 
 // stat returns the name of a process and the number of its parent.

@@ -25,6 +25,7 @@ type report struct {
 	seen   bool // whether the helper that made them was in sight; without that helped says nothing
 
 	wrong []string // what went wrong
+	log   string   // where the program's own words are
 }
 
 // phase is a part of the session.
@@ -204,7 +205,6 @@ func (r *report) print(out io.Writer) (ok bool) {
 
 	fmt.Fprintf(out, "%-46s%10s%10s\n\n", "Target", "value", "limit")
 	ok = true
-	kept := true // whether the memory has kept to its limits
 	for _, t := range r.targets() {
 		value, why := "-", cmp.Or(t.missing, t.spoiled)
 		if t.missing == "" {
@@ -216,15 +216,15 @@ func (r *report) print(out io.Writer) (ok bool) {
 		}
 		fmt.Fprintln(out, line)
 		ok = ok && t.verdict() != fail
-		kept = kept && (t.unit != memoryMB || t.verdict() == pass)
 	}
-	r.printJumps(out, kept)
+	r.printSteps(out)
 
 	if len(r.wrong) > 0 {
 		fmt.Fprint(out, "\nWent wrong\n\n")
 		for _, wrong := range r.wrong {
 			fmt.Fprintln(out, wrong)
 		}
+		fmt.Fprintf(out, "\nWhat the program itself says is in %s.\n", r.log)
 	}
 	return ok && len(r.wrong) == 0
 }

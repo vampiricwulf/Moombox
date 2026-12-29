@@ -42,6 +42,10 @@ const (
 	oldRelease   = "knows no script worker"
 	crashing     = "a script worker that crashes at its start"
 	silent       = "a script worker that ends without a word"
+	hanging      = "a script worker that says nothing and does not end"
+	foreign      = "a script worker with another protocol"
+
+	otherProtocol = "1-libquickjs-v0.14.0-9"
 )
 
 func TestMain(m *testing.M) {
@@ -59,6 +63,12 @@ func TestMain(m *testing.M) {
 				os.Exit(2)
 			case silent:
 				os.Exit(0)
+			case foreign:
+				wire.Write(os.Stdout, wire.Message{Hello: &wire.Hello{Protocol: otherProtocol}})
+				os.Exit(wire.ExitOtherRelease)
+			case hanging:
+				here("worker")
+				time.Sleep(time.Hour)
 			}
 			here("worker")
 			if err := overhear(); err != nil {
@@ -78,6 +88,31 @@ type presence struct {
 	Role    string
 	Folders map[string]string // where it would put its files
 	Moombox []string          // the variables of Moombox's own that it got
+	Finds   []string          // the programs on the desk that it could start
+}
+
+// onTheDesk are the programs that the tool finds in a test: FFmpeg, and what a Moombox of
+// any release opens its dashboard with.
+var onTheDesk = []string{"ffmpeg", "ffprobe", "explorer", "cmd", "reg", "xdg-open", "open"}
+
+// desk puts them into the PATH of the tool. They are empty, and nobody ever starts one. As
+// on a real PC, the first two have a folder of their own only on Windows.
+func desk(t *testing.T) {
+	t.Helper()
+	ffmpeg, others, ext := t.TempDir(), t.TempDir(), ".exe"
+	if runtime.GOOS != "windows" {
+		others, ext = ffmpeg, ""
+	}
+	for i, name := range onTheDesk {
+		folder := others
+		if i < 2 {
+			folder = ffmpeg
+		}
+		if err := os.WriteFile(filepath.Join(folder, name+ext), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", strings.Join([]string{ffmpeg, others, os.Getenv("PATH")}, string(os.PathListSeparator)))
 }
 
 // connection lasts as long as the process, however that ends.
@@ -102,6 +137,11 @@ func tell(role string) net.Conn {
 	for _, v := range os.Environ() {
 		if strings.Contains(strings.ToUpper(strings.SplitN(v, "=", 2)[0]), "MOOMBOX") {
 			p.Moombox = append(p.Moombox, v)
+		}
+	}
+	for _, name := range onTheDesk {
+		if _, err := exec.LookPath(name); err == nil {
+			p.Finds = append(p.Finds, name)
 		}
 	}
 	c, err := net.Dial("tcp", os.Getenv(audienceVariable))
@@ -339,6 +379,7 @@ func newAudience(t *testing.T, custom string) *audience {
 	t.Cleanup(func() { listener.Close() })
 	t.Setenv(audienceVariable, listener.Addr().String())
 	t.Setenv(customVariable, custom)
+	desk(t)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {

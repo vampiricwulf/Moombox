@@ -56,7 +56,8 @@ func (s *stage) refused() bool {
 // coldStart starts a script worker and has it answer one n. code is the compiled player.
 // Without it the worker has to make it from js. It is returned.
 func (s *stage) coldStart(ctx context.Context, js, code []byte) (took time.Duration, _ []byte, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute) // longer than the worker's own limits
+	late := fmt.Errorf("the script worker has not answered within %v, and was ended", lengths.player)
+	ctx, cancel := context.WithTimeoutCause(ctx, lengths.player, late)
 	defer cancel()
 	cmd := s.command(ctx, wire.Arg, wire.Protocol)
 	in, err := cmd.StdinPipe()
@@ -77,6 +78,8 @@ func (s *stage) coldStart(ctx context.Context, js, code []byte) (took time.Durat
 	time.AfterFunc(5*time.Second, cancel)
 	ended := cmd.Wait()
 	switch {
+	case context.Cause(ctx) == late:
+		err = late
 	case err == errNoHello && s.refused():
 		err = errNoWorker
 	case err == nil && ended != nil:
@@ -94,7 +97,7 @@ func solve(in io.Writer, out *bufio.Reader, js, code []byte) ([]byte, error) {
 		return nil, errNoHello
 	}
 	if theirs := hello.Hello.Protocol; theirs != wire.Protocol {
-		return nil, fmt.Errorf("the script worker speaks protocol %.10q, this tool %q", theirs, wire.Protocol)
+		return nil, fmt.Errorf("the script worker speaks protocol %.40q, this tool %q", theirs, wire.Protocol)
 	}
 	id := int64(0)
 	ask := func(op string, body any, files ...[]byte) (wire.Message, error) {

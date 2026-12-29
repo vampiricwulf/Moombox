@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"regexp"
 	"testing"
@@ -68,32 +70,61 @@ func TestAProcessThatNobodyCanPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	original := read
-	t.Cleanup(func() { read = original })
+	helper := somebody(t).Process.Pid
+	program, reallyRead, realOwner := cmd.Process.Pid, read, owner
+	t.Cleanup(func() { read, owner = reallyRead, realOwner })
+	me, another := os.Geteuid(), os.Geteuid()+1
 	for _, c := range []struct {
-		name   string
-		id     int
-		stat   string
-		err    error
-		fails  bool
-		others int // of ours that are found all the same
+		name  string
+		id    int
+		stat  string
+		err   error
+		owner int
+		fails bool
+		found int // how many of ours are found all the same
 	}{
-		{"one that could be ours", cmd.Process.Pid, "", unix.EMFILE, true, 0},
-		{"one with a strange stat", cmd.Process.Pid, "1 2 3", nil, true, 0},
-		{"one that nobody but its owner may see", 1, "", unix.EPERM, false, 1},
-		{"one that has just ended", cmd.Process.Pid, "", errEnded, false, 0},
-		{"one that waits for its parent", cmd.Process.Pid, fmt.Sprintf("7 (moombox) Z %d", os.Getpid()), nil, false, 0},
+		{"one that could be ours", helper, "", unix.EMFILE, me, true, 1},
+		{"one with a strange stat", helper, "1 2 3", nil, me, true, 1},
+		{"one that has just ended", helper, "", errEnded, me, false, 1},
+		{"one that waits for its parent", helper, fmt.Sprintf("7 (moombox) Z %d", os.Getpid()), nil, me, false, 1},
+		{"somebody else's that is hidden", 1, "", unix.EPERM, another, false, 2},
+		{"a helper that is hidden", helper, "", unix.EPERM, me, true, 1},
+		{"the program, hidden", program, "", unix.EPERM, me, true, 1},
+		{"the program, hidden with its owner", program, "", unix.EPERM, another, true, 1},
+		{"a hidden one that has just ended", 1, "", unix.EPERM, -1, false, 2},
 	} {
 		read = func(id int, file string) ([]byte, error) {
 			if id == c.id && file == "stat" {
 				return []byte(c.stat), c.err
 			}
-			return original(id, file)
+			return reallyRead(id, file)
+		}
+		owner = func(id int) (int, error) {
+			switch {
+			case id != c.id:
+				return realOwner(id)
+			case c.owner < 0:
+				return 0, fs.ErrNotExist
+			}
+			return c.owner, nil
 		}
 		members, err := f.members()
-		if (err != nil) != c.fails || len(members) != c.others {
+		if (err != nil) != c.fails || len(members) != c.found || err != nil && errors.Is(err, errEnded) {
 			t.Errorf("%s: got %+v and the error %v", c.name, members, err)
 		}
+	}
+
+	// A program that is hidden has not ended.
+	read = func(id int, file string) ([]byte, error) {
+		if id == program && file == "stat" {
+			return nil, unix.EPERM
+		}
+		return reallyRead(id, file)
+	}
+	w := watch(program, f.members)
+	defer w.stop()
+	if _, err := w.helped(); err == nil || errors.Is(err, errEnded) {
+		t.Errorf("the watcher of a program that is hidden says %v", err)
 	}
 }
 

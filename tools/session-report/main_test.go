@@ -71,7 +71,7 @@ func TestTheProgramGetsNothingOfOurs(t *testing.T) {
 		"TEMP=/elsewhere", "TMP=/elsewhere", "TMPDIR=/elsewhere", "HOME=/elsewhere",
 		"XDG_CACHE_HOME=/elsewhere", "XDG_CONFIG_HOME=/elsewhere", "XDG_DATA_HOME=/elsewhere",
 		"GOGC=/elsewhere", "GoMemLimit=/elsewhere", "GODEBUG=/elsewhere", "GOMAXPROCS=/elsewhere", "NODE_OPTIONS=/elsewhere",
-		"KEPT=as it is")
+		"PATH=/elsewhere", "Path=/elsewhere", "KEPT=as it is")
 	env := environment(ours, folder)
 	if !slices.Contains(env, "KEPT=as it is") {
 		t.Error("another variable is gone")
@@ -91,10 +91,10 @@ func TestTheProgramGetsNothingOfOurs(t *testing.T) {
 
 func TestWhoIsWho(t *testing.T) {
 	got := newSample(7, []member{
-		{6, "moombox", 1}, {7, "moombox", 20}, {8, "node.exe", 300}, {9, "ffmpeg", 4000}, {10, "FFprobe.exe", 50000},
+		{6, "moombox", 1, 0}, {7, "moombox", 20, 0}, {8, "node.exe", 300, 0}, {9, "ffmpeg", 4000, 0}, {10, "FFprobe.exe", 50000, 0},
 	})
-	if want := (sample{main: 20, helper: 301, helpers: 2, worker: 1, ffmpeg: 54000}); got != want {
-		t.Errorf("got %+v, want %+v", got, want)
+	if got.main != 20 || got.helper != 301 || got.helpers != 2 || got.ffmpeg != 54000 {
+		t.Errorf("got %+v, want 20 for Moombox, 301 for two helpers and 54000 for FFmpeg", got)
 	}
 }
 
@@ -249,7 +249,7 @@ func watched(refused func(look int) bool) *watcher {
 		if looks++; refused(looks) {
 			return nil, errors.New("refused")
 		}
-		return []member{{7, "moombox", 20}}, nil
+		return []member{{7, "moombox", 20, 0}}, nil
 	})
 }
 
@@ -258,8 +258,14 @@ func TestEveryPhaseHasASample(t *testing.T) {
 	w := watched(func(int) bool { return false })
 	defer w.stop()
 	for range 3 {
-		if samples, err := w.take(); err != nil || len(samples) == 0 || samples[0].main != 20 {
-			t.Errorf("got the samples %+v and the error %v", samples, err)
+		before := time.Now()
+		samples, err := w.take()
+		if err != nil || len(samples) == 0 || samples[0].main != 20 {
+			t.Fatalf("got the samples %+v and the error %v", samples, err)
+		}
+		last := samples[len(samples)-1]
+		if last.at.Before(before) || last.at.After(time.Now()) || last.program != 7 || len(last.members) != 1 {
+			t.Errorf("got the sample %+v, want it from now and with its process", last)
 		}
 	}
 	for range 1000 { // questions, which leave none
@@ -295,7 +301,7 @@ func TestLooksThatAreRefused(t *testing.T) {
 	}
 	w.stop()
 
-	w = watch(7, func() ([]member, error) { return []member{{8, "node", 20}}, nil })
+	w = watch(7, func() ([]member, error) { return []member{{8, "node", 20, 0}}, nil })
 	defer w.stop()
 	if _, err := w.helped(); !errors.Is(err, errEnded) {
 		t.Errorf("without the program the error is %v", err)
@@ -455,6 +461,19 @@ func (a *audience) wantAllInside(t *testing.T, folder string, except ...string) 
 	}
 }
 
+// wantNoBrowser checks that nobody who has come could open a page.
+func (a *audience) wantNoBrowser(t *testing.T) {
+	t.Helper()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, p := range a.present {
+		if !slices.Equal(p.Finds, []string{"ffmpeg", "ffprobe"}) {
+			t.Errorf("%s finds %q, want only FFmpeg: with the others Moombox opens its dashboard in the browser", p.Role, p.Finds)
+			return
+		}
+	}
+}
+
 // wantDeleted checks that nothing of a folder is left.
 func wantDeleted(t *testing.T, folder string) {
 	t.Helper()
@@ -515,6 +534,7 @@ func TestASession(t *testing.T) {
 		t.Errorf("there came %v, want %v", got, want)
 	}
 	a.wantAllInside(t, r.folder)
+	a.wantNoBrowser(t)
 	a.wantNobody(t)
 	wantDeleted(t, r.folder)
 }
@@ -718,6 +738,7 @@ func TestThePlayerAlone(t *testing.T) {
 		t.Errorf("there came %v, want %v", got, want)
 	}
 	a.wantAllInside(t, r.folder)
+	a.wantNoBrowser(t)
 	a.wantNobody(t)
 	if _, err := os.Stat(r.folder); err != nil {
 		t.Errorf("the folder was not kept: %v", err)
@@ -733,18 +754,38 @@ func TestAPlayerThatIsNone(t *testing.T) {
 
 // That is a fault. A program from before the script worker says why it wants none.
 func TestAWorkerThatSaysNoHello(t *testing.T) {
+	original := lengths
+	t.Cleanup(func() { lengths = original })
 	for custom, want := range map[string]struct{ error, log string }{
 		crashing: {"the script worker says no hello (exit status 2)", "panic: " + secret},
 		silent:   {"the script worker says no hello", ""},
+		hanging:  {"the script worker has not answered within 1.5s, and was ended", ""},
 	} {
-		newAudience(t, custom)
+		if custom == hanging {
+			lengths.player = 1500 * time.Millisecond
+		}
+		a := newAudience(t, custom)
 		r := reportOn(t, t.Context(), "-keep", "-player", syntheticPlayer)
 		r.has(t, "Went wrong\n\na player from a cold start: "+want.error+"\n")
 		r.has(t, "not measured: "+want.error+"\n")
-		if log, err := os.ReadFile(filepath.Join(r.folder, "printed.txt")); err != nil || !strings.Contains(string(log), want.log) {
+		words := filepath.Join(r.folder, "printed.txt")
+		r.has(t, "\nWhat the program itself says is in "+words+".\n")
+		if log, err := os.ReadFile(words); err != nil || !strings.Contains(string(log), want.log) {
 			t.Errorf("the log says %q (%v), want %q", log, err, want.log)
 		}
+		a.wantNobody(t)
+		lengths = original
 	}
+	newAudience(t, crashing)
+	r := reportOn(t, t.Context(), "-player", syntheticPlayer)
+	r.has(t, "\nWhat the program itself says is in printed.txt, which -keep keeps.\n")
+}
+
+// Two versions of the protocol differ mostly at their end.
+func TestAWorkerWithAnotherProtocol(t *testing.T) {
+	newAudience(t, foreign)
+	r := reportOn(t, t.Context(), "-player", syntheticPlayer)
+	r.has(t, `the script worker speaks protocol "`+otherProtocol+`", this tool "`+wire.Protocol+`"`)
 }
 
 func TestAProgramWithoutAWorkerMode(t *testing.T) {
@@ -766,6 +807,28 @@ func TestWithoutAPlayer(t *testing.T) {
 	}
 	if n, want := r.numbers(t, "The program file on Windows"), float64(file.Size())/1e6; len(n) != 2 || math.Abs(n[0]-want) > 0.06 {
 		t.Errorf("the file has %v MB, want %v", n, want)
+	}
+}
+
+// On Windows FFmpeg's folder is not ours, and what else is there would open a browser.
+func TestFFmpegBesideOthers(t *testing.T) {
+	folder, ext := t.TempDir(), ""
+	if runtime.GOOS == "windows" {
+		ext = ".EXE"
+	}
+	t.Setenv("PATH", folder)
+	if r := reportOn(t, t.Context(), "-player", "none"); r.code == 1 && runtime.GOOS != "windows" { // where the file is too big
+		t.Error("without FFmpeg nothing works")
+	}
+	for _, name := range []string{"ffmpeg", "ffprobe", "Explorer"} {
+		if err := os.WriteFile(filepath.Join(folder, name+ext), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errs strings.Builder
+	code := run(t.Context(), []string{"-dir", filepath.Join(t.TempDir(), "new"), "-player", "none", testProgram(t)}, &out, &errs)
+	if refused := strings.Contains(errs.String(), filepath.Join(folder, "Explorer"+ext)); refused != (runtime.GOOS == "windows") || refused != (out.Len() == 0) {
+		t.Errorf("the exit code is %d\n%s%s", code, errs.String(), out.String())
 	}
 }
 

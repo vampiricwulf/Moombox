@@ -11,9 +11,10 @@ import (
 
 // member is a process of a family at one moment.
 type member struct {
-	id     int
-	name   string
-	memory int64
+	id        int
+	name      string
+	memory    int64 // that it has for itself
+	committed int64 // that it has asked for, on Windows
 }
 
 var errEnded = errors.New("the process has ended")
@@ -23,19 +24,17 @@ const samplesPerSecond = 20
 // sample is what the program, its helpers and FFmpeg have at one moment, in bytes.
 type sample struct {
 	main, helper, ffmpeg int64
-	helpers              int   // how many there are
-	worker               int64 // what script workers have of helper; they are the same program as Moombox
+	helpers              int // how many there are
+
+	at      time.Time
+	program int      // the one that is Moombox
+	members []member // whom all this is from
 }
 
 // newSample sorts the members of a family. The helper is Node or the script worker: every
 // process that is not FFmpeg.
-func newSample(program int, members []member) (s sample) {
-	own := ""
-	for _, m := range members {
-		if m.id == program {
-			own = m.name
-		}
-	}
+func newSample(program int, members []member) sample {
+	s := sample{program: program, members: members}
 	for _, m := range members {
 		switch name := strings.ToLower(m.name); {
 		case m.id == program:
@@ -45,9 +44,6 @@ func newSample(program int, members []member) (s sample) {
 		default:
 			s.helper += m.memory
 			s.helpers++
-			if m.name == own {
-				s.worker += m.memory
-			}
 		}
 	}
 	return s
@@ -105,8 +101,10 @@ func (w *watcher) look() (sample, error) {
 		return sample{}, w.blind
 	}
 	for tries := 1; ; tries++ {
+		at := time.Now()
 		members, err := w.members()
 		s := newSample(w.program, members)
+		s.at = at
 		switch {
 		case err != nil:
 		case !slices.ContainsFunc(members, func(m member) bool { return m.id == w.program }):
