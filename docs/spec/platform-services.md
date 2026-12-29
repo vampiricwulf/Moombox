@@ -1825,16 +1825,15 @@ The epoch also holds across the live→replay flip inside ONE live/upcoming run 
 | Service | Cache Type | TTL | Size Limit | Eviction Strategy | Key |
 |---------|-----------|-----|-----------|-------------------|-----|
 | YouTube Visitor Data | Memory (single value) | None | 1 entry | Overwrite | N/A |
-| YouTube STS | Memory map | None | 150 entries | Random eviction when full | SHA256(playerURL) |
+| YouTube STS | Memory map | None; good for one body of the player | 150 entries | Oldest by insertion order | player ID and family |
 | Twitch Emotes | Memory LRU + TTL | 24 h (`emoteCacheTTL`, `internal/twitch/emotes.go`); 5 min (`globalEmoteRetryFloor`) while a provider's last fetch failed | 200 channels | Oldest by insertion order | lowercased channelLogin |
 | Twitch global emote sets | Memory, one entry per provider | 24 h (`emoteCacheTTL`); a failed fetch is retried after 5 min (`globalEmoteRetryFloor`, `internal/twitch/emotes_global.go`) | 3 (BTTV, FFZ, 7TV) | Never; a failed refresh keeps the old set | provider |
-| Cipher (Disk) | Disk files | 24 h (`playerCacheTTL`), revalidated by conditional GET on every fetch | Unbounded | File age check on read; startup sweep | SHA256(playerURL) |
-| Cipher (Memory) | Memory LRU | Unbounded (no expiry) | 10 solvers | Oldest by insertion order | SHA256(playerURL) |
-| BotGuard Session | Memory map | 6 hours | Unbounded | TTL check at start of each generation | contentBinding |
-| BotGuard Minter | Memory map (single-minter design) | Dynamic (from API) | 1 entry | TTL via `time.AfterFunc`; proactive refresh 5min before expiry | `defaultMinterKey` |
-| BotGuard Inflight | Memory map | Request scope | Per-request | Removed on completion | contentBinding |
-| Sidecar minter (in-Node) | Memory inside sidecar process | Dynamic (from API) | 1 entry | Restart on `invalidateIT` | (none — single-minter inside Node) |
-| Sidecar extraction | Disk: `%LOCALAPPDATA%/Moombox/sidecar/` | Until `version.txt` mismatch | 1 install | Re-extract on Node-version bump | `version.txt` content |
+| Player scripts | Disk files, with the learned signature patterns beside them | 24 h (`playerCacheTTL`), revalidated by conditional GET on every fetch | Unbounded | File age check on read; sweep at the start and every 24 h | player ID and family |
+| Compiled players | Disk files | While YouTube has the script (asked once a day, after a failure and after a refused link) | Unbounded | 7 days unused (`keepUnused`) | player ID and family, script, versions |
+| Loaded players | Memory of the script worker | Until the worker leaves | 4 (`maxPlayers`) | Longest unused | player ID, way, content |
+| YouTube's homepage, with Google's script | Memory | 2 h (`dataTime`) | 1 | A refused link, or a mint that has failed with it | N/A |
+| Minter (page and integrity token) | Memory; the page is in the script worker | For the life of the integrity token | 1 | The worker leaves; a refused link | N/A |
+| PO tokens | Memory map | 6 h (`SessionCacheTTL`) | Unbounded | Expiry check on every request; a refused link clears all | content binding |
 | YouTube Chat Dedup | Memory set + ordered slice | Session lifetime | 5000 IDs | Oldest by insertion order | messageId |
 | Twitch IRC Dedup | Memory set + ordered slice | Session lifetime | 5000 IDs | Oldest by insertion order | messageId |
 | Twitch VOD Chat Dedup | Memory set + ordered slice | Session lifetime | 5000 IDs | Oldest by insertion order | commentId |
@@ -1851,9 +1850,12 @@ The epoch also holds across the live→replay flip inside ONE live/upcoming run 
 ### Source Files
 - `internal/youtube/` -- Service facade, PlayerAPI (strategy + parsing), Auth, WatchPage, Browse, FormatSelector, Types (13 files, ~6,960 lines).
 - `internal/twitch/` -- Service, API, Auth, HLS, Chat (IRC + recording), VodChat, Emotes, PlaybackToken, LivenessProbe, Delays, Types (13 files, ~7,470 lines).
-- `internal/bgutils/` -- PotProvider, WebPoClient, Challenge, BotGuard, WebPoMinter, Types (6 files, ~2,180 lines; the sidecar manager is the `sidecar/` subpackage, 7 files, ~2,100 lines).
-- `internal/cipher/` -- Solver, PlayerCache, Extractor (the Go port of ejs), STS, Decrypt, ResolveURL, sidecar routing and the composite solver, Types (14 files, ~5,110 lines).
-- `internal/goja/` -- Runtime, DOMShim, Encoding, Timer (5 files, ~1,510 lines).
+- `internal/jshost/` -- Moombox's side of the script worker: starting and ending it, slots, outages.
+- `internal/jsworker/` -- The worker: pages, players, limits; its messages are the subpackage `wire/`.
+- `internal/jsengine/`, `internal/jsassets/` -- QuickJS in Go, and the compiled jsdom and ejs that `jspage/` builds.
+- `internal/potoken/`, `internal/botguard/`, `internal/bgutils/` -- Making PO tokens, reading YouTube's pages for that, and handing the tokens out.
+- `internal/cipher/` -- WorkerSolver, the port of ejs, the scripts and compiled players on disk, STS, Decrypt, ResolveURL.
+- `internal/ythelper/` -- The watch over tokens and signatures.
 - `internal/chat/` -- Downloader, API, Types (3 files, ~3,410 lines).
 - `internal/constants/constants.go` -- All API keys, URLs, client configs, timeouts, limits.
 
@@ -1904,8 +1906,8 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 **JS-less Ranking**
 
-- The one production wire of `PlayerAPI.SetJSChallengeSolvable`: `TestJSLessRankingIsWiredToTheCompositeSolver`, `cmd/moombox/jsless_wiring_callsite_test.go`.
-- “While no solver can answer the player's JS…”: `TestChallengesSolvable` and `TestChallengesSolvableSeesGojaAnsweringNoN`, `internal/cipher/challenges_solvable_test.go`; `TestJSLessIsDecidedOnTheExtractionsPlayer`, `internal/youtube/challenge_free_test.go`
+- The one production wire of `PlayerAPI.SetJSChallengeSolvable`: `cmd/moombox/jsless_wiring_callsite_test.go`.
+- “While nobody can answer the player's JS…”: `TestJSLessIsDecidedOnTheExtractionsPlayer`, `internal/youtube/challenge_free_test.go`
 - “While the challenges can be solved, and with no…”: `TestJSLessExtractionRanksVisionOSFirst`, `TestCookielessFormatsRankJSLessly`, `internal/youtube/challenge_free_test.go`; `TestExecuteWithChatWarnsOfAJSLessExtraction`, `internal/worker/challenge_free_live_test.go`
 
 **Retry Policy**
@@ -1997,7 +1999,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 - `TestDirectURLResolvesWithoutAPlayer`
 - n-parameter: `TestNThatDoesNotDecodeIsUnsolved`
-- n-parameter: `TestNUnsolvedFailsTheURL`, `TestNUnsolvedWithNothingToSolveWith`, `TestNInvalidRoutedAnswerFallsToGoja`, `TestNAnswerThatDoesNotLandIsUnsolved`, `TestCheckNResult`, `internal/cipher/n_unsolved_test.go`
+- n-parameter: `TestNUnsolvedFailsTheURL`, `TestNUnsolvedWithNothingToSolveWith`, `TestNAnswerThatDoesNotLandIsUnsolved`, `TestCheckNResult`, `internal/cipher/n_unsolved_test.go`
 - “Manifest and refreshed URLs that are not a parsed…”: `TestNPathFormIsReplaced`
 - “The whole-file VOD path and the manifest-free DASH path…”: `TestVodAndManifestFreeTreatAnUnsolvedNAsAResolveFailure`, `internal/worker/n_unsolved_test.go`
 - “A caller whose own context has ended is the…”: `TestACallerOutOfTimeGetsItsOwnError`, `internal/cipher/decrypt_test.go`; `TestAWaitingWorkerChangesNoPath`, `TestASetupOutOfTimeTriesNothingElse`, `internal/worker/challenge_free_test.go`
@@ -2008,7 +2010,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 **The Challenge-Free Fallback**
 
-- “A resolve can fail for a reason every format…”: `TestSystemicResolveFailure`; `TestCompositeSidecarReadyAndItsTypedSigFailure`, `internal/cipher/sidecar_ready_test.go`; `TestASidecarBackWithinTheGraceAnswers`, `TestTheReadinessGraceIsTheOutages`, `TestAnOutageEndsWhenTheChildIsSeenUp`, `TestNoSidecarIsNotWaitedFor` in `internal/cipher/sidecar_grace_test.go`; `TestNoSolverWiredIsTheSidecarUnavailable`; `TestAColdPlayerFetchIsTriedThreeTimes`, `TestAColdPlayerFetchCallerLeavesOnItsOwnContext`, `internal/cipher/player_fetch_retry_test.go`
+- “A resolve can fail for a reason every format…”: `TestSystemicResolveFailure`, `internal/worker/challenge_free_test.go`
 - “A format whose URL needs no player JS (`Format.NeedsPlayerJS`…”: `TestHasNChallengeReadsBothForms`
 - VOD: `TestDownloadVodFallsBackToChallengeFreeFormats`, `internal/worker/challenge_free_test.go`
 - Live, from the start: `TestLiveChallengeFailureRecordsFromStartWithoutJS`
@@ -2089,14 +2091,28 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 - A part's chat base is its video's first frame: Pinned by `TestPartBaseSettlesOnTheFirstSegmentsTime`, `TestPartBaseKeepsOneEpochPerFile`, `TestPartBaseWaitIsBounded`, `TestRollFileAwaitingBase`, `TestPartBaseKeepsItsMilliseconds`, `TestLatePartBaseRebasesTheWrittenPart`, `TestLatePartBaseWriteFailureKeepsOneEpoch`, `TestRollFileAppliesALatePartBase`, `TestLatePartBaseAfterTheFinalFlush` (`internal/twitch/chat_part_base_test.go`), `TestHlsLiveReportsTheFirstWrittenSegmentsTime` and `TestHlsLiveAppendReportsNoFirstSegment` (`internal/engine/downloader_hls_firstsegment_test.go`) and, end to end through a quality split, `TestTwitchPartChatIsBasedOnItsFirstSegment` (`internal/worker/twitch_chat_part_base_test.go`).
 
-**Sidecar lifecycle (`internal/bgutils/sidecar/`)**
+**The Script Worker (`internal/jshost/`, `internal/jsworker/`)**
 
-- Subprocess: `TestChildEnvHandsNodeGosOwnProxy` and `TestTheSidecarFetchesThroughTheEnvironmentsProxy` on the embedded Node with a scheme-less lowercase `https_proxy`.
+- The program knows by its first argument: `TestTheWorkerModeComesFirst`, `cmd/moombox/worker_mode_test.go`
+- How it starts and ends: `TestAWorkerGoesWhenItIsIdle`, `TestTheEnvironment`, `TestAnUpdateTakesTheProgramAway`, `TestNoWorkerOutlivesMoombox`, `TestACtrlCDoesNotReachTheWorker`, `internal/jshost/host_test.go`
+- What runs side by side: `TestWhatRunsSideBySide` (same file); `TestLocalDatesSideBySide`, `internal/jsengine/turn_test.go`
+- What stays loaded: `TestAPageServesOneRun` and `TestAPageThatFailedIsClosed`, `internal/jsworker/page_test.go`; `TestFourPlayersAreLoadedAtMost`, `internal/jsworker/players_test.go`
+- How a request fails: `TestADeathIsTriedOnceMore`, `TestWhatIsNotTriedOnceMore`, `TestARequestPastItsLimit`, `TestAPageThatNobodyWaitsForIsClosed`, `internal/jshost/host_test.go`
+- When no worker can be started: `TestAnOutage`, `TestWhoMayWait`, `TestCanStart`, `TestAnOutageDoesNotLockItselfIn`, `TestAWorkerThatWasStartedForNobody`, `TestALoneCallerAfterAnOutage`, `internal/jshost/host_test.go`
+- After an update: `TestAnotherReleaseHoldsTheRequest`, `TestAfterTheHold` (same file); `TestAnotherProtocolIsRefused`, `internal/jsworker/main_test.go`
+- The scripts that come with Moombox: `TestTheCompiledFilesMatchTheirSources`, `internal/jsassets/assets_test.go`; `TestVersionIsTheEngineLinkedIn`, `internal/jsengine/engine_test.go`; `TestWhoCallsBotGuard`, `internal/jsworker/page_test.go`
 
-**Sidecar JS (`bgutil-sidecar/`)**
+**BotGuard / PO Token**
 
-- JSDOM's `navigator` is always installed, and one fixed time zone on every host: `bgutil-sidecar/test/botguard-page.test.mjs`
-- “`src/cipher.js` saves those six globals by property descriptor around…”: `bgutil-sidecar/test/ejs-globals.test.mjs`
+- How a token is made: `TestAToken`, `TestManyBindings`, `TestAHeldPageIsNoAttempt`, `TestFreshTokens`, `internal/potoken/maker_test.go`
+- YouTube's homepage: `TestHomepageData`, `TestAFailedLoad`, `TestHowOftenTheHomepageIsLoaded`, `TestAHomepageThatMayBeToBlame`, `internal/potoken/homepage_test.go`; what is sent: `TestIdentity`, `TestTheClient`, `internal/potoken/routes_test.go`
+- Reading a challenge: `TestTextOnAPageStaysAsItIs`, `TestOnlyTheFirstChallengeCounts`, `TestAPageWithAHostileDescription`, `internal/botguard/page_test.go`
+- The two routes: `TestRoutes`, `TestTheCurrentRoute`, `TestTheTimeOfTheFirstRoute`, `TestAClosedRoute`, `internal/potoken/routes_test.go`
+- Who reports a refused link: `TestARefusedVideoLinkIsReported`, `TestARebuildAfterARefusalGetsANewToken`, `TestARefusedSetupReportsItsLink`, `TestARoutineRenewalIsNot`, `internal/worker/refused_link_test.go`
+- What a report does to the finished tokens: `TestNoFinishedTokenStays`, `TestAReportSaysWhenATokenWasLastHandedOut`, `internal/bgutils/pot_invalidate_test.go`
+- `bypassCache`: `TestABypassMintNeverJoinsAnOrdinaryOne`, `TestAnOrdinaryMintJoinsABypassOneInFlight`, `internal/bgutils/pot_bypass_inflight_test.go`
+- The leader's trouble: `TestALeadersCancellationIsNotTheWaitersAnswer`, `internal/bgutils/pot_leader_cancel_test.go`; `TestAMintTimeoutIsTheWaitersAnswer`, `internal/bgutils/pot_leader_deadline_test.go`; `TestAWaiterWithTheTimeOutlivesALeaderWithout`, `internal/bgutils/pot_worker_outage_test.go`
+- No secret gets into the log: `TestTheLogKeepsSecrets`, `internal/potoken/maker_test.go`; `TestTheProviderLogsNoTokenAndNoBinding`, `internal/bgutils/pot_mint_log_test.go`
 
 **GVS (Segment-URL) PO Tokens**
 
@@ -2116,34 +2132,34 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 - “A GVS answer names the head itself, so the…”: pinned by `TestHlsVodRidesOutAOneOffRefusal` and `TestHeadlessRefusalIsBounded`, `internal/engine/downloader_hls_robust_test.go`
 - Worker half: `TestRefreshGvsCredentialsAdoptsTheFreshPlayerURL`
-- Worker half: `TestCipherFailureHooksNeedNoPlayerURL`, `TestARefusedURLDropsItsPlayer`
+- Worker half: `TestCipherFailureHooksNeedNoPlayerURL`; `TestRefreshGvsCredentialsRunsTheURLHalfAfterAMintThatFailed`, `internal/worker/refresh_mint_wait_test.go`
 - Renewal before expiry: `TestProactiveRefreshRenewsBeforeTheURLExpires`, `TestStartRunsTheProactiveRefresh`
 - Renewal before expiry: `TestManifestlessLiveDownloadersRenewBeforeExpiry`, `internal/worker/live_url_renewal_test.go`
 
-**Solve Order**
+**Cipher Solver (`internal/cipher/`)**
 
-- `Batch` checks every n answer: `TestCompositeBatchChecksNAnswers`, `internal/cipher/solver_composite_test.go`
-- “For a signature and for an n the order is the same…”, goja last: `TestCompositeSigAsksGojaLast`, `TestRoutedResolveURLAsksGojaOncePerSignature`, `TestSigWaitsOutTheGraceBeforeGoja`, `TestBatchWaitsOutTheGraceBeforeGoja`, `TestBatchSignaturesFallToGojaLast`, `TestGojaIsNotAskedOnceTheCallerHasGivenUp`, `internal/cipher/solver_composite_goja_test.go`
-
-**Disk Cache (`PlayerCache`)**
-
-- Key: `TestPlayerCacheVariantsDoNotOverwriteEachOther`
-- Prepared copy: `TestPlayerCachePreprocessedFilePath`, `TestRegexExtractorCopyIsNeverRun`, `internal/cipher/player_cache_preprocessed_test.go`
-
-**Signature Specs (`<key>.sigspec.json`)**
-
-- “The challenge goes through `sidecarSolver.probeSigs`, never through the stale-JS…”: `TestAFailedSyntheticChallengeIsAskedOncePerSidecar`, `TestTheSyntheticChallengeNeverRunsTheStaleJSRecovery`
-- “A signature goja answered teaches the spec the same way…”: `TestGojaAnswerLearnsTheSigSpec`, `TestGojaLearningLeavesTheSidecarFree`
-- “While the sidecar is absent, or fails for any…”: `TestASigSpecAnswersSignaturesWhileTheSidecarIsDown`, `TestBatchAnswersSigsFromSpecsWhileTheSidecarIsDown`, `TestASigSpecThatDoesNotReproduceTheSidecarIsNotKept`, `TestInvalidatingAPlayerDropsItsSigSpecs`, `TestASigSpecPastTheTTLIsNotAnswered`, `TestConcurrentFirstSignaturesLearnTheSpecOnce`, `internal/cipher/sig_spec_test.go`
-
-**Compilation Pipeline**
-
-- Prepare: `TestEjsPortVectors`, `TestEjsVectorsAreWellFormed`, `internal/jsworker/vectors_test.go`; `TestEjsPortPinMatchesVendoredEjs`, `TestPreprocessPlayerRoutes`, `TestPreprocessPlayerFindsNoBuilder`, `TestPreprocessPlayerSolversMustAgree`, `internal/cipher/extractor_test.go`; `TestSidecarSolverGojaParity` (live, `MOOMBOX_LIVE_CIPHER_TEST=1`)
-- Compile: `TestGetFromPreparedRunsTheSetupGlobals`, `TestSolverAnswerNullIsNoAnswer`
+- The main script: `TestPlayerCacheVariantsDoNotOverwriteEachOther`, `internal/cipher/player_variant_test.go`; `TestAColdPlayerFetchIsTriedThreeTimes`, `TestAColdPlayerFetchCallerLeavesOnItsOwnContext`, `internal/cipher/player_fetch_retry_test.go`
+- Only the bytes decide: `TestTheOldGoesBeforeTheNewCounts`, `TestWhatWasMadeFromAnOldBody`, `internal/cipher/player_body_test.go`
+- Preparing a player: `TestEjsPortVectors`, `TestEjsVectors`, `TestEjsVectorsAreWellFormed`, `internal/jsworker/vectors_test.go`; `TestPortAndEjsAgree`, `internal/jsworker/players_test.go`; `TestEjsPortPinMatchesVendoredEjs`, `TestPreprocessPlayerRoutes`, `TestPreprocessPlayerFindsNoBuilder`, `TestPreprocessPlayerSolversMustAgree`, `TestPreprocessPlayerRefusesWhatWouldTakeTooMuch`, `internal/cipher/extractor_test.go`
+- The four ways: `TestTheOrder`, `TestABadChallengeOnAGoodPlayer`, `TestAPlayerThatEndsWorkers`, `TestSignaturesAndNAreKeptApart`, `TestMorePlayersThanTheWorkerHasRoomFor`, `TestNoSecretsInErrors`, `internal/cipher/worker_solver_test.go`
+- What is prepared stays on disk: `TestTheCompiledStore`, `TestTwoVersionsShareTheFolder`, `TestSweep`, `internal/cipher/compiled_store_test.go`
+- Is it still the current script: `TestTheDailyQuestion`, `TestAFailureAsksWhetherTheScriptHasChanged`, `TestNothingOfAnOldScriptIsUsed`, `TestTheFilesSeeANewScript`, `internal/cipher/worker_solver_test.go`; `TestARefusedLinkKeepsThePlayer`, `TestNobodyWaitsLongForYouTubesWord`, `internal/cipher/second_opinion_test.go`
+- The second opinion: `TestTheSecondOpinion`, `TestADisagreement`, `TestNoSecondOpinion`, `TestRefusedLinksForTwoHours`, `internal/cipher/second_opinion_test.go`
+- Learned patterns: `TestAPatternIsLearnedOncePerLength`, `TestAPatternThatCannotBeLearned`, `TestAPatternOfAnOldScript`, `internal/cipher/worker_solver_patterns_test.go`
+- Can the challenges be solved, and what the operator hears: `TestWhenChallengesCanBeSolved`, `TestWhatTheOperatorSees`, `internal/cipher/worker_solver_test.go`
 
 **STS Extraction**
 
 - “The extraction asks for it only when the page's…”: `TestExtractSTSPrefersYtcfg`
+- Good for one body: `TestATimestampDoesNotOutliveItsBody`, `internal/cipher/player_body_test.go`
+- Shared fetch: `TestStsACancelledFirstCallerDoesNotPoisonTheOthers`, `internal/cipher/cancelled_leader_test.go`
+
+**The Watch (`internal/ythelper/`)**
+
+- One bad moment alarms nobody: `TestThreeFailures`, `TestOtherFailuresInBetween`, `TestWhileFailing`, `internal/ythelper/watch_test.go`
+- Who reports: `TestWhatDoesNotCount`, `TestChecksWaitForTheEndOfAPause` (same file); `TestWhatIsReported`, `internal/cipher/worker_solver_test.go`; `TestOnMintHearsEveryAnswerOfTheMaker`, `internal/bgutils/pot_provider_test.go`
+- What ends a failure: `TestWhichPlayerProvesIt`, `TestAPlayerThatNobodyAsksForAnyMore`, `TestNoWorkerMeansBoth`, `internal/ythelper/watch_test.go`
+- The one warning: `TestTheWarning` (same file) and `web/tests/youtube-helper.test.mjs`, over one fixture
 
 **Message Types**
 
@@ -2164,7 +2180,3 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 **Inconclusive**
 
 - A members-only refusal is the verdict: `TestWalk_ADetaillessMembersOnlyRefusalIsTheVerdict`, `TestWalk_ADetaillessMembersOnlyRefusalWithMembershipInactiveStoresNothing`, `TestWalk_ASignedInDetaillessMembersOnlyRefusalIsStored` (`internal/monitor/`), `TestAMembersOnlyStatusProbeRefusalReachesTheMonitorsAsTheVerdict` (`cmd/moombox/monitor_status_probe_test.go`).
-
-**`solveCipher`**
-
-- The fresh-JS retry: `TestSidecarExceptionSentinelRunsTheFreshJSRetry`, `bgutil-sidecar/test/cipher-cache.test.mjs`.
