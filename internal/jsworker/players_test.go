@@ -23,7 +23,12 @@ import (
 // TestMain runs the package's tests through treeguard.Run, which fails the
 // run when they leave a file in this directory. An engine that is still open at
 // the end fails it too: the worker would never get its memory back.
+//
+// Started the way Moombox starts a worker, the test program is a real one.
 func TestMain(m *testing.M) {
+	if Requested(os.Args) {
+		os.Exit(Main("9.9.9", os.Args))
+	}
 	openEngines := watchEngines()
 	code := treeguard.Run(m)
 	if open := openEngines(); len(open) > 0 {
@@ -177,6 +182,19 @@ func TestPreparingFails(t *testing.T) {
 	wantKind(t, "nobody", err, wire.KindRequest)
 }
 
+// Moombox takes 10 MB of a player at most. The port can need more than a hundred times
+// what it gets, so more than that must not reach it.
+func TestAPlayerThatIsTooLargeIsNotPrepared(t *testing.T) {
+	js := synthPlayer + strings.Repeat(" ", 10<<20-len(synthPlayer))
+	if _, err := preparePlayer(t.Context(), wire.ByPort, js); err != nil {
+		t.Errorf("a player of 10 MB gives %v", err)
+	}
+	for _, by := range []string{wire.ByPort, wire.ByEjs} {
+		_, err := preparePlayer(t.Context(), by, js+" ")
+		wantKind(t, by+" with a player of one byte more", err, wire.KindScript)
+	}
+}
+
 func TestSolvingAPlayerThatIsNotLoaded(t *testing.T) {
 	_, err := solveN(t.Context(), noPlayers(t), "synth", "abcdef")
 	wantKind(t, "solving", err, wire.KindNotLoaded)
@@ -215,6 +233,23 @@ func TestAnAnswerThatIsNone(t *testing.T) {
 	wantKind(t, "one bad answer of two", err, wire.KindScript)
 	if len(out.Ns) != 0 {
 		t.Errorf("one bad answer of two: got %q, want no answers", out.Ns)
+	}
+}
+
+// Together these answers are more than a message can hold. So most of them are never
+// asked for.
+func TestLongAnswersToManyChallenges(t *testing.T) {
+	p := noPlayers(t)
+	load(t, p, "long", `let asked = 0;
+		_result.n = (challenge) => challenge === "how many" ? asked + " so far" : (asked++, "€".repeat(9000) + challenge + "_")`)
+	in := wire.SolveIn{Player: "long"}
+	for i := range 300 {
+		in.Ns = append(in.Ns, fmt.Sprint(i))
+	}
+	_, err := p.solve(t.Context(), in)
+	wantKind(t, "300 answers of 27 KB", err, wire.KindScript)
+	if got, err := solveN(t.Context(), p, "long", "how many"); got != "39 so far" || err != nil {
+		t.Errorf("the player was asked %q, %v, want 39 times", got, err)
 	}
 }
 

@@ -169,10 +169,13 @@ func (e *Engine) RunJobs() error {
 		}
 		defer e.giveTurn()
 		for lib.XJS_IsJobPending(e.tls, e.runtime) != 0 && !e.mustEnd() {
-			if lib.XJS_ExecutePendingJob(e.tls, e.runtime, 0) < 0 {
-				if err := e.exception(); first == nil {
-					first = err
-				}
+			if lib.XJS_ExecutePendingJob(e.tls, e.runtime, 0) >= 0 {
+				continue
+			}
+			if first == nil {
+				first = e.exception()
+			} else { // unread, because its text can be as large as the engine
+				e.free(lib.XJS_GetException(e.tls, e.context))
 			}
 		}
 		return first
