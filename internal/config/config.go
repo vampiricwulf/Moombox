@@ -219,17 +219,12 @@ func Defaults() *MoomboxConfig {
 		Updates: UpdatesConfig{
 			AutoCheckUpdates: true,
 		},
-		Bgutils: BgutilsConfig{
-			UseSidecar: true,
-		},
 		Memory: MemoryConfig{
-			// Defaults derived from observed steady-state usage in the
-			// field (see docs/spec/operations.md "Memory limits"). Each
-			// threshold sits above the relevant working set so GC only
-			// fires on actual growth, not normal operation.
-			GoSoftLimitMB:      256, // p99 active-download Sys ≈ 238 MB
-			SidecarSoftLimitMB: 200, // post-mint plateau ≈ 150 MB
-			SidecarHardLimitMB: 512, // BotGuard bursts ≈ 400-500 MB
+			// Derived from observed steady-state usage in the field (see
+			// docs/spec/operations.md "Memory limits"). It sits above the
+			// working set so GC only fires on actual growth, not normal
+			// operation.
+			GoSoftLimitMB: 256, // p99 active-download Sys ≈ 238 MB
 		},
 		Connectivity: ConnectivityConfig{
 			// A copy, never DefaultProbeTargets itself: loadFromFile decodes
@@ -355,11 +350,10 @@ func loadFromFile(path string) (*MoomboxConfig, error) {
 	// the user manually saved (since the encoder writes the full struct,
 	// any save would persist defaults). Mark the file as needing a
 	// rewrite; the caller (services.go) issues the actual SaveLocked
-	// after wiring up the configStore.
+	// after wiring up the configStore. Only a section that a save writes
+	// belongs here: the file would never gain another one, and would be
+	// rewritten at every start.
 	if _, hasMemory := raw["memory"]; !hasMemory {
-		cfg.NeedsAutoPersist = true
-	}
-	if _, hasBgutils := raw["bgutils"]; !hasBgutils {
 		cfg.NeedsAutoPersist = true
 	}
 	if _, hasConnectivity := raw["connectivity"]; !hasConnectivity {
@@ -379,12 +373,17 @@ func loadFromFile(path string) (*MoomboxConfig, error) {
 }
 
 // retiredKeys are keys an older config.toml may hold that nothing reads any
-// more, by section. downloader.po_token and downloader.visitor_data were
+// more, by section. bgutils.use_sidecar and the two memory.sidecar_ limits
+// steered a helper that ran YouTube's scripts for as long as Moombox itself
+// ran; the script worker runs only while it is needed, within fixed limits, and
+// has no settings. downloader.po_token and downloader.visitor_data were
 // accepted and saved as a "manual PO token override" that no code path ever
-// consulted; PO tokens are minted per session by the BotGuard integration
-// ([bgutils]), and a pasted one would expire within hours anyway.
+// consulted; Moombox makes the tokens itself, and a pasted one would expire
+// within hours anyway.
 var retiredKeys = map[string][]string{
+	"bgutils":    {"use_sidecar"},
 	"downloader": {"po_token", "visitor_data"},
+	"memory":     {"sidecar_soft_limit_mb", "sidecar_hard_limit_mb"},
 }
 
 // retiredKeysIn returns the retiredKeys present in raw as "section.key",
@@ -423,10 +422,11 @@ var legacyKeys = func() map[string]bool {
 		"tasklist", "tasklist.hide_finished_age_days",
 		"downloader.output_directory", "downloader.staging_directory", "downloader.ffmpeg_path", "downloader.cookie_file",
 		"auto_cookies", "auto_cookies.enabled", "auto_cookies.browser_profile_dir", "auto_cookies.refresh_interval", "auto_cookies.platforms",
-		// Dropped from the struct, no migration: nothing reads them.
+		// Dropped from the struct, no migration: nothing reads them. bgutils
+		// is the section itself, which older Docker images seeded empty.
 		"monitors.max_feed_items", "channels.max_feed_items",
 		"downloader.pot_provider_url", "downloader.segment_retry_delay_cap", "downloader.segment_live_check_retries",
-		"notifications.tags",
+		"notifications.tags", "bgutils",
 	} {
 		keys[k] = true
 	}
@@ -1125,40 +1125,12 @@ func validateOrNormalize(cfg *MoomboxConfig, reportOnly bool) []error {
 		}
 	}
 
-	// Memory limits: 0 disables each knob; negatives are meaningless and
-	// would invert consumer comparisons (a negative sidecar soft limit makes
-	// the RSS-exceeded check true on every tick, firing TriggerGC every
-	// 2 minutes forever; a negative --max-old-space-size breaks the sidecar
-	// launch). Clamp to 0 = disabled.
+	// The memory limit: 0 disables it, and a negative one means nothing.
+	// Clamp to 0 = disabled.
 	if cfg.Memory.GoSoftLimitMB < 0 {
 		fail("memory.go_soft_limit_mb %d must be >= 0", cfg.Memory.GoSoftLimitMB)
 		if !reportOnly {
 			cfg.Memory.GoSoftLimitMB = 0
-		}
-	}
-	if cfg.Memory.SidecarSoftLimitMB < 0 {
-		fail("memory.sidecar_soft_limit_mb %d must be >= 0", cfg.Memory.SidecarSoftLimitMB)
-		if !reportOnly {
-			cfg.Memory.SidecarSoftLimitMB = 0
-		}
-	}
-	if cfg.Memory.SidecarHardLimitMB < 0 {
-		fail("memory.sidecar_hard_limit_mb %d must be >= 0", cfg.Memory.SidecarHardLimitMB)
-		if !reportOnly {
-			cfg.Memory.SidecarHardLimitMB = 0
-		}
-	}
-	// A hard limit at or below the soft limit means V8 OOM-aborts the
-	// sidecar before (or exactly when) the proactive-GC threshold would
-	// help — the pair is unsatisfiable, so reset both to defaults
-	// (mirrors the disk warn/critical pattern above).
-	if cfg.Memory.SidecarSoftLimitMB > 0 && cfg.Memory.SidecarHardLimitMB > 0 &&
-		cfg.Memory.SidecarHardLimitMB <= cfg.Memory.SidecarSoftLimitMB {
-		fail("memory.sidecar_hard_limit_mb %d must be > sidecar_soft_limit_mb %d",
-			cfg.Memory.SidecarHardLimitMB, cfg.Memory.SidecarSoftLimitMB)
-		if !reportOnly {
-			cfg.Memory.SidecarSoftLimitMB = defaults.Memory.SidecarSoftLimitMB
-			cfg.Memory.SidecarHardLimitMB = defaults.Memory.SidecarHardLimitMB
 		}
 	}
 

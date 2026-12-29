@@ -1,8 +1,11 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/x/ansi"
 
 	webassets "github.com/vampiricwulf/Moombox/web"
 )
@@ -183,32 +186,35 @@ func TestRestartRequiredWebIdsExist(t *testing.T) {
 // actually reads.
 //
 // Both UIs summarise the list as a handful of CATEGORIES rather than enumerate
-// sixteen keys, and that summary went stale the moment the cookie settings were
+// the keys, and that summary went stale the moment the cookie settings were
 // added: an operator who changed only a cookie setting was shown a prompt
 // naming port, network access, database path and log settings — four things
 // they had not touched — which reads as a prompt about something else and gets
 // dismissed. That dismissal is the exact failure the entries were added to
-// prevent.
+// prevent. The other way round, an entry that no key stands behind any more
+// sends the operator looking for a setting that is not there.
 //
 // The TUI half is asserted on the RENDERED overlay. The Web half is asserted on
 // the confirm text extracted from the shipped module: it lives inside a
 // DOM-coupled method, so it cannot be executed here, but the literal is
 // extracted by its own opening rather than searched for file-wide.
+//
+// Mutants: a category left out of either prompt; one left in it that has no key
+// in restartRequiredKeys.
 func TestRestartOverlayNamesEveryCategoryItCovers(t *testing.T) {
-	// The categories the sixteen keys fall into, each paired with a word the
-	// summary must contain. Derived from restartRequiredKeys rather than
-	// listed, so a future key in a fifth category fails here instead of
-	// quietly widening the gap between the list and the sentence.
+	// The categories the keys fall into, each paired with a word the summary
+	// must contain. Derived from restartRequiredKeys rather than listed, so a
+	// future key in a further category fails here instead of quietly widening
+	// the gap between the list and the sentence.
 	categoryOf := map[string]string{
 		"port": "network", "network_access": "network", "https_enabled": "network",
 		"tls_cert_path": "network", "tls_key_path": "network",
 		"database_path": "database", "log_file_path": "log",
 		"log_max_file_size": "log", "log_max_files": "log",
 		"cookie_file": "cookie", "auto_enabled": "cookie", "browser_profile_dir": "cookie",
-		"refresh_interval":      "cookie",
-		"probe_targets":         "connectivity",
-		"sidecar_hard_limit_mb": "sidecar", "use_sidecar": "sidecar",
-		"client_id": "twitch",
+		"refresh_interval": "cookie",
+		"probe_targets":    "connectivity",
+		"client_id":        "twitch",
 	}
 	var wanted []string
 	seen := map[string]bool{}
@@ -224,15 +230,12 @@ func TestRestartOverlayNamesEveryCategoryItCovers(t *testing.T) {
 		}
 	}
 
-	m := NewSettingsModel()
-	m.width, m.height = 100, 30
-	tuiPrompt := m.renderRestartOverlay()
-
-	webPrompt := restartConfirmText(t)
+	// Two entries stand for network keys without using the word.
+	known := append([]string{"port", "https"}, wanted...)
 
 	for _, surface := range []struct{ what, got string }{
-		{"the TUI restart overlay", tuiPrompt},
-		{"the Web restart confirm", webPrompt},
+		{"the TUI restart overlay", restartOverlayText(t)},
+		{"the Web restart confirm", restartConfirmText(t)},
 	} {
 		lower := strings.ToLower(surface.got)
 		for _, word := range wanted {
@@ -241,7 +244,31 @@ func TestRestartOverlayNamesEveryCategoryItCovers(t *testing.T) {
 					"shown a list naming nothing they changed: %q", surface.what, word, word, surface.got)
 			}
 		}
+		for entry := range strings.SplitSeq(lower, ",") {
+			if !slices.ContainsFunc(known, func(word string) bool { return strings.Contains(entry, word) }) {
+				t.Errorf("%s names %q, but no setting of that kind needs a restart: %q",
+					surface.what, strings.TrimSpace(entry), surface.got)
+			}
+		}
 	}
+}
+
+// restartOverlayText is the category list of the TUI's restart prompt as the
+// operator reads it: cut out of the rendered overlay, without the box around it
+// and with its wrapped rows joined.
+func restartOverlayText(t *testing.T) string {
+	t.Helper()
+	m := NewSettingsModel()
+	m.width, m.height = 100, 30
+	text := strings.ReplaceAll(ansi.Strip(m.renderRestartOverlay()), "│", " ")
+	text = strings.Join(strings.Fields(text), " ")
+	_, rest, opened := strings.Cut(text, "require a restart to take effect:")
+	list, _, closed := strings.Cut(rest, "Enter:")
+	if !opened || !closed {
+		t.Fatalf("the TUI's restart prompt no longer holds its list between its first line and its keys — "+
+			"if it was reworded, reword this extraction with it:\n%s", text)
+	}
+	return list
 }
 
 // restartConfirmText extracts the Web restart prompt's sentence from the

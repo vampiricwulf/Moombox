@@ -269,8 +269,8 @@ func (d *openAlertsDoc) setAuth(platform string, at time.Time) {
 
 // dropUnmonitored removes the entries nothing in this configuration can ever
 // close, logging each: a channel no longer configured (or disabled — no
-// monitor checks it), and the sidecar's when the sidecar is off. Called once
-// at boot, after loading, before any alerter is seeded.
+// monitor checks it). Called once at boot, after loading, before any alerter is
+// seeded.
 func (a *openAlerts) dropUnmonitored(cfg *config.MoomboxConfig) {
 	if a == nil || cfg == nil {
 		return
@@ -305,10 +305,6 @@ func (a *openAlerts) dropUnmonitored(cfg *config.MoomboxConfig) {
 		}
 		if len(d.Channels) == 0 {
 			d.Channels = nil
-		}
-		if d.SidecarDown && !cfg.Bgutils.UseSidecar {
-			d.SidecarDown = false
-			a.log.Info("open-alert state: dropped the sidecar-down alert; the sidecar is turned off")
 		}
 	})
 }

@@ -605,10 +605,12 @@ value `Validate` rejects back to its default; the issues `Validate` found first 
 the next save writes, so without the line a hand-edited value disappeared from the file unexplained.
 
 **Retired keys are ignored, and said so.** `retiredKeys` (`internal/config/config.go`) lists keys an
-older file may still hold that nothing reads — today `downloader.po_token` and `downloader.visitor_data`,
-which were saved as a "manual PO token override" no code path ever consulted (PO tokens are minted per
-session through `[bgutils]`). `loadFromFile` records the ones present in `IgnoredOnLoad`, boot logs one
-Warn per key, and the next save leaves them out of the file.
+older file may still hold that nothing reads — today `bgutils.use_sidecar`, `memory.sidecar_soft_limit_mb`
+and `memory.sidecar_hard_limit_mb`, the switch and the memory limits of a helper that the script worker
+replaces, and `downloader.po_token` and `downloader.visitor_data`, which were saved as a "manual PO token
+override" no code path ever consulted. `loadFromFile` records the ones present in `IgnoredOnLoad`, boot
+logs one Warn per key, and the next save leaves them out of the file. An empty `[bgutils]`, as the Docker
+image once seeded it, is a known old section (`legacyKeys`) and logs nothing.
 
 **Unknown keys are ignored, and said so.** A key the file holds that nothing reads (a misspelt key or
 section, or a key under the wrong section) leaves its setting on the default. `loadFromFile` keeps the
@@ -785,19 +787,11 @@ Windows-only, and empty by default. Names a Chromium-family PROFILE directory fo
 
 #### [memory]
 
-Bounds steady-state memory for the Go process and the embedded BotGuard sidecar. See `docs/spec/operations.md` "Memory Limits" for the full design rationale and tuning guide.
+Bounds steady-state memory for the Go process. See `docs/spec/operations.md` "Memory Limits" for the full design rationale and tuning guide.
 
 | Field | Type | Default | TOML Key | Notes |
 |-------|------|---------|----------|-------|
 | GoSoftLimitMB | int | 256 | `go_soft_limit_mb` | `debug.SetMemoryLimit`. Soft cap — Go GC ramps up near the limit but allocations succeed beyond it. 0 disables. Hot-reloadable: re-applied on save (`0` clears the limit via `math.MaxInt64`). |
-| SidecarSoftLimitMB | int | 200 | `sidecar_soft_limit_mb` | RSS threshold. When sidecar RSS crosses, Moombox calls `triggerGC` JSON-RPC once, again only on a further 10% of growth; if RSS stays over it about 10 minutes while the host is idle, the sidecar is restarted (at most every 6 h). 0 disables. |
-| SidecarHardLimitMB | int | 512 | `sidecar_hard_limit_mb` | V8 `--max-old-space-size`. Hitting this OOM-aborts the sidecar (no graceful soft stop). Must be comfortably above SidecarSoftLimitMB. 0 uses V8's default (~512–1500 MB depending on host). **Restart-required** (the sidecar is started with it once); both settings UIs mark it so. |
-
-#### [bgutils]
-
-| Field | Type | Default | TOML Key | Notes |
-|-------|------|---------|----------|-------|
-| UseSidecar | bool | true | `use_sidecar` | Node + JSDOM + bgutils-js sidecar for real PO tokens. **Restart-required**; both UIs mark it so. |
 
 #### [twitch]
 

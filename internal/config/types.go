@@ -11,7 +11,6 @@ type MoomboxConfig struct {
 	Cookies       CookiesConfig        `toml:"cookies" json:"cookies"`
 	Disk          DiskConfig           `toml:"disk" json:"disk"`
 	Updates       UpdatesConfig        `toml:"updates" json:"updates"`
-	Bgutils       BgutilsConfig        `toml:"bgutils" json:"bgutils"`
 	Memory        MemoryConfig         `toml:"memory" json:"memory"`
 	Connectivity  ConnectivityConfig   `toml:"connectivity" json:"connectivity"`
 	Twitch        TwitchConfig         `toml:"twitch" json:"twitch"`
@@ -470,36 +469,17 @@ type UpdatesConfig struct {
 	SkippedVersion string `toml:"skipped_version,omitempty" json:"skipped_version,omitempty"`
 }
 
-// MemoryConfig holds memory-management knobs. Defaults applied via
+// MemoryConfig holds the memory limit. Its default is applied via
 // config.Defaults().
 //
 // The Go runtime gets a soft memory limit (debug.SetMemoryLimit). Go GC
 // runs more aggressively as the heap approaches GoSoftLimitMB; if a real
 // allocation can't be served within the limit, Go allocates beyond it
 // rather than OOM-aborting — this is "soft" by design.
-//
-// V8 has no soft-limit primitive, so the sidecar gets a hard ceiling
-// (--max-old-space-size = SidecarHardLimitMB) plus manual GC triggers
-// fired from Moombox when the sidecar's RSS exceeds SidecarSoftLimitMB, and
-// a restart of the sidecar when it stays over that while the host is idle or
-// its heap nears the hard limit.
-// Set SidecarHardLimitMB high enough above SidecarSoftLimitMB that a
-// transient allocation spike doesn't OOM-abort the sidecar.
 type MemoryConfig struct {
 	// GoSoftLimitMB is the soft memory limit for the Moombox process.
 	// 0 disables (Go uses its default unbounded behaviour). Default 256.
 	GoSoftLimitMB int `toml:"go_soft_limit_mb" json:"go_soft_limit_mb"`
-	// SidecarSoftLimitMB is the RSS threshold at which Moombox tells the
-	// sidecar to run global.gc() once, and, if it stays over while the host
-	// is idle, restarts it. 0 disables both.
-	// Default 200.
-	SidecarSoftLimitMB int `toml:"sidecar_soft_limit_mb" json:"sidecar_soft_limit_mb"`
-	// SidecarHardLimitMB is V8's --max-old-space-size for the sidecar.
-	// Hitting this DOES OOM-abort the sidecar (V8 has no graceful soft
-	// stop). Should be comfortably above SidecarSoftLimitMB.
-	// 0 disables (V8 uses its default ~512-1500 MB depending on host).
-	// Default 512.
-	SidecarHardLimitMB int `toml:"sidecar_hard_limit_mb" json:"sidecar_hard_limit_mb"`
 }
 
 // ConnectivityConfig holds internet-reachability probe settings.
@@ -509,19 +489,6 @@ type ConnectivityConfig struct {
 	// public anycast resolvers on :443. Override if your network blocks
 	// outbound connections to them.
 	ProbeTargets []string `toml:"probe_targets" json:"probe_targets"`
-}
-
-// BgutilsConfig holds BotGuard sidecar settings. Defaults applied via
-// config.Defaults() so a config file with no [bgutils] section gets a
-// working sidecar enabled out of the box.
-type BgutilsConfig struct {
-	// UseSidecar enables the embedded Node + JSDOM + bgutils-js
-	// subprocess that produces real PO tokens via BotGuard. Defaults to
-	// true. When false (or when the sidecar fails to start), PotProvider
-	// runs only the goja path, whose DOM stand-in is too incomplete for
-	// BotGuard's program — it mints no PO tokens. Signatures and n are still
-	// solved in-process (the sig specs, then goja's port of ejs).
-	UseSidecar bool `toml:"use_sidecar" json:"use_sidecar"`
 }
 
 // TwitchConfig holds Twitch client settings.

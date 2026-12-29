@@ -126,7 +126,7 @@ const (
 )
 
 // renderHeader draws "Settings ─ <tabs>   N/M". All twelve section names
-// need about 140 cells, more than most terminals give, and the single
+// need about 120 cells, more than most terminals give, and the single
 // truncated line it used to be cut the later sections off — the active one
 // included — and the counter with them. The strip now shows the window of
 // tabs that fits, slid to keep the active one on screen, with ‹ / › where
@@ -1152,7 +1152,7 @@ func (m *SettingsModel) renderRestartOverlay() string {
 	// a list naming four things they did not touch reads this as a prompt about
 	// something else and dismisses it — which is the failure the whole entry
 	// exists to prevent.
-	content.WriteString(DimStyle.Render("port, network access, connectivity probe targets, database path, log settings, cookie settings, sidecar settings, Twitch Client-ID"))
+	content.WriteString(DimStyle.Render("port, network access, connectivity probe targets, database path, log settings, cookie settings, Twitch Client-ID"))
 	content.WriteString("\n\n")
 	// The warning the update restart gives (restart_warning.go): this is the
 	// same process restart.

@@ -184,7 +184,7 @@ test("canResumeJob: requireKnownStaging hides the button until the details fetch
   assert.equal(canResumeJob({ ...yt("Error"), hasStaging: undefined }), true);
 });
 
-// The sixteen restart-required paths, copied literally from
+// The fifteen restart-required paths, copied literally from
 // RESTART_REQUIRED_FIELDS in web/public/modules/settings.js. They cannot be
 // imported (the goja harness in internal/tui/settings_js_vm_test.go strips
 // `export` from that module), so they are duplicated here; the Go test
@@ -204,8 +204,7 @@ const RESTART_FIELDS = [
   { path: "cookies.auto_enabled" },
   { path: "cookies.browser_profile_dir" },
   { path: "connectivity.probe_targets" },
-  { path: "memory.sidecar_hard_limit_mb" },
-  { path: "bgutils.use_sidecar" },
+  { path: "twitch.client_id" },
 ];
 
 // A fresh default-shaped config every call, so two snapshots hold DISTINCT
@@ -217,8 +216,7 @@ const makeRestartConfig = () => ({
   logs: { log_max_file_size: 10, log_max_files: 5 },
   cookies: { cookie_file: "./cookies.txt", refresh_interval: 360, auto_enabled: false, browser_profile_dir: "" },
   connectivity: { probe_targets: ["1.1.1.1:443", "8.8.8.8:443", "9.9.9.9:443"] },
-  memory: { sidecar_hard_limit_mb: 512 },
-  bgutils: { use_sidecar: true },
+  twitch: { client_id: "" },
 });
 
 test("resolveConfigPath: dotted lookup, undefined for absent branches", () => {
@@ -230,10 +228,10 @@ test("resolveConfigPath: dotted lookup, undefined for absent branches", () => {
   assert.equal(resolveConfigPath(undefined, "network.port"), undefined);
 });
 
-test("restartValuesChanged: an unchanged save over all sixteen paths prompts nothing", () => {
-  assert.equal(RESTART_FIELDS.length, 16, "the Web restart list has sixteen paths");
+test("restartValuesChanged: an unchanged save over all fifteen paths prompts nothing", () => {
+  assert.equal(RESTART_FIELDS.length, 15, "the Web restart list has fifteen paths");
   const snap = snapshotRestartValues(makeRestartConfig(), RESTART_FIELDS);
-  assert.equal(Object.keys(snap).length, 16, "every path is snapshotted, not just the network/log nine");
+  assert.equal(Object.keys(snap).length, 15, "every path is snapshotted, not just the network/log nine");
   const current = snapshotRestartValues(makeRestartConfig(), RESTART_FIELDS);
   assert.equal(restartValuesChanged(snap, current, RESTART_FIELDS), false, "an unchanged save must not prompt for a restart");
 });
@@ -246,23 +244,23 @@ test("restartValuesChanged: an omitted false boolean is not a change", () => {
   assert.equal(restartValuesChanged(snap, current, RESTART_FIELDS), false);
 });
 
-test("restartValuesChanged: real edits to the six formerly-unsnapshotted paths are detected", () => {
+test("restartValuesChanged: a real edit is detected, whatever the type of the value", () => {
   const snap = snapshotRestartValues(makeRestartConfig(), RESTART_FIELDS);
   const probes = makeRestartConfig();
   probes.connectivity.probe_targets = ["1.1.1.1:443"];
   assert.equal(restartValuesChanged(snap, snapshotRestartValues(probes, RESTART_FIELDS), RESTART_FIELDS), true, "probe_targets");
 
-  const sidecar = makeRestartConfig();
-  sidecar.bgutils.use_sidecar = false;
-  assert.equal(restartValuesChanged(snap, snapshotRestartValues(sidecar, RESTART_FIELDS), RESTART_FIELDS), true, "use_sidecar");
+  const autoCookies = makeRestartConfig();
+  autoCookies.cookies.auto_enabled = true;
+  assert.equal(restartValuesChanged(snap, snapshotRestartValues(autoCookies, RESTART_FIELDS), RESTART_FIELDS), true, "auto_enabled");
 
   const cookieFile = makeRestartConfig();
   cookieFile.cookies.cookie_file = "./other.txt";
   assert.equal(restartValuesChanged(snap, snapshotRestartValues(cookieFile, RESTART_FIELDS), RESTART_FIELDS), true, "cookie_file");
 
-  const hardLimit = makeRestartConfig();
-  hardLimit.memory.sidecar_hard_limit_mb = 1024;
-  assert.equal(restartValuesChanged(snap, snapshotRestartValues(hardLimit, RESTART_FIELDS), RESTART_FIELDS), true, "sidecar_hard_limit_mb");
+  const clientId = makeRestartConfig();
+  clientId.twitch.client_id = "abc123";
+  assert.equal(restartValuesChanged(snap, snapshotRestartValues(clientId, RESTART_FIELDS), RESTART_FIELDS), true, "client_id");
 
   // cookies.refresh_interval feeds a ticker built once at boot, so a save
   // without a restart changes nothing — the prompt is the only thing that says

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/bgutils/sidecar"
-	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/jobstate"
 )
 
@@ -23,6 +22,13 @@ const (
 )
 
 const (
+	// sidecarSoftLimitMB is the RSS from which the guard acts. A sidecar that
+	// has made its first token stays at about 150 MB.
+	sidecarSoftLimitMB = 200
+	// sidecarHardLimitMB is the heap ceiling the sidecar is started with (V8's
+	// --max-old-space-size), at which V8 aborts it. BotGuard takes 400 to 500 MB
+	// for moments.
+	sidecarHardLimitMB = 512
 	// memGrowStepPct: within an episode a GC is asked for again only once RSS
 	// has grown this share of the soft limit over its lowest reading since
 	// the last GC.
@@ -133,7 +139,7 @@ func (g *sidecarMemGuard) decide(r sidecarMemReading, quiet func() sidecarMemQui
 			g.baselineOpen = false
 		} else if v := askQuiet(); v.PlayersLoaded == 0 && v.GenerationsInFlight == 0 && v.Pending == 0 {
 			g.baselineOpen, g.belowBaseline = false, true
-			g.log.Warn("[Memory] sidecar is over its soft limit right after a restart; sidecar_soft_limit_mb is below its baseline",
+			g.log.Warn("[Memory] sidecar is over its soft limit right after a restart; the limit is below its baseline",
 				"rss_mb", float64(r.RSS)/1048576, "threshold_mb", r.SoftMB)
 		}
 	}
@@ -207,13 +213,7 @@ func (g *sidecarMemGuard) recycled(now time.Time, forced bool) {
 // guardSidecarMemory runs the guard on one healthy reading of the sidecar and
 // carries out what it decides. The stats ticker is its only caller.
 func (s *runState) guardSidecarMemory(ctx context.Context, g *sidecarMemGuard, stats sidecar.MemoryStats) {
-	var softMB int
-	s.configStore.Read(func(c *config.MoomboxConfig) {
-		softMB = c.Memory.SidecarSoftLimitMB
-	})
-	// The hard limit the child runs under, not the configured one: the
-	// setting takes effect at the next start of Moombox.
-	hardMB := s.bgSidecarHardMB
+	const softMB, hardMB = sidecarSoftLimitMB, sidecarHardLimitMB
 	now := time.Now()
 	r := sidecarMemReading{
 		RSS:      stats.RSS,

@@ -16,10 +16,10 @@ import (
 // bootConfigAndLogger runs initConfigAndLogger — the boot's config load,
 // logger and its config writers — against a config file in a temp directory
 // and returns the state it filled in, the config path and the log path. The
-// file is one a real upgrade meets: a configured level, no [bgutils] section
-// (so the boot auto-persist runs) and a password written by hand in plaintext
-// (so the auto-hash Store.Update runs). go_soft_limit_mb is 0 so the test
-// binary's own memory limit is left alone.
+// file is one a real upgrade meets: a configured level, no [connectivity]
+// section (so the boot auto-persist runs) and a password written by hand in
+// plaintext (so the auto-hash Store.Update runs). go_soft_limit_mb is 0 so the
+// test binary's own memory limit is left alone.
 func bootConfigAndLogger(t *testing.T, override string) (s *runState, configPath, logPath string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -109,7 +109,7 @@ func TestBootKeepsTheLogLevelOverrideOutOfTheConfigFile(t *testing.T) {
 	if strings.Contains(string(data), "a hand-written password") {
 		t.Errorf("the password auto-hash did not write the file, so its save was not exercised:\n%s", data)
 	}
-	if !strings.Contains(string(data), "[bgutils]") {
+	if !strings.Contains(string(data), "[connectivity]") {
 		t.Errorf("the auto-persist did not write the new sections, so its save was not exercised:\n%s", data)
 	}
 	reloaded, err := config.Load(configPath)

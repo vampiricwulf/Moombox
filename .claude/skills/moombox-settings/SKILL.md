@@ -61,7 +61,7 @@ Fifteen callbacks on `ConfigRoutesCallbacks` (`internal/web/routes/config_routes
 - `OnActivePlatformsChange()` → `activePlatformsChanged` (the platforms whose cookie indicators show changed): nudges every open dashboard (`status_changed`) and re-sends the TUI's cookie status; the TUI's own save nudges the dashboards from its `OnSaveConfig` block
 - `OnDiskSettingsChange()` → `requestDiskRecheck` (`disk.disk_warn_percent`, `disk.disk_critical_percent`, `paths.output_directory` or `paths.staging_directory` changed)
 - `OnSegmentWorkersChange(n)` → `warnSegmentWorkers` (the high-value warning boot logs)
-- `OnNotificationsChange()` → `notifyMgr.Reload()` — the notification targets follow the save; it also fires for a `network.public_url` change, and the per-target `enabled`/`mention`/`mention_events`/`mode` keys all hot-reload through it too (the restart list stays at 17)
+- `OnNotificationsChange()` → `notifyMgr.Reload()` — the notification targets follow the save; it also fires for a `network.public_url` change, and the per-target `enabled`/`mention`/`mention_events`/`mode` keys all hot-reload through it too (the restart list stays at 15)
 - `OnGoSoftLimitChange(mb)` → `debug.SetMemoryLimit` (0 restores the boot limit)
 - `OnTrustForwardedProtoChange(trust)` → the `internal/web` atomic flag
 - `OnFfmpegPathChange(path)` → `applyFfmpegPath` (`cmd/moombox/hot_reload.go`): `SetFfmpegPath` on the trim service and the download worker
@@ -88,7 +88,7 @@ Every key has one heading on the GitHub Pages site, under `docs-site/docs/config
 
 ## Restart-Required Fields
 
-Both UIs check if changed fields require restart. The two lists are `RESTART_REQUIRED_FIELDS` (`web/public/modules/settings.js`) and `restartRequiredKeys` (`internal/tui/settings.go`), pinned equal by `TestRestartRequiredListsAgree`. Current list (17): `network.{port,network_access,https_enabled,tls_cert_path,tls_key_path}`, `paths.{database_path,log_file_path}`, `logs.{log_max_file_size,log_max_files}`, `cookies.{cookie_file,refresh_interval,auto_enabled,browser_profile_dir}`, `connectivity.probe_targets`, `memory.sidecar_hard_limit_mb`, `bgutils.use_sidecar`, `twitch.client_id`.
+Both UIs check if changed fields require restart. The two lists are `RESTART_REQUIRED_FIELDS` (`web/public/modules/settings.js`) and `restartRequiredKeys` (`internal/tui/settings.go`), pinned equal by `TestRestartRequiredListsAgree`. Current list (15): `network.{port,network_access,https_enabled,tls_cert_path,tls_key_path}`, `paths.{database_path,log_file_path}`, `logs.{log_max_file_size,log_max_files}`, `cookies.{cookie_file,refresh_interval,auto_enabled,browser_profile_dir}`, `connectivity.probe_targets`, `twitch.client_id`.
 
 ## Common Mistakes
 

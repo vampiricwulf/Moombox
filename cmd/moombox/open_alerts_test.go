@@ -81,12 +81,11 @@ func TestOpenAlertsMissingOrCorruptMeansNothingOpen(t *testing.T) {
 }
 
 // TestOpenAlertsDropsWhatNothingCanClose: at boot, a channel no longer
-// configured — removed, disabled, or moved to the other platform — and the
-// sidecar's outage while the sidecar is off are dropped; everything else
-// stays.
+// configured — removed, disabled, or moved to the other platform — is dropped;
+// everything else stays, the sidecar's outage with it.
 //
 // Mutants: keep disabled channels (the disabled one survives); drop the
-// sidecar clause (the outage survives with the sidecar off).
+// outage too (whoever was told of it never hears that it is over).
 func TestOpenAlertsDropsWhatNothingCanClose(t *testing.T) {
 	path := filepath.Join(t.TempDir(), openAlertsFileName)
 	a := restart(t, path)
@@ -105,7 +104,6 @@ func TestOpenAlertsDropsWhatNothingCanClose(t *testing.T) {
 		{ID: "UC_disabled", Enabled: &off},
 		{ID: "kept_login", Platform: "twitch"},
 	}}
-	cfg.Bgutils.UseSidecar = false
 	a.dropUnmonitored(cfg)
 
 	got := restart(t, path).snapshot()
@@ -115,8 +113,8 @@ func TestOpenAlertsDropsWhatNothingCanClose(t *testing.T) {
 	if !slices.Equal(got.Channels["twitch"], []string{"kept_login"}) {
 		t.Errorf("twitch channels = %v, want [kept_login]", got.Channels["twitch"])
 	}
-	if got.SidecarDown {
-		t.Error("the sidecar outage survived with the sidecar turned off — nothing can ever close it")
+	if !got.SidecarDown {
+		t.Error("the sidecar outage was dropped — nothing will say that it is over")
 	}
 }
 

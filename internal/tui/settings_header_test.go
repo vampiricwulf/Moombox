@@ -21,7 +21,7 @@ func newHeaderTestSettings() *SettingsModel {
 }
 
 // TestSettingsHeaderKeepsActiveSectionVisible: the twelve section names need
-// about 140 cells, and the header used to be one line cut at the box edge, so
+// about 120 cells, and the header used to be one line cut at the box edge, so
 // on an 80-column terminal Updates through Integrations were off screen even
 // while active, and the "N/12" counter always was. Now every section, stepped
 // to from the left and back from the right, is on screen when active, and the
@@ -73,11 +73,12 @@ func TestSettingsHeaderShowsEveryTabWhenTheyFit(t *testing.T) {
 }
 
 // TestSettingsHeaderWindowSlidesOneStep: moving one section past the window's
-// edge slides it by one, not to a re-centred position — the tabs a user just
-// passed stay where they were.
+// edge gives up only the tabs whose room the new one needs, and does not go to a
+// re-centred position — the tabs a user just passed stay where they were.
 //
-// Mutant: ignore prevStart (start from the active tab every render) — stepping
-// right from Network drops every tab left of the active one.
+// Mutants: ignore prevStart (start from the active tab every render) — stepping
+// right from Network drops every tab left of the active one; leave the left
+// side unfilled after a step past the edge.
 func TestSettingsHeaderWindowSlidesOneStep(t *testing.T) {
 	const avail = 60
 	start, end := settingsTabWindow(0, 0, avail)
@@ -94,8 +95,8 @@ func TestSettingsHeaderWindowSlidesOneStep(t *testing.T) {
 			t.Errorf("active %d was already visible in [%d,%d) but the window moved to [%d,%d)",
 				active, prevStart, prevEnd, start, end)
 		}
-		if active == prevEnd && end != active+1 && end != len(sections) {
-			t.Errorf("stepping past the edge to %d gave [%d,%d); want it to be the last tab shown",
+		if active == prevEnd && start > 0 && settingsTabStripWidth(start-1, active+1) <= avail {
+			t.Errorf("stepping past the edge to %d gave [%d,%d), which gives up a tab that still fits",
 				active, start, end)
 		}
 	}

@@ -485,15 +485,15 @@ func TestNotificationEditsRefusals(t *testing.T) {
 // TestPutChecksTheMergedConfig: the page sends only the field it edited, so
 // a rule pairing it with another is checked against that other's live
 // value, and config.Validate runs on the merged config before anything is
-// written. A raised warning threshold over the stored critical one, a hard
-// sidecar limit under the stored soft one, an emptied output template — each
-// used to pass the per-field checks and fail config.Save as a 500 naming no
-// field. A browser_path sent alone is checked with the browser_type stored
-// beside it.
+// written. A raised warning threshold over the stored critical one, a lowered
+// critical threshold under the stored warning one, an emptied output template
+// — each used to pass the per-field checks and fail config.Save as a 500
+// naming no field. A browser_path sent alone is checked with the browser_type
+// stored beside it.
 //
-// Mutants killed: mergedValidationView's disk or memory pair not filled
-// (validateConfigUpdates passes the half alone — Validate still answers 400,
-// but naming no field); its browser_type fill dropped (the path is refused
+// Mutants killed: either half of mergedValidationView's disk pair not filled
+// (validateConfigUpdates passes the other half alone — Validate still answers
+// 400, but naming no field); its browser_type fill dropped (the path is refused
 // as an unknown browser type); the config.Validate step dropped (the
 // template case is a 500).
 func TestPutChecksTheMergedConfig(t *testing.T) {
@@ -503,17 +503,11 @@ func TestPutChecksTheMergedConfig(t *testing.T) {
 		key  string
 	}{
 		{"warning over the stored critical", map[string]any{"disk": map[string]any{"disk_warn_percent": 99}}, "disk.disk_critical_percent"},
-		{"hard limit under the stored soft one", map[string]any{"memory": map[string]any{"sidecar_hard_limit_mb": 1}}, "memory.sidecar_hard_limit_mb"},
+		{"critical under the stored warning", map[string]any{"disk": map[string]any{"disk_critical_percent": 1}}, "disk.disk_critical_percent"},
 		{"output template emptied", map[string]any{"downloader": map[string]any{"output_template": ""}}, "config"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newConfigRoutesFixture(t)
-			if err := f.store.Update(func(c *config.MoomboxConfig) {
-				c.Memory.SidecarSoftLimitMB = 512
-				c.Memory.SidecarHardLimitMB = 1024
-			}); err != nil {
-				t.Fatal(err)
-			}
 			before := f.store.Snapshot()
 			rec := putConfigExpect(t, f, tc.body)
 			var resp struct {
