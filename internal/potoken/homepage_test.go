@@ -2,6 +2,8 @@ package potoken
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -223,6 +225,12 @@ func noSuchName() error {
 		Name: "www.youtube.com", Server: "192.168.1.1:53", IsTimeout: true}}
 }
 
+// otherCertificate is what it says to the certificate of a proxy that goes by its address
+// instead of a name.
+func otherCertificate() error {
+	return &tls.CertificateVerificationError{Err: x509.HostnameError{Certificate: &x509.Certificate{}, Host: "192.168.1.9"}}
+}
+
 // socketTimeout is like the timeouts of packages net and net/http: errors.Is takes it for
 // the end of a context.
 type socketTimeout struct{}
@@ -436,9 +444,10 @@ func TestNoHomepageAtAll(t *testing.T) {
 		"a timeout below": {func(web *fakeWeb) {
 			web.broken["homepage"] = &net.OpError{Op: "dial", Net: "tcp", Err: socketTimeout{}}
 		}, "i/o timeout"},
-		"no connection":     {func(web *fakeWeb) { web.broken["homepage"] = brokenConnection() }, syscall.ECONNRESET.Error()},
-		"no such name":      {func(web *fakeWeb) { web.broken["homepage"] = noSuchName() }, "looked up"},
-		"too many requests": {func(web *fakeWeb) { web.instead["homepage"] = status(429) }, "too many requests"},
+		"no connection":       {func(web *fakeWeb) { web.broken["homepage"] = brokenConnection() }, syscall.ECONNRESET.Error()},
+		"no such name":        {func(web *fakeWeb) { web.broken["homepage"] = noSuchName() }, "looked up"},
+		"another certificate": {func(web *fakeWeb) { web.broken["homepage"] = otherCertificate() }, "certificate"},
+		"too many requests":   {func(web *fakeWeb) { web.instead["homepage"] = status(429) }, "too many requests"},
 		"a captcha": {func(web *fakeWeb) {
 			web.instead["homepage"] = redirect("https://www.google.com/sorry/index?continue=x")
 		}, "captcha"},

@@ -3,6 +3,7 @@ package potoken
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -283,10 +284,14 @@ func refusal(resp *http.Response) error {
 }
 
 // plain says in a few words why a connection failed. The whole text of such an error has the
-// address in it that was asked for, and often those of this PC and of its proxy.
+// address in it that was asked for, and often those of this PC and of its proxy. The cause
+// at the bottom of it has none, but for two kinds.
 func plain(err error) error {
 	if _, ok := errors.AsType[*net.DNSError](err); ok {
 		return errors.New("its name cannot be looked up")
+	}
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return errors.New("the certificate is for another name")
 	}
 	for errors.Unwrap(err) != nil {
 		err = errors.Unwrap(err)
