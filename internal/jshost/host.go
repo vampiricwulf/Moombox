@@ -18,7 +18,7 @@ const (
 	helloTime  = 30 * time.Second       // from the start of a worker until it says hello
 	graceTime  = 5 * time.Second        // from the end of a request's limit until its worker is killed
 	leaveTime  = 5 * time.Second        // from when a worker is let go until it is killed, and then until it counts as stuck
-	outageTime = time.Minute            // from the beginning of an outage, while callers wait for its end
+	outageTime = time.Minute            // from the beginning of an outage, while callers wait for its end; see await
 	holdTime   = 2 * time.Minute        // while requests wait for the restart after an update
 	firstPause = 500 * time.Millisecond // before a start in an outage; it doubles each time
 	lastPause  = 30 * time.Second       // but does not get longer than this
@@ -311,12 +311,15 @@ func (h *Host) settle() {
 			w.kill("")
 		}
 	}
-	if w := h.worker; w != nil { // before anything new is sent to it
+	if w := h.worker; w != nil { // before it gets anything new, and before anybody waits on for it
 		for _, c := range w.requests {
 			if due(c.deadline) {
 				c.late = true
 				w.kill(fmt.Sprintf("no answer to %s in %v", c.op, c.patience()))
 			}
+		}
+		if !w.hello && due(w.deadline) {
+			w.kill(fmt.Sprintf("no hello in %v", helloTime))
 		}
 	}
 	h.turnAway(func(c *call) error {
@@ -331,11 +334,13 @@ func (h *Host) settle() {
 		h.await(now, due)
 	}
 	if w := h.worker; w != nil {
-		if !w.hello && due(w.begun.Add(helloTime)) {
-			w.kill(fmt.Sprintf("no hello in %v", helloTime))
-		}
 		if w.serves() && len(w.requests) == 0 && due(w.idle.Add(h.o.Idle)) {
 			w.letGo(now)
+			// It has lived until now, so workers can be started. If only an answer
+			// counted, an outage would never end for callers without the time to wait
+			// when they come so far apart that each finds the worker gone that the one
+			// before it has caused.
+			h.trouble = trouble{}
 		}
 		if !w.leaves.IsZero() && due(w.leaves.Add(leaveTime)) {
 			w.kill("")
@@ -395,6 +400,10 @@ func (h *Host) handOut(now time.Time, due func(time.Time) bool) {
 // await is for when somebody waits and no worker takes requests. It starts one if it is
 // time for that, whoever it is that waits: if callers without much time could cause no
 // start, an outage in which only such callers come would never end.
+//
+// During an outage, whoever has no time is turned away at once. The others wait for its
+// end, for a minute from its beginning at most. After that they wait for nothing but a
+// start that is under way: whatever was wrong can be long over, and only a start shows it.
 func (h *Host) await(now time.Time, due func(time.Time) bool) {
 	t := &h.trouble
 	if t.holds(now) {
@@ -403,15 +412,20 @@ func (h *Host) await(now time.Time, due func(time.Time) bool) {
 	}
 	if h.worker == nil && due(t.next) {
 		h.launch(now)
+		due(h.worker.deadline)
 	}
 	if !t.outage(now) {
 		return // an ordinary start is always waited for
 	}
-	enough := due(t.since.Add(outageTime))
+	enough := due(t.since.Add(outageTime)) && !h.worker.comes(now)
+	reason := t.reason
+	if h.worker != nil && h.worker.reason != "" {
+		reason = h.worker.reason // it has failed, but its process has not ended yet
+	}
 	h.turnAway(func(c *call) error {
 		c.mayWait = c.mayWait || MayWait(c.ctx)
 		if enough || !c.mayWait {
-			return because(ErrUnavailable, t.reason)
+			return because(ErrUnavailable, reason)
 		}
 		return nil
 	})
@@ -518,12 +532,6 @@ func (h *Host) ended(w *worker, e ending) {
 			h.trouble.foundOtherRelease(now, e.reason)
 		case !w.answered && !h.wanted(w):
 			h.trouble.died(now, e.reason)
-		case !w.leaves.IsZero():
-			// It has lived until it was let go, so workers can be started. If only an
-			// answer counted, an outage would never end once nobody waits any more and
-			// the callers come so far apart that each finds the worker gone that the one
-			// before it has caused.
-			h.trouble = trouble{}
 		}
 		var again []*call
 		for _, c := range w.requests {

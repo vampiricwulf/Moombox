@@ -101,15 +101,15 @@ func environment(moombox []string) []string {
 // worker is a worker and what it has been given to do. Host.mu guards it.
 type worker struct {
 	number  int
-	begun   time.Time
 	process *process      // nil until it has been started
 	gone    chan struct{} // closed when its process has ended
 
-	hello  bool      // it has said that
-	leaves time.Time // when it was let go, if it was
-	killed time.Time // when it was killed, if it was
-	reason string    // why, if the host had a reason to kill it
-	stuck  bool      // it was still there long after that
+	deadline time.Time // when it is killed if it has not said hello
+	hello    bool      // it has
+	leaves   time.Time // when it was let go, if it was
+	killed   time.Time // when it was killed, if it was
+	reason   string    // why, if the host had a reason to kill it
+	stuck    bool      // it was still there long after that
 
 	requests []*call // what it works on, in the order in which it was sent
 	lastID   int64
@@ -123,6 +123,13 @@ type worker struct {
 // serves reports whether the worker takes requests. w can be nil: there is none.
 func (w *worker) serves() bool {
 	return w != nil && w.hello && w.leaves.IsZero() && w.killed.IsZero()
+}
+
+// comes reports whether its start is under way, so that nobody knows yet how it ends. One
+// that was killed counts until its process has ended, or its time is over: only then the
+// reason is known. w can be nil here too.
+func (w *worker) comes(now time.Time) bool {
+	return w != nil && !w.hello && now.Before(w.deadline)
 }
 
 // busyWith reports whether something has the slot.
@@ -190,7 +197,7 @@ type ending struct {
 // launch starts a worker, in a goroutine that goes on without whoever has asked for it.
 func (h *Host) launch(now time.Time) {
 	h.workers++
-	w := &worker{number: h.workers, begun: now, gone: make(chan struct{}), more: sync.NewCond(&h.mu)}
+	w := &worker{number: h.workers, deadline: now.Add(helloTime), gone: make(chan struct{}), more: sync.NewCond(&h.mu)}
 	h.worker = w
 	go func() {
 		defer close(w.gone)
