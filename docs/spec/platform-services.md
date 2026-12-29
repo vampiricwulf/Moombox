@@ -1229,7 +1229,7 @@ YouTube's BotGuard is a client verification system that generates Proof of Origi
 
 ### Why a Sidecar
 
-BotGuard's program probes the page it runs in, and the goja path's DOM stand-in (`internal/goja/dom_shim.go` with `js/dom-real.js`) does not answer enough of those probes. It has no `iframe.contentWindow`, which alone failed every saved challenge program the 2026-11 research replayed (22 of 22), and each challenge also reads two or three DOM properties drawn at random from a pool, most of which the stand-in answers wrongly (44 of the 162 typed property reads observed were right). The program then aborts on the client: the snapshot comes back with `webPoSignalOutput` empty, and `GenerateIT` answers HTTP 200 with no `integrityToken`, only a `websafeFallbackToken`, which Moombox does not use as a PO token.
+BotGuard's program probes the page it runs in, and the goja path's DOM stand-in does not answer enough of those probes. It has no `iframe.contentWindow`, which alone failed every saved challenge program the 2026-11 research replayed (22 of 22), and each challenge also reads two or three DOM properties drawn at random from a pool, most of which the stand-in answers wrongly (44 of the 162 typed property reads observed were right). The program then aborts on the client: the snapshot comes back with `webPoSignalOutput` empty, and `GenerateIT` answers HTTP 200 with no `integrityToken`, only a `websafeFallbackToken`, which Moombox does not use as a PO token.
 
 It is not a timing check, as this section used to say. The research ruled timing out: V8 running the same stand-in fails the same way, V8 with jsdom finishes the same snapshot in about 2 ms and is accepted, and interpreter-only V8, integer-millisecond clocks, delayed timers and Go's HTTP client were each accepted too. The engine is not the cause; the incomplete DOM is.
 
@@ -1357,7 +1357,7 @@ When `[bgutils] use_sidecar = false` in config (no sidecar attached), `PotProvid
    - Result: `DescrambledChallenge` containing `Program`, `GlobalName`, `InterpreterScript`/`InterpreterURL`, `InterpreterHash`.
 
 2. **Create BotGuard VM** (`botguard.go`):
-   - Creates a new Goja runtime with the real-class DOM shim from `internal/goja/js/dom-real.js`, TextEncoder/TextDecoder, timers.
+   - Creates a new Goja runtime with a real-class DOM shim, TextEncoder/TextDecoder, timers.
    - Fetches the interpreter JavaScript from `InterpreterURL` (or uses inline `InterpreterScript`).
    - Executes the interpreter in the VM. The interpreter registers a function on `globalThis[globalName]`.
    - Timeout: 10 seconds for BotGuard load.

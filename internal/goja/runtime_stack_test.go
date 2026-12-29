@@ -18,29 +18,17 @@ import (
 	"github.com/dop251/goja"
 )
 
-// TestEveryRuntimeConstructorBoundsRecursion runs an endless recursion on a
-// runtime from each constructor in this package and expects goja's
-// stack-overflow abort within MaxCallStackSize frames, quickly and without the
-// heap growth an unbounded run shows (306 MB in 5 s in the RV-13 research).
+// TestNewPlainRuntimeBoundsRecursion runs an endless recursion and expects
+// goja's stack-overflow abort within MaxCallStackSize frames, quickly and
+// without the heap growth an unbounded run shows (306 MB in 5 s in the RV-13
+// research).
 // The second script recurses through a native call (Array.prototype.forEach),
 // the path a bound counted only on direct JS calls would miss. The third enters
 // through a Go-held callable, as the cipher calls its sig and n functions, and
 // expects the abort back as an error rather than a panic.
 //
 // Not parallel: the heap figure is process-wide.
-func TestEveryRuntimeConstructorBoundsRecursion(t *testing.T) {
-	constructors := map[string]func(t *testing.T) *goja.Runtime{
-		"NewPlainRuntime": func(*testing.T) *goja.Runtime { return NewPlainRuntime() },
-		"NewRuntime":      func(*testing.T) *goja.Runtime { return NewRuntime() },
-		"NewRuntimeWithShims": func(t *testing.T) *goja.Runtime {
-			vm, tm, err := NewRuntimeWithShims(t.Context(), "")
-			if err != nil {
-				t.Fatalf("NewRuntimeWithShims: %v", err)
-			}
-			t.Cleanup(tm.CancelAll)
-			return vm
-		},
-	}
+func TestNewPlainRuntimeBoundsRecursion(t *testing.T) {
 	run := func(src string) func(vm *goja.Runtime) error {
 		return func(vm *goja.Runtime) error {
 			_, err := RunStringWithTimeout(context.Background(), vm, src, 5*time.Second)
@@ -66,38 +54,36 @@ func TestEveryRuntimeConstructorBoundsRecursion(t *testing.T) {
 	// call). The RV-13 research saw an unbounded run reach 306 MB in 5 s.
 	const allocCeiling = 128 << 20
 
-	for cname, mk := range constructors {
-		for sname, exec := range scripts {
-			t.Run(cname+"/"+sname, func(t *testing.T) {
-				vm := mk(t)
-				var before, after runtime.MemStats
-				runtime.GC()
-				runtime.ReadMemStats(&before)
-				start := time.Now()
-				err := exec(vm)
-				elapsed := time.Since(start)
-				runtime.ReadMemStats(&after)
+	for name, exec := range scripts {
+		t.Run(name, func(t *testing.T) {
+			vm := NewPlainRuntime()
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			start := time.Now()
+			err := exec(vm)
+			elapsed := time.Since(start)
+			runtime.ReadMemStats(&after)
 
-				var so *goja.StackOverflowError
-				if !errors.As(err, &so) {
-					t.Fatalf("want *goja.StackOverflowError after %v, got %T: %v", elapsed, err, err)
-				}
-				depth := vm.Get("depth").ToInteger()
-				t.Logf("aborted at depth %d after %v, %d KB allocated", depth, elapsed, (after.TotalAlloc-before.TotalAlloc)>>10)
-				// A call entered from Go starts on an empty stack, so that path
-				// gets one frame more than the limit.
-				if depth > MaxCallStackSize+1 {
-					t.Errorf("recursion reached depth %d, past MaxCallStackSize %d", depth, MaxCallStackSize)
-				}
-				if alloc := after.TotalAlloc - before.TotalAlloc; alloc > allocCeiling {
-					t.Errorf("the aborted run allocated %d MB, want under %d MB", alloc>>20, allocCeiling>>20)
-				}
-				// The runtime stays usable after the abort.
-				if v, err := vm.RunString("1 + 1"); err != nil || v.ToInteger() != 2 {
-					t.Errorf("runtime unusable after the abort: %v, %v", v, err)
-				}
-			})
-		}
+			var so *goja.StackOverflowError
+			if !errors.As(err, &so) {
+				t.Fatalf("want *goja.StackOverflowError after %v, got %T: %v", elapsed, err, err)
+			}
+			depth := vm.Get("depth").ToInteger()
+			t.Logf("aborted at depth %d after %v, %d KB allocated", depth, elapsed, (after.TotalAlloc-before.TotalAlloc)>>10)
+			// A call entered from Go starts on an empty stack, so that path
+			// gets one frame more than the limit.
+			if depth > MaxCallStackSize+1 {
+				t.Errorf("recursion reached depth %d, past MaxCallStackSize %d", depth, MaxCallStackSize)
+			}
+			if alloc := after.TotalAlloc - before.TotalAlloc; alloc > allocCeiling {
+				t.Errorf("the aborted run allocated %d MB, want under %d MB", alloc>>20, allocCeiling>>20)
+			}
+			// The runtime stays usable after the abort.
+			if v, err := vm.RunString("1 + 1"); err != nil || v.ToInteger() != 2 {
+				t.Errorf("runtime unusable after the abort: %v, %v", v, err)
+			}
+		})
 	}
 }
 
@@ -178,7 +164,7 @@ func TestEveryGojaRuntimeIsMadeByNewPlainRuntime(t *testing.T) {
 	}
 	if len(found) > 0 {
 		t.Errorf("goja.New called outside NewPlainRuntime; such a runtime has no call-stack bound. "+
-			"Use internal/goja's NewPlainRuntime (or NewRuntime) instead:\n  %s", strings.Join(found, "\n  "))
+			"Use internal/goja's NewPlainRuntime instead:\n  %s", strings.Join(found, "\n  "))
 	}
 }
 
