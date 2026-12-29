@@ -1859,6 +1859,31 @@ Every goja runtime in the tree is made by `NewPlainRuntime`, which calls `SetMax
 
 ---
 
+## The Watch (`internal/ythelper/`)
+
+Tokens and signatures can stop working at any time: YouTube changes its scripts, or no script worker starts on this PC. The watch notices that and says so (`Watch`, `internal/ythelper/watch.go`). Its `Status` has one state for tokens and one for signatures. From both of them the dashboard, the terminal and the webhooks derive one warning: tokens, signatures, or both (`Status.Warning`, `internal/ythelper/status.go`). They call what makes the two the *YouTube helper*. How they word it is in user-interfaces.md § Status Bar Consistency and operations.md § Event Types.
+
+**Who reports.** Every mint that has reached the token maker does (`PotProvider.OnMint`), and every solve that has asked a player (`WorkerSolver.OnResult`), with the player's ID. These count for nothing:
+
+- the end of a caller's own time, and the end of Moombox;
+- whatever comes while Moombox is offline, waits out YouTube's rate limit or is asked for a captcha (`Paused`);
+- an answer from a learned signature pattern, because it proves nothing about the player;
+- an answer to a signature while no `n` of that player is answered, or the other way round, because no download works then.
+
+**One bad moment alarms nobody.** A first failure only brings about a check 30 s later, and a second one a minute after that. When both have failed as well, the state fails. From then on there is a check every 5 minutes, and every 30 minutes after an hour. Further failures only change the reason. If they counted, ten formats of one video would raise the alarm. A check makes a real token, or has the player that failed answer one signature and one `n` (`WorkerSolver.Check`). It may take 5 minutes.
+
+**What ends a failure:**
+
+- For tokens, any token that is made.
+- For signatures, an answer of the player that failed. Another player that works says nothing about this one, unless YouTube has moved on: to a player that was first met later, or to an earlier one, and then nobody has asked for the one that failed for a day (`disproves`).
+- When no worker can be started, both have failed, whoever reports it, and any success ends that for both.
+
+**Moombox checks both a minute after every start,** with the player that YouTube's homepage names, in both of its families (regular and `tcl`). So trouble shows before the next stream begins, and today's player is prepared by then.
+
+That a worker starts, works and leaves again changes no status, and nobody is told of it.
+
+---
+
 ## YouTube Live Chat (`internal/chat/`)
 
 ### Architecture
