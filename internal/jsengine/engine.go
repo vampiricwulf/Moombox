@@ -342,13 +342,13 @@ const maxFrame = 65535 * (3*16 + 8)
 // there is room for, at every step in the end. An empty engine of 128 MB asks
 // every 34 steps, and only one with 367 MB to spare asks every 100.
 //
-// What that costs, in an engine of 128 MB: nothing to measure for BotGuard or a
-// player, and nothing up to 30 calls deep. A loop that does nothing else takes
-// a sixth longer 100 calls deep, up to twice as long 300 deep, four times
-// 1,000 deep and up to twenty times 5,000 deep; one that works on arrays in
-// each round, twice as long 1,000 deep and three times 5,000 deep. With every
-// step asking, an empty loop takes a third longer. The time limit holds for
-// all of it as before.
+// What that costs, in an engine of 128 MB: about 4 % of the time of BotGuard
+// and of the port's work on a player, all of it for asking every 34 steps
+// instead of every 100. A loop that does nothing else takes a sixth longer 100
+// calls deep, up to twice as long 300 deep, four times 1,000 deep and up to
+// twenty times 5,000 deep; one that works on arrays in each round, twice as
+// long 1,000 deep and three times 5,000 deep. With every step asking, an empty
+// loop takes a third longer. The time limit holds for all of it as before.
 //
 // What the engine allocates between two polls is not held against the frames
 // until the second. So for those steps a script can have its engine's limit in

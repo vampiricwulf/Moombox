@@ -834,17 +834,30 @@ func TestABoundFunctionIsRefusedAtOnce(t *testing.T) {
 	}
 }
 
-// How many steps a script makes is certain, so it can time its calls: 49 of them
-// here, 4 MB together, begin and end between two polls that come every 100
-// steps, round after round. An engine with little room left asks more often.
+// How many steps a script makes is certain, so it can time its calls: here they
+// begin and end between two polls that come every 100 steps, round after
+// round. An engine asks again before more calls can have begun than it has
+// room for, whatever their frames take.
 func TestCallsThatFitBetweenTwoPolls(t *testing.T) {
-	e := open(t, 4*mb)
-	eval(t, e, `var f = Function("n", "if (n > 0) return f(n - 1); if (n == 0) return 0; var " + Array(5000).fill(0).map((_, i) => "v" + i))`)
-	e.SetLimit(time.Second)
-	for wait := range 10 {
-		src := "for (var i = 0; i < " + strconv.Itoa(10*wait) + "; i++); for (;;) f(48)"
-		if _, err := e.Eval(src); err != ErrMemory {
-			t.Errorf("Eval(%q) gave %v, want ErrMemory", src, err)
-		}
+	for _, test := range []struct {
+		name   string
+		memory int
+		rest   string // of the function, which never runs
+		depth  int
+	}{
+		{"49 calls of 80 KB", 4 * mb, `"var " + Array(5000).fill(0).map((_, i) => "v" + i)`, 48},
+		{"24 calls of 1 MB", 16 * mb, `"f(" + Array(65000).fill(0) + ")"`, 23},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			e := open(t, test.memory)
+			eval(t, e, `var f = Function("n", "if (n > 0) return f(n - 1); if (n == 0) return 0; " + `+test.rest+`)`)
+			e.SetLimit(time.Second)
+			for wait := range 10 {
+				src := "for (var i = 0; i < " + strconv.Itoa(10*wait) + "; i++); for (;;) f(" + strconv.Itoa(test.depth) + ")"
+				if _, err := e.Eval(src); err != ErrMemory {
+					t.Errorf("Eval(%q) gave %v, want ErrMemory", src, err)
+				}
+			}
+		})
 	}
 }
