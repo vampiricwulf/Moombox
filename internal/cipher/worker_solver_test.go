@@ -1541,7 +1541,8 @@ func TestANewMainScriptPutsTheTvScriptInDoubt(t *testing.T) {
 			w.wantN(t, "with a new main script", "port tv#1")
 		}
 		w.wantDid(t, "with a new main script", "recheck", "tv")
-		w.wantDid(t, "with a new main script", "prepare", "port main#2")
+		time.Sleep(time.Hour)
+		w.wantDid(t, "with a new main script", "prepare", "port main#2") // no reason for a second opinion
 	})
 	runInSolverWorld(t, "the main one is the same", func(t *testing.T, w *solverWorld) {
 		inTv(t, w)
