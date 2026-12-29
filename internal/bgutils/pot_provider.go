@@ -256,16 +256,18 @@ func (pp *PotProvider) mint(ctx context.Context, contentBinding string, fresh bo
 // askAgain says that the answer is that caller's alone, so that this one has to
 // ask for itself.
 //
-// While no script worker can be started, a mint may wait up to a minute for one.
-// The host tells its own callers whether they have the time for that (owner
-// ruling R-F1: do not wait when time is short). It never sees the deadlines of
-// those who wait here, so they are held to the same rule here, and in the same
-// way: what counts is the time left when a caller meets such an outage, and one
-// that has the time then waits on. One that does not is turned away at once,
-// because it has work to do after the mint: the 403 recovery still has to fetch
-// the player response and resolve the URL, all within 10 to 45 s. The host tries
-// to start a worker only when it is asked, and turning a caller away does not ask
-// it; the mint that the caller leaves behind does.
+// While no script worker can be started, a mint may wait for one: for a minute
+// from the beginning of the outage, and after that only for a start that is under
+// way, 30 s at most, because only a start shows whether the trouble is over. The
+// host tells its own callers whether they have the time for that (owner ruling
+// R-F1: do not wait when time is short). It never sees the deadlines of those who
+// wait here, so they are held to the same rule here, and in the same way: what
+// counts is the time left when a caller meets such an outage, and one that has
+// the time then waits on. One that does not is turned away at once, because it
+// has work to do after the mint: the 403 recovery still has to fetch the player
+// response and resolve the URL, all within 10 to 45 s. The host tries to start a
+// worker only when it is asked, and turning a caller away does not ask it; the
+// mint that the caller leaves behind does.
 func (pp *PotProvider) awaitMint(ctx context.Context, entry *inflightEntry) (session *SessionData, askAgain bool, err error) {
 	hadTime := false // when this caller met the outage that is on
 	// giveUp is why this caller does not wait on, or nil. That its own context has
