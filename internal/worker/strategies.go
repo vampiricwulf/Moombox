@@ -306,17 +306,16 @@ type DownloadResult struct {
 // segment fetches; without distinguishing signal, invalidate everything that
 // could be stale and let the next manifest refresh repopulate.
 //
-// The refused link is reported to the token maker first
-// (bgutils.PotProvider.LinkRefused): what the last tokens were made from is used
-// up, so a mint that begins while the rest is being cleared already starts from
+// The POT half is the report of the refused link
+// (bgutils.PotProvider.LinkRefused): no finished token stays, and what the last
+// ones were made from is used up, so a mint that begins afterwards starts from
 // scratch.
 //
 // Order matters: POT caches wipe BEFORE visitor data invalidation. A
 // concurrent goroutine that observed empty visitor data after invalidation
 // would otherwise fetch a fresh watch page, install fresh visitor data, and
-// mint a POT bound to that new value — which the subsequent
-// PotProvider.InvalidateCaches() would then wipe. Empty cache → fresh visitor
-// data → fresh mint is the cheaper sequence.
+// mint a POT bound to that new value — which the report would then wipe.
+// Empty cache → fresh visitor data → fresh mint is the cheaper sequence.
 //
 // `tag` is a short label included in the log line for triage (e.g. "DASH
 // video", "DASH audio", "HLS").
@@ -331,26 +330,24 @@ func invalidate403Caches(job *JobContext, playerURL string, players *cipher.Goja
 	}
 	if potProvider != nil {
 		potProvider.LinkRefused()
-		potProvider.InvalidateCaches()
 	}
 	if job.YT != nil {
 		job.YT.InvalidateVisitorData()
 	}
 }
 
-// reportRefusedLink tells the token maker that YouTube refused a link of this
-// job, and then has the finished tokens go: one of them is in that link, and the
-// next setup would take it again, for hours if nobody else clears it. what says
-// which link it was. This is for the refusals that no 403 hook answers: those
-// that end a run of downloads (renewRefusedLink), and those of a setup's own
-// master playlist or manifest.
+// reportRefusedLink tells the token provider that YouTube refused a link of this
+// job, so that no finished token stays (bgutils.PotProvider.LinkRefused): one of
+// them is in that link, and the next setup would take it again, for hours if
+// nobody else reports one. what says which link it was. This is for the refusals
+// that no 403 hook answers: those that end a run of downloads
+// (renewRefusedLink), and those of a setup's own master playlist or manifest.
 func reportRefusedLink(job *JobContext, potProvider *bgutils.PotProvider, what string) {
 	if potProvider == nil {
 		return
 	}
 	job.Logger.Warn("[POT] YouTube refused "+what+" — no token made before now is handed out again", "jobID", job.Job.ID)
 	potProvider.LinkRefused()
-	potProvider.InvalidateCaches()
 }
 
 // gvsTokenMinter is the slice of *bgutils.PotProvider that the credential
@@ -432,11 +429,11 @@ func credentialRefreshTimeoutFor(cfg *JobConfig) time.Duration {
 }
 
 // asPotProvider extracts the concrete *bgutils.PotProvider from a
-// gvsTokenMinter for invalidate403Caches, which needs the concrete type
-// (it clears the caches too, which gvsTokenMinter doesn't expose). Returns
-// nil for a test fake (or any other non-PotProvider implementation) and for a
-// genuinely nil *bgutils.PotProvider — both read as "nothing to invalidate",
-// which is exactly what invalidate403Caches's own nil check already expects.
+// gvsTokenMinter for invalidate403Caches, which takes the concrete type
+// (gvsTokenMinter's comment says why). Returns nil for a test fake (or any
+// other non-PotProvider implementation) and for a genuinely nil
+// *bgutils.PotProvider — both read as "nothing to invalidate", which is
+// exactly what invalidate403Caches's own nil check already expects.
 func asPotProvider(m gvsTokenMinter) *bgutils.PotProvider {
 	concrete, _ := m.(*bgutils.PotProvider)
 	return concrete
@@ -600,9 +597,9 @@ func renewGvsCredentials(
 	// its first 403 would put a token on exactly the URL the setup gate kept
 	// clean. The URL half below still runs for it.
 	//
-	// bypassCache=true on the re-mint: the cached token is the credential
-	// that just 403'd — handing it back unchanged would make this refresh a
-	// no-op.
+	// bypassCache=true on the re-mint: a renewal must not get back the token
+	// that it replaces, which is still held when no link was refused, nor may
+	// a recovery join an ordinary mint that began before its refusal.
 	streamSource := formatSourceByItag(videoInfo.Formats, itag)
 	if minterUsable(potProvider) {
 		if !youtube.GvsTokenRequired(streamSource) {

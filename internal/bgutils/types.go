@@ -26,7 +26,7 @@ type TokenMaker interface {
 	// callers whose links are refused in the same moment share one, because each
 	// has 45 s at most and would otherwise wait for the runs of all the others.
 	Mint(ctx context.Context, binding string, fresh bool) (string, error)
-	LinkRefused()      // what the last tokens were made from counts as used up
+	LinkRefused()      // what the last tokens were made from counts as used up, and goes as with Drop
 	Drop()             // the page and its integrity token go, nothing else
 	HoldsMinter() bool // whether the next token needs no new BotGuard run
 	CanStart() bool    // false while no script worker can be started

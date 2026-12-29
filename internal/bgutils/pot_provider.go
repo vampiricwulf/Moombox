@@ -219,10 +219,6 @@ func (pp *PotProvider) GeneratePoToken(ctx context.Context, contentBinding strin
 	pp.mu.Lock()
 	if err == nil && entry.gen == pp.cacheGen {
 		pp.sessionCache[contentBinding] = entry.session
-	} else if err == nil && bypassCache {
-		// This token was to take the place of the one held, and is outdated itself by
-		// now. The one held is older still, and may be the refused one.
-		delete(pp.sessionCache, contentBinding)
 	}
 	delete(pp.inflight, inflightKey)
 	onMint := pp.onMint
@@ -324,21 +320,27 @@ func (pp *PotProvider) awaitMint(ctx context.Context, entry *inflightEntry) (ses
 	}
 }
 
-// LinkRefused tells the maker that a link was refused: what the last tokens were
-// made from counts as used up. The finished tokens stay, because one refused link
-// says nothing about the others. So whoever renews it asks with bypassCache, or
-// calls InvalidateCaches as well, as the live recordings do.
+// LinkRefused tells the maker that YouTube refused a link: what the last tokens
+// were made from counts as used up. No finished token stays, for any binding: each
+// can be refused for the same reason, and could wait here for hours before it goes
+// into a link. The maker may make its tokens in another way by then, and that way
+// would get the blame. New tokens cost little: the next one needs a new BotGuard
+// run in any case, and those after it take milliseconds.
 func (pp *PotProvider) LinkRefused() {
 	pp.maker.LinkRefused()
-	pp.mu.Lock()
-	pp.cacheGen++
-	pp.mu.Unlock()
+	pp.dropFinished()
 }
 
 // InvalidateCaches clears all cached data: the finished tokens, and what the
 // maker holds to make new ones with.
 func (pp *PotProvider) InvalidateCaches() {
 	pp.maker.Drop()
+	pp.dropFinished()
+}
+
+// dropFinished has no token from before be handed out again: neither a finished
+// one nor, once its callers have it, one that is being made.
+func (pp *PotProvider) dropFinished() {
 	pp.mu.Lock()
 	clear(pp.sessionCache)
 	pp.cacheGen++

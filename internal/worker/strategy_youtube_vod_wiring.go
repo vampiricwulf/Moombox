@@ -256,10 +256,10 @@ func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.Vide
 // stream the fresh pool does not serve is looked for in the cookieless chain
 // too, where DownloadVod's missing_pot re-extract found it.
 //
-// Every call answers a refused link, so the token maker is told that before
+// Every call answers a refused link, so the token provider is told that before
 // anything else (bgutils.PotProvider.LinkRefused), whatever the refusal was for
-// and whether this stream carries a token or not. The caches stay: the finished
-// tokens of other videos are as good as before.
+// and whether this stream carries a token or not. No finished token stays then,
+// not even that of another video.
 //
 // The token fallback. A token-free stream — tv, a missing_pot
 // copy — whose URL is refused long before its expiry was not refused for the
@@ -332,8 +332,8 @@ func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.Vide
 // SERVED stream's own client: a stream riding a missing_pot shadow was left
 // bare and stays bare until the fallback says otherwise, which is why the
 // served format is held in st rather than looked up by itag in the setup
-// pool (formatSourceByItag would name the winner's client). bypassCache,
-// because the cached token may be the credential that was just refused.
+// pool (formatSourceByItag would name the winner's client). bypassCache, so
+// that it does not join an ordinary mint that began before the refusal.
 //
 // The re-mint, re-fetch and resolve are bounded by credentialRefreshTimeoutFor
 // like the live refresh: the engine waits on this call. The fresh response's

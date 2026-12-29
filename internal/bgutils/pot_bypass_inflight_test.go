@@ -120,11 +120,9 @@ func TestABypassMintJoinsAnotherOne(t *testing.T) {
 // reports its refusal and asks for a new token: the second report outdates the mint that
 // the first one began, and the second request joins that mint. So the new token is not
 // kept, and the refused one must not stay in its place: the binding is mostly the
-// account's, and every later job would begin with it for hours. Other bindings' tokens
-// are none of this.
+// account's, and every later job would begin with it for hours.
 //
-// Mutants: the old token left where it is (the next request gets token-1); every token
-// dropped (the other binding gets a new one).
+// Mutant: the finished tokens left where they are (the next request gets token-1).
 func TestAPairOfRefusalsLeavesNoRefusedToken(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
@@ -144,7 +142,6 @@ func TestAPairOfRefusalsLeavesNoRefusedToken(t *testing.T) {
 			}
 		}
 		expect("the token of both links", ask(ctx, t, pp, "ACCOUNT", false), "token-1")
-		expect("another binding's token", ask(ctx, t, pp, "OTHER", false), "token-2")
 
 		pp.LinkRefused()
 		video := ask(ctx, t, pp, "ACCOUNT", true)
@@ -153,17 +150,15 @@ func TestAPairOfRefusalsLeavesNoRefusedToken(t *testing.T) {
 		audio := ask(ctx, t, pp, "ACCOUNT", true)
 		synctest.Wait()
 		close(release)
-		expect("the video's new token", video, "token-3")
-		expect("the audio's new token", audio, "token-3")
+		expect("the video's new token", video, "token-2")
+		expect("the audio's new token", audio, "token-2")
 
-		expect("the next job's token", ask(ctx, t, pp, "ACCOUNT", false), "token-4")
-		expect("the other binding's token afterwards", ask(ctx, t, pp, "OTHER", false), "token-2")
+		expect("the next job's token", ask(ctx, t, pp, "ACCOUNT", false), "token-3")
 	})
 }
 
-// A renewal that failed takes nothing away: the finished token is still handed out. It is
-// all there is, and it may be good, because a link can be refused for other reasons than
-// its token.
+// A renewal that failed takes nothing away: the finished token is still handed out. No
+// link was refused, or it would have gone, so it is as good as before.
 //
 // Mutant: the old token dropped after a failed mint too (it is made again).
 func TestAFailedRenewalLeavesTheFinishedToken(t *testing.T) {

@@ -95,12 +95,11 @@ func askForAnotherVideo(t *testing.T, pot *bgutils.PotProvider) {
 // TestARefusedVideoLinkIsReported: the whole-file refresh answers a chunk that the
 // origin refused, so it says so to the token maker, and before it asks for a token: that
 // one is then made from scratch. It says so for every refused link, also for a stream
-// that carries no token, because what is used up is what every token is made from. And
-// the finished token of another video is still handed out afterwards.
+// that carries no token, because what is used up is what every token is made from. So no
+// finished token is left afterwards either, not even that of another video.
 //
 // Mutants: the report dropped from refreshVodURL; made after the mint; made only for a
-// stream that mints; the refresh dropping the caches (the other video's token is made
-// again).
+// stream that mints.
 func TestARefusedVideoLinkIsReported(t *testing.T) {
 	const player = "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js"
 	const old, renewed = "http://cdn.invalid/videoplayback?expire=1&id=o-A&itag=137&clen=1000",
@@ -109,8 +108,8 @@ func TestARefusedVideoLinkIsReported(t *testing.T) {
 		name, source string
 		want         []string
 	}{
-		{"a stream that carries a token", "web_creator", []string{"mint another-video", "link refused", "mint vodpot fresh"}},
-		{"a stream that carries none", "tv_auth", []string{"mint another-video", "link refused"}},
+		{"a stream that carries a token", "web_creator", []string{"mint another-video", "link refused", "mint vodpot fresh", "mint another-video"}},
+		{"a stream that carries none", "tv_auth", []string{"mint another-video", "link refused", "mint another-video"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubRefreshVideoInfo(t, func() *youtube.VideoInfo {
@@ -138,11 +137,11 @@ func TestARefusedVideoLinkIsReported(t *testing.T) {
 // TestARoutineRenewalIsNot: a live capture renews its link before that expires. Nothing
 // was refused, so the maker is told nothing but to make the new token, and no finished
 // token goes. The recovery from a 403 runs the same code: it reports the refused link
-// first, and then has the provider let everything go.
+// first, once, and no finished token stays.
 //
 // Mutants: renewGvsCredentials calling invalidate403Caches whatever recovering says (the
-// first row); invalidate403Caches not reporting the link, or reporting it after the
-// caches are gone (the second).
+// first row); invalidate403Caches not reporting the link, or dropping the caches in place
+// of that or besides (the second).
 func TestARoutineRenewalIsNot(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -150,7 +149,7 @@ func TestARoutineRenewalIsNot(t *testing.T) {
 		want       []string
 	}{
 		{"a routine renewal", false, []string{"mint another-video", "mint vd-123 fresh"}},
-		{"the recovery from a 403", true, []string{"mint another-video", "link refused", "drop", "mint vd-123 fresh", "mint another-video"}},
+		{"the recovery from a 403", true, []string{"mint another-video", "link refused", "mint vd-123 fresh", "mint another-video"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			maker := &recordingMaker{}
@@ -334,7 +333,7 @@ func (y *refusingYouTube) refuse(w http.ResponseWriter) {
 // the first token); called for every rebuild (the last row).
 func TestARebuildAfterARefusalGetsANewToken(t *testing.T) {
 	const first, second = "token-for-ACCOUNT-1", "token-for-ACCOUNT-2"
-	anew := []string{"mint ACCOUNT", "link refused", "drop", "mint VIDEO", "mint ACCOUNT"}
+	anew := []string{"mint ACCOUNT", "link refused", "mint VIDEO", "mint ACCOUNT"}
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -402,7 +401,7 @@ func TestHowARunEndsDecidesWhetherItsLinkIsReported(t *testing.T) {
 	}))
 	defer srv.Close()
 	gaveUp := errors.New("HLS playlist fetch failed after 6 consecutive errors: HTTP 403")
-	anew := []string{"mint ACCOUNT", "mint VIDEO", "link refused", "drop", "mint ACCOUNT"}
+	anew := []string{"mint ACCOUNT", "mint VIDEO", "link refused", "mint ACCOUNT"}
 	unchanged := []string{"mint ACCOUNT", "mint VIDEO"}
 	for _, tc := range []struct {
 		name  string
@@ -468,7 +467,7 @@ func TestHowARunEndsDecidesWhetherItsLinkIsReported(t *testing.T) {
 // HLS, or counted for DASH; every failure reported; only links with a token reported.
 func TestARefusedSetupReportsItsLink(t *testing.T) {
 	const first, second = "/pot/token-for-ACCOUNT-1", "/pot/token-for-ACCOUNT-2"
-	anew := []string{"mint ACCOUNT", "link refused", "drop", "mint ACCOUNT", "link refused", "drop"}
+	anew := []string{"mint ACCOUNT", "link refused", "mint ACCOUNT", "link refused"}
 	for _, tc := range []struct {
 		name   string
 		hls    bool
@@ -480,7 +479,7 @@ func TestARefusedSetupReportsItsLink(t *testing.T) {
 		{"HLS, refused", true, "web_safari", http.StatusForbidden, anew, []string{first, second}},
 		{"HLS, gone", true, "web_safari", http.StatusGone, anew, []string{first, second}},
 		{"HLS, refused without a token", true, "visionos", http.StatusForbidden,
-			[]string{"link refused", "drop", "link refused", "drop"}, []string{"", ""}},
+			[]string{"link refused", "link refused"}, []string{"", ""}},
 		{"HLS, not found", true, "web_safari", http.StatusNotFound, []string{"mint ACCOUNT"}, []string{first, first}},
 		{"DASH, refused", false, "web_safari", http.StatusForbidden, anew, []string{first, second}},
 		{"DASH, gone", false, "web_safari", http.StatusGone, []string{"mint ACCOUNT"}, []string{first, first}},
