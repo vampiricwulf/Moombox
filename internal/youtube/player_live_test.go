@@ -3,187 +3,183 @@ package youtube
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
-	bgembed "github.com/vampiricwulf/Moombox/internal/bgutils/embed"
-	"github.com/vampiricwulf/Moombox/internal/bgutils/sidecar"
 	"github.com/vampiricwulf/Moombox/internal/cipher"
 	"github.com/vampiricwulf/Moombox/internal/constants"
 	"github.com/vampiricwulf/Moombox/internal/cookies"
+	"github.com/vampiricwulf/Moombox/internal/jshost"
+	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
 )
 
 // The live tests of today's player and of a format URL YouTube serves (owner
 // ruling RV-15). Neither prints a URL: a format URL carries the signature and
-// the requester's address. Only itags, sources, sizes, statuses and whether
-// a value changed are logged.
+// the requester's address. Only player IDs, itags, sources, sizes, times,
+// statuses and what a format needed are logged.
 
-// liveSolvers starts a real sidecar and the goja resolver and returns them
-// with the production routing over both (cipher.NewCompositeSolver over
-// NewSidecarSolver, as cmd/moombox wires it).
-func liveSolvers(t *testing.T, ctx context.Context) (*sidecar.Sidecar, *cipher.GojaResolver, cipher.Solver, cipher.Solver) {
+// liveSolver is what cmd/moombox builds to solve YouTube's challenges: the
+// host, whose script worker is this test program (TestMain), the player files,
+// and the solver over both. The folders are new, so nothing is known before.
+func liveSolver(t *testing.T) (*jshost.Host, *cipher.GojaResolver, cipher.Solver) {
 	t.Helper()
-	if len(bgembed.EmbeddedNode) == 0 || len(bgembed.SidecarTarGz) == 0 {
-		t.Skip("sidecar embed blobs missing; run `go run ./tools/fetch-node` and `node bgutil-sidecar/build.mjs` first")
-	}
-	goja, err := cipher.NewGojaResolver(t.TempDir(), noopLogger{})
-	if err != nil {
-		t.Fatalf("goja resolver: %v", err)
-	}
-	sc := sidecar.New(sidecar.Config{
-		CacheDir:       t.TempDir(),
-		StartupTimeout: 30 * time.Second,
-		RequestTimeout: 30 * time.Second,
-		Logger:         noopLogger{},
+	host := jshost.New(jshost.Options{
+		Exe:    jshost.SelfPath,
+		Args:   []string{wire.Arg, wire.Protocol},
+		Idle:   30 * time.Second,
+		Logger: noopLogger{},
 	})
-	if err := sc.Start(ctx); err != nil {
-		t.Fatalf("sidecar Start: %v", err)
+	t.Cleanup(host.Close)
+	players, err := cipher.NewGojaResolver(t.TempDir(), noopLogger{})
+	if err != nil {
+		t.Fatalf("player files: %v", err)
 	}
-	t.Cleanup(func() { _ = sc.Stop() })
-	side := cipher.NewSidecarSolver(sc, goja)
-	return sc, goja, side, cipher.NewCompositeSolver(side, goja)
+	store := cipher.NewCompiledStore(t.TempDir(), noopLogger{})
+	return host, players, workerSolver{cipher.NewWorkerSolver(host, players, store, noopLogger{})}
 }
 
-// TestLiveCurrentPlayerSolves takes today's player (the id the homepage names,
-// yt-dlp's _download_player_url), fetches its main and tv bodies, and asks
-// the sidecar to solve an n and a signature on each body, then through the
-// production path (main body first, the tv body when ejs cannot solve with
-// it; owner ruling RV-11). It fails when the production path gives no real
-// answer: the day YouTube ships a player neither body of which ejs can
-// prepare. Goja, which since RV-12 runs a port of the same ejs and reads the
-// main body only, is asked the signature and the n separately, and each is
-// checked against the sidecar's answer for it on the main body: when the
-// sidecar solves that challenge on the main body and goja does not (the port
-// has fallen behind), or both answer and disagree, the test fails. When ejs
-// itself cannot solve a challenge on the main body (the RV-11 case, answered
-// through the tv body), goja is not expected to either, and its failure is
-// only logged.
+// workerSolver adds what cipher.Solver asks for and nobody here calls.
+type workerSolver struct{ *cipher.WorkerSolver }
+
+func (workerSolver) Batch(context.Context, string, []string, []string) (sigs, ns map[string]string, err error) {
+	return nil, nil, errors.New("not here")
+}
+
+// TestLiveCurrentPlayerSolves has the Go port of ejs and ejs itself solve
+// today's player, the one YouTube's homepage names. When YouTube changes its
+// player, the first question is which of the two can still do it: Moombox goes
+// on with ejs when the port cannot. So each is asked on its own, whatever comes
+// of the other: for a signature and for an n, with the main script of the
+// player in both families. Where both answer, the answers are the same.
 //
-// Enable with MOOMBOX_LIVE_YT_TEST=1 (network; the sidecar embed blobs).
+// The last line says it in short. Whether YouTube accepts the answers is for
+// TestLiveFormatURLServes.
+//
+// Enable with MOOMBOX_LIVE_YT_TEST=1 (network).
 func TestLiveCurrentPlayerSolves(t *testing.T) {
 	if os.Getenv("MOOMBOX_LIVE_YT_TEST") != "1" {
 		t.Skip("set MOOMBOX_LIVE_YT_TEST=1 to solve today's player live")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	sc, goja, side, _ := liveSolvers(t, ctx)
+	host, players, _ := liveSolver(t)
 
 	page, _, err := fetchClientConfigPageHTTP(ctx, constants.ConfigPageWeb, constants.UserAgents.Web, constants.SignedOutYouTubePageCookie)
 	if err != nil {
 		t.Fatalf("homepage: %v", err)
 	}
-	id := cipher.PlayerIDOf(pagePlayerURL(string(page)))
-	if id == "" {
+	playerURL := pagePlayerURL(string(page))
+	if playerURL == "" {
 		t.Fatal("the homepage named no player")
 	}
-	// The regular family of that player, whatever variant the page is on:
-	// the id alone names its main and tv bodies below.
-	t.Logf("player %s", id)
+	t.Log(solveBothFamilies(t, ctx, host, players, playerURL))
+}
 
-	const sigIn = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_.0123456789ab"
-	const nIn = "abcdefghij_12345"
-
-	mainJS, err := goja.PlayerJS(id)
-	if err != nil {
-		t.Fatalf("main body fetch: %v", err)
-	}
-	tvJS, err := goja.TVPlayerJS(ctx, id)
-	if err != nil {
-		t.Fatalf("tv body fetch: %v", err)
-	}
-	t.Logf("bodies: main %d bytes, tv %d bytes", len(mainJS), len(tvJS))
-
-	solved := 0
-	// The sidecar's answers on the main body, each kept when it changed
-	// its challenge: what goja, which reads only the main body, is compared
-	// with.
-	mainSig, mainN := "", ""
-	for _, b := range []struct{ name, key, js string }{{"main", id + "-live-main", mainJS}, {"tv", id + "-live-tv", tvJS}} {
-		res, err := sc.SolveCipher(ctx, sidecar.SolveCipherRequest{
-			PlayerID: b.key, PlayerJS: b.js, SigChallenges: []string{sigIn}, NChallenges: []string{nIn},
+// solveBothFamilies solves a player in both families, and says in short who
+// could do it.
+func solveBothFamilies(t *testing.T, ctx context.Context, host *jshost.Host, players *cipher.GojaResolver, playerURL string) string {
+	var said []string
+	for _, family := range []struct {
+		name string
+		tcl  bool
+	}{{"main", false}, {"tcl", true}} {
+		what := "its script did not come"
+		t.Run(family.name, func(t *testing.T) {
+			id := cipher.PlayerIDFromURL(cipher.PlayerURLOfFamily(playerURL, family.tcl))
+			body, err := players.PlayerBody(ctx, id, cipher.VariantMain)
+			if err != nil {
+				t.Fatalf("player %s: %v", id, err)
+			}
+			t.Logf("player %s: %d bytes", id, len(body.JS))
+			var port, ejs solvedBy
+			t.Run(wire.ByPort, func(t *testing.T) { port.solve(t, ctx, host, wire.ByPort, id, body.JS) })
+			t.Run(wire.ByEjs, func(t *testing.T) { ejs.solve(t, ctx, host, wire.ByEjs, id, body.JS) })
+			what = fmt.Sprintf("the port solves %s, ejs %s", port, ejs)
+			var differ []string
+			if port.sig != "" && ejs.sig != "" && port.sig != ejs.sig {
+				differ = append(differ, "signatures")
+			}
+			if port.n != "" && ejs.n != "" && port.n != ejs.n {
+				differ = append(differ, "answers to the n")
+			}
+			if differ != nil {
+				what += ", but they give different " + strings.Join(differ, " and ")
+				t.Error(what)
+			}
 		})
-		if err != nil {
-			t.Logf("%s body: ejs could not solve: %.200v", b.name, err)
-			continue
-		}
-		sig, n := res.SigResults[sigIn], res.NResults[nIn]
-		sigOK, nOK := sig != "" && sig != sigIn, n != "" && n != nIn
-		t.Logf("%s body: sig changed %t, n changed %t", b.name, sigOK, nOK)
-		if sigOK && nOK {
-			solved++
-		}
-		if b.name == "main" {
-			if sigOK {
-				mainSig = sig
-			}
-			if nOK {
-				mainN = n
-			}
-		}
+		said = append(said, family.name+": "+what)
 	}
-	if solved == 0 {
-		t.Error("ejs solved n and sig on neither the main nor the tv body of today's player")
-	}
+	return fmt.Sprintf("player %s, %s", cipher.PlayerIDOf(playerURL), strings.Join(said, "; "))
+}
 
-	gotSig, err := side.Sig(ctx, id, sigIn)
-	if err != nil || gotSig == "" || gotSig == sigIn {
-		t.Errorf("production path sig: err=%.200v, changed=%t", err, gotSig != "" && gotSig != sigIn)
-	}
-	gotN, err := side.N(ctx, id, nIn)
-	if err != nil || gotN == "" || gotN == nIn {
-		t.Errorf("production path n: err=%.200v, changed=%t", err, gotN != "" && gotN != nIn)
-	}
+// solvedBy holds the answers of a player that one of the two has prepared, ""
+// for none.
+type solvedBy struct{ sig, n string }
 
-	// Each challenge is asked of goja on its own and held to the sidecar's
-	// own main-body answer for it: ejs can solve one challenge of a body and
-	// not the other, and goja, a port of it, should do the same.
-	for _, c := range []struct {
-		name, main string
-		in         string
-		ask        func(ctx context.Context, playerID, challenge string) (string, error)
-	}{
-		{"signature", mainSig, sigIn, goja.Sig},
-		{"n", mainN, nIn, goja.N},
-	} {
-		got, err := c.ask(ctx, id, c.in)
-		switch {
-		case c.main == "" && err != nil:
-			// ejs could not solve this challenge on the main body, and goja
-			// reads only that body: the production path answers through the tv
-			// body (RV-11), goja being the last fallback.
-			t.Logf("goja cannot solve the main body's %s either, as ejs could not (extractor mismatch=%t): %.200v",
-				c.name, errors.Is(err, cipher.ErrExtractorMismatch), err)
-		case c.main == "":
-			t.Logf("goja answered the main body's %s, which ejs could not solve (answered %t); no sidecar answer to compare",
-				c.name, got != "")
-		case err != nil:
-			// Since RV-12 goja runs a port of the same ejs solver, so a main
-			// body the sidecar answers and goja does not is a port that has
-			// fallen behind.
-			t.Errorf("goja cannot solve the main body's %s of today's player although the sidecar can (extractor mismatch=%t): %.200v",
-				c.name, errors.Is(err, cipher.ErrExtractorMismatch), err)
-		case got == "":
-			t.Errorf("goja gave no %s for the main body, which the sidecar answered", c.name)
-		case got != c.main:
-			t.Errorf("goja and the sidecar disagree on the %s of today's player's main body", c.name)
-		default:
-			t.Logf("goja: the main body's %s matches the sidecar's", c.name)
-		}
+func (s solvedBy) String() string {
+	switch {
+	case s.sig != "" && s.n != "":
+		return "both"
+	case s.sig != "":
+		return "the signature only"
+	case s.n != "":
+		return "the n only"
+	}
+	return "nothing"
+}
+
+// solve has the script worker prepare the player by the port or by ejs, and
+// then asks it for a signature and for an n. The worker refuses an answer that
+// is none, such as the challenge itself.
+func (s *solvedBy) solve(t *testing.T, ctx context.Context, host *jshost.Host, by, id, js string) {
+	const sig = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_.0123456789ab"
+	const n = "abcdefghij_12345"
+
+	start := time.Now()
+	took := func() time.Duration {
+		d := time.Since(start).Round(time.Millisecond)
+		start = time.Now()
+		return d
+	}
+	code, err := host.PreparePlayer(ctx, by, []byte(js))
+	if err != nil {
+		t.Fatalf("cannot prepare it: %v", err)
+	}
+	t.Logf("prepared in %v: %d bytes", took(), len(code))
+	name := id + "-" + by
+	if err := host.LoadPlayer(ctx, name, code); err != nil {
+		t.Fatalf("what it has prepared cannot be loaded: %v", err)
+	}
+	t.Logf("loaded in %v", took())
+	if out, err := host.SolvePlayer(ctx, name, []string{sig}, nil); err != nil {
+		t.Errorf("no signature: %v", err)
+	} else {
+		s.sig = out.Sigs[sig]
+		t.Logf("a signature in %v", took())
+	}
+	if out, err := host.SolvePlayer(ctx, name, nil, []string{n}); err != nil {
+		t.Errorf("no answer to an n: %v", err)
+	} else {
+		s.n = out.Ns[n]
+		t.Logf("an n in %v", took())
 	}
 }
 
 // TestLiveFormatURLServes extracts a stable video anonymously and, with a
 // session, signed in, resolves an audio format URL the way the worker does
-// (cipher.ResolveFormatURL over the production solvers) and asks YouTube for
+// (cipher.ResolveFormatURL with the format's own player) and asks YouTube for
 // its first KiB. A 403 here is what the format counts other live tests check
 // cannot see: a URL that lists fine and is refused when fetched (an n or a
 // signature solved wrong, a client's URLs newly needing a token). Formats
-// whose client needs a GVS PO token (GvsTokenRequired) are left out: minting
-// one is the bgutils group's test. A format that needs the player's JS is
+// whose client needs a GVS PO token (GvsTokenRequired) are left out: they are
+// for the tests of the tokens. A format that needs the player's JS is
 // preferred, so the solve is on the path; one that does not is checked too
-// when the extraction has one.
+// when the extraction has one. What each needed is logged: only where that was
+// a signature or an n has YouTube accepted an answer.
 //
 // Enable with MOOMBOX_LIVE_YT_TEST=1; the signed-in half also needs
 // MOOMBOX_LIVE_YT_COOKIES.
@@ -193,61 +189,16 @@ func TestLiveFormatURLServes(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
-	_, goja, _, routed := liveSolvers(t, ctx)
-
-	check := func(t *testing.T, info *VideoInfo) {
-		var withJS, without *Format
-		for i := range info.Formats {
-			f := &info.Formats[i]
-			if !f.IsAudio() || f.IsVideo() || GvsTokenRequired(f.Source) || (f.URL == "" && f.EncryptedSig == "") {
-				continue
-			}
-			if f.NeedsPlayerJS() {
-				if withJS == nil {
-					withJS = f
-				}
-			} else if without == nil {
-				without = f
-			}
-		}
-		if withJS == nil && without == nil {
-			t.Skipf("the extraction (%d formats) kept no audio format whose client needs no GVS token", len(info.Formats))
-		}
-		for _, f := range []*Format{withJS, without} {
-			if f == nil {
-				continue
-			}
-			u, err := cipher.ResolveFormatURL(ctx, routed, info.PlayerURL, cipher.ResolveFormatRequest{
-				URL: f.URL, EncryptedSig: f.EncryptedSig, SigKey: f.SigKey,
-			})
-			if err != nil {
-				t.Errorf("itag %d (%s): resolve failed: %.200v", f.Itag, f.Source, err)
-				continue
-			}
-			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-			req.Header.Set("User-Agent", constants.UserAgents.Web)
-			req.Header.Set("Range", "bytes=0-1023")
-			resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-			if err != nil {
-				t.Errorf("itag %d (%s): GET failed (URL not shown)", f.Itag, f.Source)
-				continue
-			}
-			resp.Body.Close()
-			t.Logf("itag %d (%s, needs player JS %t): status %d", f.Itag, f.Source, f.NeedsPlayerJS(), resp.StatusCode)
-			if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-				t.Errorf("itag %d (%s): YouTube answered %d to the first KiB", f.Itag, f.Source, resp.StatusCode)
-			}
-		}
-	}
+	_, players, solver := liveSolver(t)
 
 	t.Run("anonymous", func(t *testing.T) {
 		svc := NewService(cookies.NewCookieJar(), noopLogger{})
-		svc.PlayerAPI.SetPlayers(goja)
+		svc.PlayerAPI.SetPlayers(players)
 		info, err := svc.PlayerAPI.GetVideoInfoPublic(ctx, "aqz-KE-bpKQ")
 		if err != nil {
 			t.Fatalf("GetVideoInfoPublic: %.300v", err)
 		}
-		check(t, info)
+		checkFormatURLs(t, ctx, solver, info)
 	})
 	t.Run("signed_in", func(t *testing.T) {
 		path := liveCookieFile(t, "MOOMBOX_LIVE_YT_COOKIES")
@@ -262,13 +213,77 @@ func TestLiveFormatURLServes(t *testing.T) {
 		if !svc.HasAnyAuthCookie() {
 			t.Fatal("that cookie file carries no YouTube auth cookie")
 		}
-		svc.PlayerAPI.SetPlayers(goja)
+		svc.PlayerAPI.SetPlayers(players)
 		info, err := svc.PlayerAPI.GetVideoInfoAuthenticated(ctx, "aqz-KE-bpKQ")
 		if err != nil {
 			t.Fatalf("GetVideoInfoAuthenticated: %.300v", err)
 		}
-		check(t, info)
+		checkFormatURLs(t, ctx, solver, info)
 	})
+}
+
+// checkFormatURLs asks for the first KiB of up to two audio formats of a
+// video: one that needs an answer of its player, and one that does not.
+func checkFormatURLs(t *testing.T, ctx context.Context, solver cipher.Solver, info *VideoInfo) {
+	var withJS, without *Format
+	for i := range info.Formats {
+		f := &info.Formats[i]
+		if !f.IsAudio() || f.IsVideo() || GvsTokenRequired(f.Source) || (f.URL == "" && f.EncryptedSig == "") {
+			continue
+		}
+		if f.NeedsPlayerJS() {
+			if withJS == nil {
+				withJS = f
+			}
+		} else if without == nil {
+			without = f
+		}
+	}
+	if withJS == nil && without == nil {
+		t.Skipf("the extraction (%d formats) kept no audio format whose client needs no GVS token", len(info.Formats))
+	}
+	for _, f := range []*Format{withJS, without} {
+		if f == nil {
+			continue
+		}
+		playerURL := f.SolverPlayerURL(info.PlayerURL)
+		what := fmt.Sprintf("itag %d (%s, needs %s)", f.Itag, f.Source, needsOfPlayer(f, playerURL))
+		u, err := cipher.ResolveFormatURL(ctx, solver, playerURL, cipher.ResolveFormatRequest{
+			URL: f.URL, EncryptedSig: f.EncryptedSig, SigKey: f.SigKey,
+		})
+		if err != nil {
+			t.Errorf("%s: resolve failed: %.200v", what, err)
+			continue
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		req.Header.Set("User-Agent", constants.UserAgents.Web)
+		req.Header.Set("Range", "bytes=0-1023")
+		resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+		if err != nil {
+			t.Errorf("%s: GET failed (URL not shown)", what)
+			continue
+		}
+		resp.Body.Close()
+		t.Logf("%s: status %d", what, resp.StatusCode)
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+			t.Errorf("%s: YouTube answered %d to the first KiB", what, resp.StatusCode)
+		}
+	}
+}
+
+// needsOfPlayer says what a format needs of its player before it can be
+// fetched.
+func needsOfPlayer(f *Format, playerURL string) string {
+	what := "a signature and an n"
+	switch sig, n := f.EncryptedSig != "", cipher.HasNChallenge(f.URL); {
+	case !sig && !n:
+		return "nothing of a player"
+	case !n:
+		what = "a signature"
+	case !sig:
+		what = "an n"
+	}
+	return what + " of player " + cipher.PlayerIDFromURL(playerURL)
 }
 
 // TestLiveMembershipTabParses fetches a channel's /membership tab with the

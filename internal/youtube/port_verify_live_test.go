@@ -48,7 +48,7 @@ func TestLivePortVerify(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Minute)
 	defer cancel()
-	_, goja, _, routed := liveSolvers(t, ctx)
+	_, players, solver := liveSolver(t)
 
 	oneSignedOutVisitor(t)
 	rec := &portRecorder{base: apiClient.Transport}
@@ -67,9 +67,9 @@ func TestLivePortVerify(t *testing.T) {
 	if !in.HasAnyAuthCookie() {
 		t.Fatal("that cookie file carries no YouTube auth cookie")
 	}
-	in.PlayerAPI.SetPlayers(goja)
+	in.PlayerAPI.SetPlayers(players)
 	out := NewService(cookies.NewCookieJar(), log)
-	out.PlayerAPI.SetPlayers(goja)
+	out.PlayerAPI.SetPlayers(players)
 
 	// report prints what a scenario sent and logged, then clears both.
 	report := func(t *testing.T) []portCall {
@@ -126,7 +126,7 @@ func TestLivePortVerify(t *testing.T) {
 				case <-ctx.Done():
 				}
 			}
-			u, err := cipher.ResolveFormatURL(ctx, routed, f.SolverPlayerURL(info.PlayerURL), cipher.ResolveFormatRequest{
+			u, err := cipher.ResolveFormatURL(ctx, solver, f.SolverPlayerURL(info.PlayerURL), cipher.ResolveFormatRequest{
 				URL: f.URL, EncryptedSig: f.EncryptedSig, SigKey: f.SigKey,
 			})
 			if err != nil {
