@@ -14,7 +14,7 @@ Where the last upstream review left off, so the next one (a local session, a sch
 
 ## Upstream repos — last reviewed commit
 
-A cloud session has no `references/` (it is gitignored). Clone what the review needs and list what is new since the SHA below:
+A cloud session has no clones in `references/` (they are gitignored). Clone what the review needs and list what is new since the SHA below:
 
 ```bash
 git clone --filter=blob:none https://github.com/yt-dlp/yt-dlp.git /tmp/yt-dlp
