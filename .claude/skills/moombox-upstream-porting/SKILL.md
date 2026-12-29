@@ -48,7 +48,7 @@ A repair reaches users with the next release, and the owner decides when that is
 
 Supporting repos: `moonarchive` (segment strategies), `chatterino7` (Twitch chat/emotes), `moombox` (original Python version).
 
-YouTube's scripts run in the *script worker*, a second process of Moombox (`internal/jshost` starts it, `internal/jsworker` is what it does). jsdom and ejs come compiled in `internal/jsassets`, and `jspage/` builds those files (`jspage/README.md`). That takes Node; building Moombox does not. All versions are in upstream-ports.md § Vendored pins.
+YouTube's scripts run in the *script worker*, one more process of Moombox (`internal/jshost` starts it, `internal/jsworker` is what it does). jsdom and ejs come compiled in `internal/jsassets`, and `jspage/` builds those files (`jspage/README.md`). That takes Node; building Moombox does not. All versions are in upstream-ports.md § Vendored pins.
 
 ## File Mappings
 
