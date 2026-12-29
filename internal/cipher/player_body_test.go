@@ -209,6 +209,7 @@ func TestPlayerBody(t *testing.T) {
 	// one on disk, and there is no tv one.
 	for _, trouble := range []func(){
 		func() { yt.trouble = httpAnswer(http.StatusOK, "") },
+		func() { yt.trouble = httpAnswer(http.StatusTooManyRequests, "") },
 		func() { yt.down = true },
 	} {
 		trouble()

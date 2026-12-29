@@ -8,7 +8,7 @@ import (
 )
 
 // A learned pattern answers only a signature that it fits, and only as long as the player's
-// other files count, which is a day without word from YouTube.
+// other files count, which is a day without word from YouTube. There is one for each length.
 func TestWhenAPatternAnswers(t *testing.T) {
 	s := newRawPlayers(t)
 	solver := &WorkerSolver{files: s}
@@ -24,6 +24,12 @@ func TestWhenAPatternAnswers(t *testing.T) {
 		s.putSigSpec(bodyID, 3, c.spec)
 		if got := solver.fromPattern(bodyID, "abc"); got != c.want {
 			t.Errorf("%s gives %q, want %q", c.name, got, c.want)
+		}
+	}
+	s.putSigSpec(bodyID, 4, []int{3, 1})
+	for signature, want := range map[string]string{"abc": "ca", "abcd": "db"} {
+		if got := solver.fromPattern(bodyID, signature); got != want {
+			t.Errorf("with patterns for two lengths %s gives %q, want %q", signature, got, want)
 		}
 	}
 	then := time.Now().Add(-25 * time.Hour)

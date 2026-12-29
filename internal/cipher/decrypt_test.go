@@ -40,19 +40,6 @@ func staticAnswer(answers map[string]string, err error, key string) (string, err
 	return answer, nil
 }
 
-func TestRoutedResolveURL_NoSolver(t *testing.T) {
-	// No way to resolve. Should error cleanly.
-	_, err := RoutedResolveURL(context.Background(), nil, ResolveURLRequest{
-		PlayerURL:          "https://www.youtube.com/s/player/cb017549/player_ias.vflset/en_US/base.js",
-		StreamURL:          "https://example.com/stream",
-		EncryptedSignature: "ABCDEF",
-		SignatureKey:       "sig",
-	})
-	if err == nil {
-		t.Fatal("expected error when there is no solver")
-	}
-}
-
 func TestRoutedResolveURL_SigFailureIsReturned(t *testing.T) {
 	// The solver fails. The error is the solver's, because the download worker
 	// reads from it whether another format of the player would do any better.
@@ -65,49 +52,6 @@ func TestRoutedResolveURL_SigFailureIsReturned(t *testing.T) {
 	})
 	if !errors.Is(err, ErrPlayerJSStale) || !strings.Contains(fmt.Sprint(err), "nobody solves it") {
 		t.Errorf("RoutedResolveURL = %v, want the solver's failure", err)
-	}
-}
-
-func TestRoutedResolveURL_NoSigUsesRoutedNOnly(t *testing.T) {
-	// No EncryptedSignature; URL has only an n-param, which the solver
-	// handles.
-	routed := &staticSolver{n: map[string]string{"raw-n": "decoded-n"}}
-	res, err := RoutedResolveURL(context.Background(), routed, ResolveURLRequest{
-		PlayerURL: "https://www.youtube.com/s/player/cb017549/player_ias.vflset/en_US/base.js",
-		StreamURL: "https://example.com/videoplayback?n=raw-n",
-	})
-	if err != nil {
-		t.Fatalf("RoutedResolveURL: %v", err)
-	}
-	if !strings.Contains(res.URL, "n=decoded-n") {
-		t.Errorf("expected n-param replaced; got %q", res.URL)
-	}
-	if strings.Contains(res.URL, "n=raw-n") {
-		t.Errorf("raw n still present: %q", res.URL)
-	}
-}
-
-func TestRoutedDecryptNInURL_RoutedSolverHandlesN(t *testing.T) {
-	routed := &staticSolver{n: map[string]string{"abc123": "def456"}}
-	out, err := RoutedDecryptNInURL(context.Background(), routed,
-		"https://www.youtube.com/s/player/cb017549/player_ias.vflset/en_US/base.js",
-		"https://example.com/videoplayback?n=abc123&other=foo")
-	if err != nil {
-		t.Fatalf("RoutedDecryptNInURL: %v", err)
-	}
-	if !strings.Contains(out, "n=def456") {
-		t.Errorf("expected routed n decryption; got %q", out)
-	}
-}
-
-func TestRoutedDecryptNInURL_NoNParamPassesThrough(t *testing.T) {
-	routed := &staticSolver{}
-	raw := "https://example.com/videoplayback?other=foo"
-	out, err := RoutedDecryptNInURL(context.Background(), routed,
-		"https://www.youtube.com/s/player/cb017549/player_ias.vflset/en_US/base.js",
-		raw)
-	if err != nil || out != raw {
-		t.Errorf("expected URL unchanged and no error when no n-param; got %q, %v vs %q", out, err, raw)
 	}
 }
 

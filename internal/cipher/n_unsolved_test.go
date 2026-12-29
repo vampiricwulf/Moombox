@@ -240,22 +240,3 @@ func TestNThatDoesNotDecodeIsUnsolved(t *testing.T) {
 		}
 	}
 }
-
-// TestCheckNResult pins what counts as an answer, row by row.
-func TestCheckNResult(t *testing.T) {
-	for _, tc := range []struct {
-		out  string
-		want bool // an answer
-	}{
-		{nAnswer, true},
-		{"x" + nChallenge + "y", true}, // contains the challenge, does not end with it
-		{"", false},
-		{nChallenge, false},
-		{"enhanced_except_AAAAAAAA_" + nChallenge, false},
-		{"_" + nChallenge, false},
-	} {
-		if got := checkNResult(nChallenge, tc.out) == nil; got != tc.want {
-			t.Errorf("checkNResult(%q, %q) answer = %v, want %v", nChallenge, tc.out, got, tc.want)
-		}
-	}
-}

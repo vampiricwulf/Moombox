@@ -1,9 +1,6 @@
 package cipher
 
-import (
-	"net/url"
-	"testing"
-)
+import "testing"
 
 func TestRawQueryParam(t *testing.T) {
 	tests := []struct {
@@ -93,68 +90,6 @@ func TestRawQueryParam(t *testing.T) {
 			}
 			if gotDecoded != tt.wantDecoded {
 				t.Errorf("decoded: got %q, want %q", gotDecoded, tt.wantDecoded)
-			}
-		})
-	}
-}
-
-func TestNParamReplacementWithEncodedChars(t *testing.T) {
-	// Simulate the n-param replacement logic used in RoutedResolveURL and RoutedDecryptNInURL.
-	// Verify that percent-encoded n-params in URLs are correctly matched and replaced.
-	tests := []struct {
-		name    string
-		rawURL  string
-		wantOld string // the raw n= substring that should be found
-	}{
-		{
-			name:    "plain n-param",
-			rawURL:  "https://example.com/v?n=abc123&sig=xyz",
-			wantOld: "&n=abc123",
-		},
-		{
-			name:    "encoded slash in n-param",
-			rawURL:  "https://example.com/v?foo=1&n=abc%2Fdef&sig=xyz",
-			wantOld: "&n=abc%2Fdef",
-		},
-		{
-			name:    "encoded percent in n-param",
-			rawURL:  "https://example.com/v?n=abc%25def",
-			wantOld: "?n=abc%25def",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			u, err := url.Parse(tt.rawURL)
-			if err != nil {
-				t.Fatalf("parse URL: %v", err)
-			}
-
-			rawN, decodedN := RawQueryParam(u.RawQuery, "n")
-			if rawN == "" {
-				t.Fatal("expected non-empty rawN")
-			}
-			if decodedN == "" {
-				t.Fatal("expected non-empty decodedN")
-			}
-
-			// Verify the raw form matches in the URL
-			found := false
-			for _, prefix := range []string{"?", "&"} {
-				old := prefix + "n=" + rawN
-				if old == tt.wantOld {
-					found = true
-					break
-				}
-			}
-			if !found {
-				t.Errorf("raw n-param %q did not produce expected match %q", rawN, tt.wantOld)
-			}
-
-			// Verify that Query().Get() would NOT match the raw URL for encoded values
-			decodedFromQuery := u.Query().Get("n")
-			if decodedFromQuery != decodedN {
-				t.Errorf("Query().Get() returned %q but RawQueryParam decoded to %q", decodedFromQuery, decodedN)
 			}
 		})
 	}

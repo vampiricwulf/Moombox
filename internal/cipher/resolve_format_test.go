@@ -30,7 +30,7 @@ func (f *fakeRoutedSolver) N(_ context.Context, _, encrypted string) (string, er
 const testPlayerURLForFormat = "https://www.youtube.com/s/player/abcdef12/player_ias.vflset/en_US/base.js"
 
 // TestResolveFormatURL_SigCipherEntry — sig solver fires, decrypted sig
-// is appended as &signature=, n is decrypted in place.
+// is appended under the name that YouTube gives (sp), n is decrypted in place.
 func TestResolveFormatURL_SigCipherEntry(t *testing.T) {
 	routed := &fakeRoutedSolver{
 		SigFn: func(in string) (string, error) {
@@ -50,13 +50,13 @@ func TestResolveFormatURL_SigCipherEntry(t *testing.T) {
 	got, err := ResolveFormatURL(context.Background(), routed, testPlayerURLForFormat, ResolveFormatRequest{
 		URL:          "https://r1---sn-test.googlevideo.com/videoplayback?expire=123&n=ENC_N&itag=137",
 		EncryptedSig: "ENC_SIG",
-		SigKey:       "signature",
+		SigKey:       "sig",
 	})
 	if err != nil {
 		t.Fatalf("ResolveFormatURL: %v", err)
 	}
 
-	if !strings.Contains(got, "signature=DEC_SIG") {
+	if !strings.Contains(got, "&sig=DEC_SIG") {
 		t.Errorf("missing decrypted signature in URL: %q", got)
 	}
 	if !strings.Contains(got, "n=DEC_N") {
