@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
 	"runtime"
@@ -21,6 +22,7 @@ type report struct {
 	whole  bool    // whether all of it went well
 	tokens []time.Duration
 	helped bool // whether a helper was running when the first token was asked for
+	seen   bool // whether the helper that made them was in sight; without that helped says nothing
 
 	wrong []string // what went wrong
 }
@@ -30,12 +32,34 @@ type phase struct {
 	name   string
 	took   time.Duration
 	status string // of its download
+	tokens int    // how many were made
 	figures
 }
 
 // isIdle reports whether nothing is asked of the program, and nothing has been for a
 // while. The names of these phases begin with it.
 func (p *phase) isIdle() bool { return strings.HasPrefix(p.name, "idle") }
+
+// add takes a phase into the report, with the samples from it. The error says why these
+// are no measurement.
+func (r *report) add(p phase, samples []sample) error {
+	if len(samples) > 0 {
+		p.figures = summarize(samples)
+		r.phases = append(r.phases, p)
+	}
+	if p.tokens > 0 {
+		r.seen = p.helper.highest > 0
+	}
+	// A busy PC may cost a second of them, and three of four after that.
+	enough := max(1, int((p.took-time.Second).Seconds()*samplesPerSecond/4))
+	switch {
+	case len(samples) < enough:
+		return fmt.Errorf("too few samples of the memory: %d in %.1f s", len(samples), p.took.Seconds())
+	case p.tokens > 0 && !r.seen:
+		return errors.New("no helper was in sight that could have made the tokens")
+	}
+	return nil
+}
 
 // unit is how a figure is printed.
 type unit struct {
@@ -83,6 +107,16 @@ func (t target) verdict() verdict {
 	return pass
 }
 
+// figure is the value for the report. A miss by little has as many digits as it takes to
+// tell it from the limit.
+func (t target) figure() string {
+	digits := t.unit.digits
+	for t.value > t.limit && t.unit.text(t.value, digits) == t.unit.text(t.limit, digits) {
+		digits++
+	}
+	return t.unit.text(t.value, digits) + " " + t.unit.name
+}
+
 // targets compares what was measured with what is wanted.
 func (r *report) targets() []target {
 	idle := target{name: "Idle, Moombox with its helper", unit: memoryMB, limit: 35 << 20}
@@ -99,16 +133,23 @@ func (r *report) targets() []target {
 	if len(r.phases) > 0 {
 		none = "the session was not whole"
 	}
-	if !r.whole {
-		idle.missing, peak.missing = none, none
+	for _, t := range []*target{&idle, &peak} {
+		if !r.whole {
+			t.missing = none
+		} else if t.value == 0 {
+			t.spoiled = "there is no sample"
+		}
+	}
+	switch {
+	case len(r.tokens) == 0:
+		token.missing = none
+	case !r.seen:
+		token.spoiled = "the helper that made it was not in sight"
+	case r.helped:
+		token.spoiled = "a helper was running before, so this was no cold start"
 	}
 	if len(r.tokens) > 0 {
 		token.value = int64(r.tokens[0])
-	} else {
-		token.missing = none
-	}
-	if r.helped {
-		token.spoiled = "a helper was running before, so this was no cold start"
 	}
 	if len(r.known) == 0 {
 		known.missing = r.noPlayer
@@ -165,7 +206,7 @@ func (r *report) print(out io.Writer) (ok bool) {
 	for _, t := range r.targets() {
 		value, why := "-", cmp.Or(t.missing, t.spoiled)
 		if t.missing == "" {
-			value = t.unit.text(t.value, t.unit.digits) + " " + t.unit.name
+			value = t.figure()
 		}
 		line := fmt.Sprintf("%-46s%10s%10s  %s", t.name, value, t.unit.text(t.limit, -1)+" "+t.unit.name, t.verdict())
 		if why != "" {

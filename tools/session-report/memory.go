@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,6 +15,8 @@ type member struct {
 	name   string
 	memory int64
 }
+
+var errEnded = errors.New("the process has ended")
 
 const samplesPerSecond = 20
 
@@ -42,70 +45,93 @@ func newSample(program int, members []member) (s sample) {
 
 // watcher takes samples of a family.
 type watcher struct {
-	mu      sync.Mutex
-	samples []sample // since the last take
-	last    sample
+	program int
+	members func() ([]member, error)
+
+	mu      sync.Mutex // also for members, which is not for two at a time
+	samples []sample   // since the last take
+	blind   error      // why there are no more
 
 	quit, done chan struct{}
-	failed     error // to be read when done is closed
 }
 
-func watch(f *family, program int) *watcher {
-	w := &watcher{quit: make(chan struct{}), done: make(chan struct{})}
+func watch(program int, members func() ([]member, error)) *watcher {
+	w := &watcher{program: program, members: members, quit: make(chan struct{}), done: make(chan struct{})}
 	go func() {
 		defer close(w.done)
 		defer func() {
 			if r := recover(); r != nil {
-				w.failed = fmt.Errorf("panic: %v", r)
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				w.blind = fmt.Errorf("panic: %v", r)
 			}
 		}()
 		tick := time.NewTicker(time.Second / samplesPerSecond)
 		defer tick.Stop()
-		var failed error
-		for missed := 0; missed < samplesPerSecond; { // some fail, because of a process that is just ending
+		for {
+			if _, err := w.look(); err != nil {
+				return
+			}
 			select {
 			case <-w.quit:
 				return
 			case <-tick.C:
 			}
-			var members []member
-			if members, failed = f.members(); failed != nil {
-				missed++
-				continue
-			}
-			missed = 0
-			if s := newSample(program, members); s.main > 0 { // or the program is starting or ending itself
-				w.mu.Lock()
-				w.samples, w.last = append(w.samples, s), s
-				w.mu.Unlock()
-			}
 		}
-		w.failed = failed
 	}()
 	return w
 }
 
-// stop returns why there are no more samples, if there is a reason.
-func (w *watcher) stop() error {
+func (w *watcher) stop() {
 	close(w.quit)
 	<-w.done
-	return w.failed
 }
 
-// take returns the samples since the last call.
-func (w *watcher) take() []sample {
+// look takes a sample of this moment. That can fail because of a process that is just
+// ending, so it tries for a second. Who sees nothing for so long misses too much: then all
+// looks after that fail, too.
+func (w *watcher) look() (sample, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.blind != nil {
+		return sample{}, w.blind
+	}
+	for tries := 1; ; tries++ {
+		members, err := w.members()
+		s := newSample(w.program, members)
+		switch {
+		case err != nil:
+		case !slices.ContainsFunc(members, func(m member) bool { return m.id == w.program }):
+			err = errEnded
+		case s.main == 0:
+			err = errors.New("the program is said to have none")
+		default:
+			w.samples = append(w.samples, s)
+			return s, nil
+		}
+		if err == errEnded || tries == samplesPerSecond {
+			w.blind = fmt.Errorf("the memory cannot be read: %w", err)
+			return sample{}, w.blind
+		}
+		time.Sleep(time.Second / samplesPerSecond)
+	}
+}
+
+// take returns the samples since the last call, with one of this moment. With an error
+// some are missing.
+func (w *watcher) take() ([]sample, error) {
+	_, err := w.look()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	samples := w.samples
 	w.samples = nil
-	return samples
+	return samples, err
 }
 
-// helped reports whether a helper is running.
-func (w *watcher) helped() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.last.helpers > 0
+// helped reports whether a helper is running. With an error nobody knows.
+func (w *watcher) helped() (bool, error) {
+	s, err := w.look()
+	return s.helpers > 0, err
 }
 
 // figures says what the samples of a phase come to. both is the program and its helper

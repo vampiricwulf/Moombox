@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"strconv"
@@ -31,7 +32,8 @@ func newFamily(*os.Process) (*family, error) {
 	return &family{}, nil
 }
 
-// members returns who is running. With an error it is not everybody.
+// members returns who is running. With an error somebody is missing in it, or somebody's
+// memory.
 func (f *family) members() (members []member, failed error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -50,13 +52,13 @@ func (f *family) members() (members []member, failed error) {
 			continue
 		}
 		memory, err := memoryOf(id)
-		switch {
-		case err == errEnded:
-		case err != nil:
-			failed = err
-		default:
-			members = append(members, member{id, name, memory})
+		if err == errEnded {
+			continue
 		}
+		if err != nil {
+			failed = fmt.Errorf("process %d: %w", id, err) // or it is just ending
+		}
+		members = append(members, member{id, name, memory})
 	}
 	return members, failed
 }
@@ -107,21 +109,35 @@ func (f *family) end() error {
 
 func (f *family) close() {}
 
-var errEnded = errors.New("the process has ended")
+// anonymous is the name of the memory that a process has for itself, in its status. Linux
+// has it since 4.5. The tests ask for something that no Linux has.
+var anonymous = "RssAnon"
 
 // memoryOf returns how much memory a process has for itself, in bytes.
 func memoryOf(id int) (int64, error) {
 	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", id))
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ESRCH) {
 		return 0, errEnded
 	}
-	_, rest, ok := bytes.Cut(status, []byte("\nRssAnon:"))
-	if !ok {
+	if err != nil {
+		return 0, err
+	}
+	return memoryIn(status)
+}
+
+func memoryIn(status []byte) (int64, error) {
+	if kB, err := strconv.ParseInt(field(status, anonymous), 10, 64); err == nil {
+		return kB << 10, nil
+	}
+	if state := field(status, "State"); state == "Z" || state == "X" {
 		return 0, errEnded // it is only waiting for its parent to notice
 	}
-	var kB int64
-	if _, err := fmt.Sscan(string(rest), &kB); err != nil {
-		return 0, fmt.Errorf("RssAnon: %w", err)
-	}
-	return kB << 10, nil
+	return 0, fmt.Errorf("its status has no %s", anonymous)
+}
+
+// field returns the first word after a name in the status of a process.
+func field(status []byte, name string) (value string) {
+	_, rest, _ := bytes.Cut(status, []byte("\n"+name+":"))
+	fmt.Sscan(string(rest), &value)
+	return value
 }

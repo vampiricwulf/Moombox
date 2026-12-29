@@ -30,7 +30,7 @@ type sessionLengths struct {
 var errNeedless = errors.New("needless")
 
 // session takes the program through a session. What goes wrong with one part of it is
-// noted, and the session goes on as long as the program does.
+// noted, and the session goes on as long as the program runs and its memory can be read.
 func (r *report) session(ctx context.Context, s *stage, live, video string, say func(string)) error {
 	m, err := start(ctx, s)
 	if err != nil {
@@ -38,10 +38,7 @@ func (r *report) session(ctx context.Context, s *stage, live, video string, say 
 	}
 	r.whole = true
 	defer func() {
-		if err := m.watcher.stop(); err != nil {
-			r.whole = false
-			r.wrong = append(r.wrong, "the memory could not be read: "+err.Error())
-		}
+		m.watcher.stop()
 		r.wrong = append(r.wrong, m.stop()...)
 	}()
 
@@ -59,18 +56,24 @@ func (r *report) session(ctx context.Context, s *stage, live, video string, say 
 			return cmp.Or(err, m.ask("POST", "/api/jobs/"+url.PathEscape(current.ID)+"/cancel", nil, nil))
 		}},
 		// The first token has to be from a cold start.
-		{"until the helper ends", func() (err error) {
-			if !m.watcher.helped() {
-				return errNeedless
+		{"until the helper ends", func() error {
+			helped, err := m.watcher.helped()
+			if err != nil || !helped {
+				return cmp.Or(err, errNeedless)
 			}
-			for end := time.Now().Add(lengths.helper); err == nil && m.watcher.helped() && time.Now().Before(end); {
-				err = m.wait(50 * time.Millisecond)
+			for end := time.Now().Add(lengths.helper); err == nil && helped && time.Now().Before(end); {
+				if err = m.wait(50 * time.Millisecond); err == nil {
+					helped, err = m.watcher.helped()
+				}
 			}
 			return err
 		}},
 		{"idle after a recording", rest(lengths.pause)},
-		{"three tokens", func() error {
-			r.helped = m.watcher.helped()
+		{"three tokens", func() (err error) {
+			// Nobody could judge the first one without knowing that.
+			if r.helped, err = m.watcher.helped(); err != nil {
+				return err
+			}
 			for i := range 3 {
 				// Each is for a video that nobody asked for before: the program keeps the
 				// tokens that it has made, also those for the recording.
@@ -87,16 +90,14 @@ func (r *report) session(ctx context.Context, s *stage, live, video string, say 
 	} {
 		say(p.name)
 		current.Status = ""
-		begin := time.Now()
+		before, begin := len(r.tokens), time.Now()
 		err := p.do()
 		if err == errNeedless {
 			continue
 		}
-		took := time.Since(begin)
-		if samples := m.watcher.take(); len(samples) > 0 {
-			r.phases = append(r.phases, phase{p.name, took, current.Status, summarize(samples)})
-		}
-		if err == nil {
+		part := phase{name: p.name, took: time.Since(begin), status: current.Status, tokens: len(r.tokens) - before}
+		samples, blind := m.watcher.take()
+		if err = cmp.Or(blind, err, r.add(part, samples)); err == nil {
 			continue
 		}
 		r.whole = false
@@ -105,8 +106,8 @@ func (r *report) session(ctx context.Context, s *stage, live, video string, say 
 			return ended
 		}
 		r.wrong = append(r.wrong, p.name+": "+err.Error())
-		if i == 0 {
-			break // nobody would answer
+		if i == 0 || blind != nil {
+			break // nobody would answer, or nobody would see what it costs
 		}
 	}
 	return nil

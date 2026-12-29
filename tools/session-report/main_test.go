@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"io"
 	"maps"
 	"math"
@@ -13,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,7 +23,9 @@ import (
 )
 
 func TestMemoryOfThisProcess(t *testing.T) {
-	const size = 128 << 20
+	// On Windows 32 MB can come on top at any time, and stay: something else has read the
+	// whole memory of the process, with a buffer that Go's crypto library never touches.
+	const size, tolerance = 128 << 20, 48 << 20
 	memory := func() int64 {
 		t.Helper()
 		m, err := memoryOf(os.Getpid())
@@ -33,27 +38,31 @@ func TestMemoryOfThisProcess(t *testing.T) {
 	if start < 1<<20 {
 		t.Errorf("the process has %d bytes, want more than a program can do with", start)
 	}
-	file := mapped(t, testProgram(t)) // Other programs can use the same memory for it.
+	path := filepath.Join(t.TempDir(), "zeros")
+	if err := cmp.Or(os.WriteFile(path, nil, 0o600), os.Truncate(path, size)); err != nil {
+		t.Fatal(err)
+	}
+	file := mapped(t, path) // Other programs can use the same memory for it.
 	sum := 0
-	for i := 0; i < len(file); i += 4096 {
+	for i := 0; i < size; i += 4096 {
 		sum += int(file[i])
 	}
-	if grown := memory() - start; sum == 0 || grown > int64(len(file)/8) {
-		t.Errorf("with a file of %d MB the process has %d MB more, want no difference", len(file)>>20, grown>>20)
+	if grown := memory() - start; sum != 0 || grown > tolerance {
+		t.Errorf("with a file of %d MB the process has %d MB more, want no difference", size>>20, grown>>20)
 	}
 	block := reserve(t, size)
-	if grown := memory() - start; grown > size/8 {
+	if grown := memory() - start; grown > tolerance {
 		t.Errorf("with %d MB that it does not use the process has %d MB more, want no difference", size>>20, grown>>20)
 	}
 	for i := 0; i < size; i += 4096 {
 		block[i] = 1
 	}
-	if grown := memory() - start; grown < size*7/8 || grown > size*9/8 {
+	if grown := memory() - start; grown < size-tolerance || grown > size+tolerance {
 		t.Errorf("with %d MB that it uses the process has %d MB more", size>>20, grown>>20)
 	}
 }
 
-func TestTheProgramFindsOnlyItsOwnFolders(t *testing.T) {
+func TestTheProgramGetsNothingOfOurs(t *testing.T) {
 	folder := t.TempDir()
 	a := newAudience(t, "")
 	ours := append(os.Environ(),
@@ -61,6 +70,7 @@ func TestTheProgramFindsOnlyItsOwnFolders(t *testing.T) {
 		"LOCALAPPDATA=/elsewhere", "LocalAppData=/elsewhere", "APPDATA=/elsewhere", "USERPROFILE=/elsewhere",
 		"TEMP=/elsewhere", "TMP=/elsewhere", "TMPDIR=/elsewhere", "HOME=/elsewhere",
 		"XDG_CACHE_HOME=/elsewhere", "XDG_CONFIG_HOME=/elsewhere", "XDG_DATA_HOME=/elsewhere",
+		"GOGC=/elsewhere", "GoMemLimit=/elsewhere", "GODEBUG=/elsewhere", "GOMAXPROCS=/elsewhere", "NODE_OPTIONS=/elsewhere",
 		"KEPT=as it is")
 	env := environment(ours, folder)
 	if !slices.Contains(env, "KEPT=as it is") {
@@ -108,6 +118,40 @@ func TestTheFiguresOfAPhase(t *testing.T) {
 	}
 }
 
+func TestAPhaseThatSaysTooLittle(t *testing.T) {
+	alone, helped := sample{main: 1}, sample{main: 1, helper: 1, helpers: 1}
+	for _, c := range []struct {
+		name    string
+		p       phase
+		samples []sample
+		fine    bool
+	}{
+		{"all samples", phase{took: 25 * time.Second}, slices.Repeat([]sample{alone}, 500), true},
+		{"half of them", phase{took: 25 * time.Second}, slices.Repeat([]sample{alone}, 250), true},
+		{"hardly any", phase{took: 25 * time.Second}, slices.Repeat([]sample{alone}, 25), false},
+		{"none", phase{took: 25 * time.Second}, nil, false},
+		{"one of a moment", phase{took: 30 * time.Millisecond}, []sample{alone}, true},
+		{"none of a moment", phase{took: 30 * time.Millisecond}, nil, false},
+		{"tokens", phase{took: time.Second, tokens: 3}, []sample{alone, helped, alone}, true},
+		{"tokens without a helper", phase{took: time.Second, tokens: 3}, []sample{alone, alone, alone}, false},
+	} {
+		r := new(report)
+		if err := r.add(c.p, c.samples); (err == nil) != c.fine {
+			t.Errorf("%s: got the error %v", c.name, err)
+		}
+		// What comes later says nothing about who made the tokens.
+		seen := c.p.tokens > 0 && c.fine
+		r.add(phase{}, []sample{alone})
+		if r.seen != seen {
+			t.Errorf("%s: the helper that made the tokens was seen: %v", c.name, r.seen)
+		}
+		r.add(phase{}, []sample{helped})
+		if r.seen != seen {
+			t.Errorf("%s: the helper that made the tokens was seen: %v", c.name, r.seen)
+		}
+	}
+}
+
 func TestPassAndFail(t *testing.T) {
 	const mb = 1 << 20
 	const idle, peak, token, player, size = "Idle, Moombox with its helper", "Peak, Moombox with its helper, without FFmpeg",
@@ -123,10 +167,12 @@ func TestPassAndFail(t *testing.T) {
 		{"a peak while idle", func(r *report) { r.phases[0].both.highest = 131 * mb }, map[string]verdict{peak: fail}},
 		{"the first token", func(r *report) { r.tokens[0]++ }, map[string]verdict{token: fail}},
 		{"a token that was not cold", func(r *report) { r.helped = true }, map[string]verdict{token: fail}},
+		{"a token from nobody", func(r *report) { r.seen = false }, map[string]verdict{token: fail}},
 		{"the known player", func(r *report) { r.known[2]++ }, map[string]verdict{player: fail}},
 		{"the file", func(r *report) { r.size++ }, map[string]verdict{size: fail}},
 		{"no session", func(r *report) { r.phases, r.tokens, r.whole = nil, nil, false }, map[string]verdict{idle: notMeasured, peak: notMeasured, token: notMeasured}},
 		{"half a session", func(r *report) { r.whole = false }, map[string]verdict{idle: notMeasured, peak: notMeasured}},
+		{"a whole session without phases", func(r *report) { r.phases = nil }, map[string]verdict{idle: fail, peak: fail}},
 		{"no player", func(r *report) { r.known, r.noPlayer = nil, "why" }, map[string]verdict{player: notMeasured}},
 	} {
 		r := &report{
@@ -137,6 +183,7 @@ func TestPassAndFail(t *testing.T) {
 			},
 			whole:  true,
 			tokens: []time.Duration{1500 * time.Millisecond, time.Hour, time.Hour},
+			seen:   true,
 			known:  []time.Duration{1, time.Hour, 150 * time.Millisecond, time.Hour, 2},
 			size:   52_000_000,
 		}
@@ -164,6 +211,78 @@ func TestPassAndFail(t *testing.T) {
 	}
 }
 
+// With as many digits as its limit, a miss by little would look like a hit.
+func TestAMissByLittle(t *testing.T) {
+	for known, want := range map[time.Duration]string{
+		146 * time.Millisecond:    "0.15 s 0.15 s PASS",
+		150 * time.Millisecond:    "0.15 s 0.15 s PASS",
+		150400 * time.Microsecond: "0.1504 s 0.15 s FAIL",
+		154 * time.Millisecond:    "0.154 s 0.15 s FAIL",
+		156 * time.Millisecond:    "0.16 s 0.15 s FAIL",
+	} {
+		var out strings.Builder
+		(&report{known: []time.Duration{known}}).print(&out)
+		line := result{out: out.String()}.line(t, "Known player, from a cold start")
+		if got := strings.Join(strings.Fields(line), " "); got != want {
+			t.Errorf("%v: the line says %q, want %q", known, got, want)
+		}
+	}
+}
+
+// watched returns a watcher of a program. refused says which of its looks fail.
+func watched(refused func(look int) bool) *watcher {
+	looks := 0
+	return watch(7, func() ([]member, error) {
+		if looks++; refused(looks) {
+			return nil, errors.New("refused")
+		}
+		return []member{{7, "moombox", 20}}, nil
+	})
+}
+
+// A phase can be shorter than the time between two samples.
+func TestEveryPhaseHasASample(t *testing.T) {
+	w := watched(func(int) bool { return false })
+	defer w.stop()
+	for range 3 {
+		if samples, err := w.take(); err != nil || len(samples) == 0 || samples[0].main != 20 {
+			t.Errorf("got the samples %+v and the error %v", samples, err)
+		}
+	}
+}
+
+// Some looks fail because of a process that is just ending. A second without a single one
+// that does not is too long, whatever comes after it.
+func TestLooksThatAreRefused(t *testing.T) {
+	w := watched(func(look int) bool { return look%4 != 0 })
+	for range 2 {
+		if _, err := w.helped(); err != nil {
+			t.Errorf("three of four looks failed: %v", err)
+		}
+	}
+	w.stop()
+
+	w = watched(func(look int) bool { return 1 < look && look <= 1+samplesPerSecond })
+	var err error
+	for i := 0; i < 100 && err == nil; i++ {
+		_, err = w.helped()
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err == nil {
+		t.Error("nobody says that a second is missing")
+	}
+	if _, err := w.take(); err == nil {
+		t.Error("a second is missing, and the samples after it make up for that")
+	}
+	w.stop()
+
+	w = watch(7, func() ([]member, error) { return []member{{8, "node", 20}}, nil })
+	defer w.stop()
+	if _, err := w.helped(); !errors.Is(err, errEnded) {
+		t.Errorf("without the program the error is %v", err)
+	}
+}
+
 // testProgram is the stand-in for a built Moombox.
 func testProgram(t *testing.T) string {
 	t.Helper()
@@ -184,12 +303,27 @@ type result struct {
 	folder    string
 }
 
+// said is what the tool has said last while it works. In a session that is the phase.
+var said voice
+
+type voice struct{ atomic.Value }
+
+func (v *voice) Write(p []byte) (int, error) {
+	v.Store(string(p))
+	return len(p), nil
+}
+
+func (v *voice) is(phase string) bool {
+	last, _ := v.Load().(string)
+	return strings.HasSuffix(last, " "+phase+"\n")
+}
+
 // reportOn runs the tool with the stand-in for a Moombox.
 func reportOn(t *testing.T, ctx context.Context, args ...string) result {
 	t.Helper()
 	folder := filepath.Join(t.TempDir(), "folder")
 	var out, errs strings.Builder
-	code := run(ctx, append(append([]string{"-dir", folder}, args...), testProgram(t)), &out, &errs)
+	code := run(ctx, append(append([]string{"-dir", folder}, args...), testProgram(t)), &out, io.MultiWriter(&errs, &said))
 	r := result{code, out.String(), errs.String(), folder}
 	t.Logf("exit code %d\n%s%s", r.code, r.errs, r.out)
 	if strings.Contains(r.out+r.errs, "secret") {
@@ -257,6 +391,19 @@ func (r result) has(t *testing.T, text string) {
 	t.Helper()
 	if !strings.Contains(r.out, text) {
 		t.Errorf("the output does not say %q", text)
+	}
+}
+
+// wantNoPass checks that a run gives no good word to a session, nor a good exit code.
+func (r result) wantNoPass(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"Idle, Moombox with its helper", "Peak, Moombox with its helper, without FFmpeg", "Cold token"} {
+		if line := r.line(t, name); strings.Contains(line, "PASS") {
+			t.Errorf("%s: the line says %q, and nobody has measured that", name, line)
+		}
+	}
+	if r.code != 1 {
+		t.Errorf("the exit code is %d, want 1", r.code)
 	}
 }
 
@@ -330,10 +477,10 @@ func TestASession(t *testing.T) {
 		}
 		peak = max(peak, both.highest)
 	}
-	if got := r.numbers(t, "Idle, Moombox with its helper"); got[0] != idle {
+	if got := r.numbers(t, "Idle, Moombox with its helper"); math.Abs(got[0]-idle) > 0.06 {
 		t.Errorf("idle is %v MB, want %v", got[0], idle)
 	}
-	if got := r.numbers(t, "Peak, Moombox with its helper, without FFmpeg"); got[0] != peak {
+	if got := r.numbers(t, "Peak, Moombox with its helper, without FFmpeg"); math.Abs(got[0]-peak) > 0.06 {
 		t.Errorf("the peak is %v MB, want %v", got[0], peak)
 	}
 
@@ -374,6 +521,118 @@ func TestASessionThatGoesWrong(t *testing.T) {
 	r.has(t, "still running after the program had ended: session-report") // Linux cuts the name
 	a.wantNobody(t)
 	wantDeleted(t, r.folder)
+}
+
+// somebody starts a process that ends with the test, and waits until it has some memory.
+func somebody(t *testing.T) *exec.Cmd {
+	t.Helper()
+	newAudience(t, "")
+	cmd := exec.Command(testProgram(t), "child", "somebody", "1")
+	in, e1 := cmd.StdinPipe()
+	out, e2 := cmd.StdoutPipe()
+	if err := cmp.Or(e1, e2, cmd.Start()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		in.Close()
+		cmd.Wait()
+	})
+	if _, err := out.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	return cmd
+}
+
+// Whoever is left behind has to be found and ended, whether or not the system says how
+// much memory it has.
+func TestWhoBelongsToTheProgram(t *testing.T) {
+	cmd := somebody(t)
+	f, err := newFamily(cmd.Process)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.close()
+	check := func(what string, told bool) {
+		t.Helper()
+		members, err := f.members()
+		if len(members) != 1 || members[0].id != cmd.Process.Pid || members[0].name == "" || (members[0].memory > 0) != told || (err == nil) != told {
+			t.Errorf("%s: got %+v and the error %v, want process %d", what, members, err, cmd.Process.Pid)
+		}
+	}
+	check("a process", true)
+	older(t)
+	check("a process on an older system", false)
+	f.end()
+	if left := f.outlast(time.Minute); left != "" {
+		t.Errorf("still running: %s", left)
+	}
+}
+
+// Windows and Linux have not always said how much memory a process has for itself.
+func TestAnOlderSystem(t *testing.T) {
+	older(t)
+	if got, err := memoryOf(os.Getpid()); err == nil || err == errEnded {
+		t.Errorf("this process has %d bytes, and the error is %v", got, err)
+	}
+	a := newAudience(t, alwaysHelped)
+	r := session(t, t.Context())
+	r.wantNoPass(t)
+	r.has(t, "start: the memory cannot be read")
+	r.has(t, "still running after the program had ended: session-report")
+	a.wantNobody(t)
+	wantDeleted(t, r.folder)
+}
+
+func TestASessionThatNobodySees(t *testing.T) {
+	program := 0
+	for _, c := range []struct {
+		name         string
+		see          func(everybody []member) ([]member, error)
+		wrong, token string
+		last         string // the last phase
+	}{
+		{"no memory", func(everybody []member) ([]member, error) {
+			for i := range everybody {
+				everybody[i].memory = 0
+			}
+			return everybody, nil
+		}, "start: the memory cannot be read", "not measured", "start"},
+		{"nothing from the tokens on", func(everybody []member) ([]member, error) {
+			if said.is("three tokens") {
+				return nil, errors.New("refused")
+			}
+			return everybody, nil
+		}, "three tokens: the memory cannot be read: refused", "not measured", "three tokens"},
+		{"no helper", func(everybody []member) ([]member, error) {
+			if len(everybody) == 1 { // as in the beginning
+				program = everybody[0].id
+			}
+			return slices.DeleteFunc(everybody, func(m member) bool { return m.id != program }), nil
+		}, "three tokens: no helper was in sight", "FAIL: the helper that made it was not in sight", "video"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			original := membersOf
+			t.Cleanup(func() { membersOf = original })
+			membersOf = func(f *family) ([]member, error) {
+				everybody, err := f.members()
+				if err != nil {
+					return everybody, err
+				}
+				return c.see(everybody)
+			}
+			a := newAudience(t, "")
+			r := session(t, t.Context())
+			r.wantNoPass(t)
+			r.has(t, "Went wrong\n\n"+c.wrong)
+			if line := r.line(t, "Cold token"); !strings.Contains(line, c.token) {
+				t.Errorf("the cold token's line says %q, want %q", line, c.token)
+			}
+			if !said.is(c.last) {
+				t.Errorf("the session did not go as far as %q, or farther", c.last)
+			}
+			a.wantNobody(t)
+		})
+	}
 }
 
 func TestAProgramThatEndsByItself(t *testing.T) {

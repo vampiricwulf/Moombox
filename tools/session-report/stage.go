@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,8 +66,12 @@ var folders = map[string]string{
 	"TMPDIR": "temp", "TEMP": "temp", "TMP": "temp",
 }
 
+// tuning are the variables that change how much memory and time Go and Node need.
+var tuning = []string{"GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GODEBUG", "NODE_OPTIONS"}
+
 // environment returns the environment of the program: ours, without any variable that
-// is Moombox's own, and with every folder inside of the given one.
+// is Moombox's own or would change the figures, and with every folder inside of the given
+// one.
 func environment(ours []string, folder string) []string {
 	env := []string{"_MOOMBOX_CHILD=1"} // without the launcher, which would take the lock of the user's Moombox
 	for name, sub := range folders {
@@ -76,7 +81,7 @@ func environment(ours []string, folder string) []string {
 		name, _, _ := strings.Cut(strings.ToUpper(v), "=") // Windows takes them in any case
 		own := strings.HasPrefix(name, "MOOMBOX") || strings.HasPrefix(name, "_MOOMBOX")
 		// The XDG ones would be followed instead of HOME.
-		if _, ok := folders[name]; !ok && !own && !strings.HasPrefix(name, "XDG_") {
+		if _, ok := folders[name]; !ok && !own && !strings.HasPrefix(name, "XDG_") && !slices.Contains(tuning, name) {
 			env = append(env, v)
 		}
 	}

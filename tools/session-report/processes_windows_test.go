@@ -8,6 +8,44 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// older has Windows give what it gave before 10 22H2.
+func older(t *testing.T) {
+	original := countersSize
+	t.Cleanup(func() { countersSize = original })
+	countersSize = uint32(unsafe.Offsetof(memoryCounters{}.privateWorkingSet))
+}
+
+func TestWhoIsInTheJob(t *testing.T) {
+	cmd := somebody(t)
+	f, err := newFamily(cmd.Process)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.close()
+
+	// A Moombox puts its helpers into a job of its own.
+	inner, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(inner)
+	var refused error
+	err = cmd.Process.WithHandle(func(handle uintptr) {
+		refused = windows.AssignProcessToJobObject(inner, windows.Handle(handle))
+	})
+	if err != nil || refused != nil {
+		t.Fatal(err, refused)
+	}
+	if m, err := f.look(uint32(cmd.Process.Pid)); err != nil || m.id != cmd.Process.Pid {
+		t.Errorf("a helper gives %+v and the error %v", m, err)
+	}
+
+	// The number of one that has ended can be somebody else's by now.
+	if m, err := f.look(uint32(os.Getpid())); err != errEnded {
+		t.Errorf("a stranger with a number from the list gives %+v and the error %v", m, err)
+	}
+}
+
 // reserve returns memory that nobody has used yet. That of Go could be what an earlier
 // test has left.
 func reserve(t *testing.T, size int) []byte {
