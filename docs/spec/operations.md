@@ -307,10 +307,6 @@ The test is signed out, because YouTube wants no token from an account with Prem
 
 **How often it may run.** YouTube counts by address, whatever the machine. Leave ten minutes between two runs, and make few of them. On 2026-12-29 there were five within an hour, and another live test beside them. The next run, 22 minutes later, got an `HTTP 429` for its very first request. After a 429 nobody asks YouTube from that address for some hours, not even to see whether it is over. A Moombox that is running there meets the same limit.
 
-**Does YouTube still accept them when the homepage is old?** The token maker uses one homepage for two hours. So `att/log` also gets a challenge that is old and has been used before. `MOOMBOX_LIVE_TOKENS_AGE=60,115 bash .github/scripts/live-tests.sh --video <ID> tokens` shows whether that works: the first tokens are made at once, and as many again when the homepage is 60 and 115 minutes old, from that same homepage and each time for a new link. The ages are minutes, each more than the one before, and less than 120, when the maker loads a new homepage. Such a run takes as long as the last age and one or two minutes more, so here two hours, and makes about 19 requests for each further age. The runner adds the last age to its time limit. It also holds its lock all that time, so no other live run can go from the same checkout meanwhile.
-
-Each further age is a subtest of its own, so a failure names it: `TestLiveTokensAreAccepted/60_min/att-log`. A failure at one age does not end the run, except at the beginning. If the maker had to load another homepage, for example because the PC has slept, that age says so and proves nothing.
-
 #### What a session costs
 
 `go run ./tools/session-report -live <ID> -video <ID> <program>` takes a built Moombox through one ordinary signed-out session, prints what that cost and compares it with the targets of a release:
