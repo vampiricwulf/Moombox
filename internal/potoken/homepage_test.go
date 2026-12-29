@@ -2,20 +2,12 @@ package potoken
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"syscall"
@@ -220,59 +212,6 @@ func never(begins bool) http.HandlerFunc {
 	}
 }
 
-// brokenConnection is what net/http says when a connection breaks. It has the address of
-// this PC in it.
-func brokenConnection() error {
-	return &net.OpError{Op: "read", Net: "tcp",
-		Source: &net.TCPAddr{IP: net.IPv4(192, 168, 1, 5), Port: 50234},
-		Addr:   &net.TCPAddr{IP: net.IPv4(142, 250, 74, 46), Port: 443},
-		Err:    os.NewSyscallError("read", syscall.ECONNRESET)}
-}
-
-// noSuchName is what it says when a name cannot be looked up. Its text can have the two
-// addresses of that request in it.
-func noSuchName() error {
-	return &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{
-		Err:  "read udp 192.168.1.5:50234->192.168.1.1:53: i/o timeout",
-		Name: "www.youtube.com", Server: "192.168.1.1:53", IsTimeout: true}}
-}
-
-// otherCertificate is what it says to the certificate of a proxy that goes by its address
-// instead of a name.
-func otherCertificate() error {
-	return &tls.CertificateVerificationError{Err: x509.HostnameError{Certificate: &x509.Certificate{}, Host: "192.168.1.9"}}
-}
-
-// badCertificate is what it says to a certificate that is not valid.
-func badCertificate(why x509.InvalidReason, detail string) error {
-	return &tls.CertificateVerificationError{Err: x509.CertificateInvalidError{Cert: &x509.Certificate{}, Reason: why, Detail: detail}}
-}
-
-// unknownAuthority is what it says to a certificate by somebody who only has the name of an
-// authority that this PC knows. That name is in the text, and here it is an address.
-func unknownAuthority() error {
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	otherKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	made := func(c, by *x509.Certificate, key *ecdsa.PrivateKey) *x509.Certificate {
-		c.SerialNumber, c.NotAfter = big.NewInt(1), time.Now().Add(time.Hour)
-		text, _ := x509.CreateCertificate(rand.Reader, c, by, &key.PublicKey, key)
-		c, _ = x509.ParseCertificate(text)
-		return c
-	}
-	authority := &x509.Certificate{Subject: pkix.Name{CommonName: "192.168.1.9"}, IsCA: true, BasicConstraintsValid: true}
-	known := x509.NewCertPool()
-	known.AddCert(made(authority, authority, key))
-	_, err := made(&x509.Certificate{}, authority, otherKey).Verify(x509.VerifyOptions{Roots: known})
-	return &tls.CertificateVerificationError{Err: err}
-}
-
-// socketTimeout is like the timeouts of packages net and net/http: errors.Is takes it for
-// the end of a context.
-type socketTimeout struct{}
-
-func (socketTimeout) Error() string        { return "i/o timeout" }
-func (socketTimeout) Is(target error) bool { return target == context.DeadlineExceeded }
-
 // The maker keeps what it knows of the homepage, whatever becomes of the worker, and loads
 // it again when it is old or used up.
 func TestHomepageData(t *testing.T) {
@@ -413,7 +352,7 @@ func TestAFailedLoad(t *testing.T) {
 		took time.Duration // until the mint goes on
 	}{
 		"status 500":              {func(web *fakeWeb) { web.instead["homepage"] = status(500) }, 300 * time.Millisecond},
-		"no connection":           {func(web *fakeWeb) { web.broken["homepage"] = brokenConnection() }, 0},
+		"no connection":           {func(web *fakeWeb) { web.broken["homepage"] = httpxtest.BrokenConnection() }, 0},
 		"no answer":               {func(web *fakeWeb) { web.instead["homepage"] = never(false) }, 8 * time.Second},
 		"an answer without end":   {func(web *fakeWeb) { web.instead["homepage"] = never(true) }, 8 * time.Second},
 		"no challenge on it":      {func(web *fakeWeb) { web.instead["homepage"] = text("<html>") }, 300 * time.Millisecond},
@@ -484,24 +423,10 @@ func TestNoHomepageAtAll(t *testing.T) {
 		"no answer":             {func(web *fakeWeb) { web.instead["homepage"] = never(false) }, "no answer within 8 s"},
 		"an answer without end": {func(web *fakeWeb) { web.instead["homepage"] = never(true) }, "no answer within 8 s"},
 		"a timeout below": {func(web *fakeWeb) {
-			web.broken["homepage"] = &net.OpError{Op: "dial", Net: "tcp", Err: socketTimeout{}}
-		}, "i/o timeout"},
-		"no connection":       {func(web *fakeWeb) { web.broken["homepage"] = brokenConnection() }, syscall.ECONNRESET.Error()},
-		"no such name":        {func(web *fakeWeb) { web.broken["homepage"] = noSuchName() }, "looked up"},
-		"another certificate": {func(web *fakeWeb) { web.broken["homepage"] = otherCertificate() }, "certificate"},
-		"a certificate for some addresses only": {func(web *fakeWeb) {
-			web.broken["homepage"] = badCertificate(x509.CANotAuthorizedForThisName, `IP address "192.168.1.9" is not permitted by any constraint`)
-		}, "not authorized to sign for this name"},
-		"a certificate by nobody we know": {func(web *fakeWeb) { web.broken["homepage"] = unknownAuthority() }, "unknown authority"},
-		"an expired certificate": {func(web *fakeWeb) { // or a clock that is wrong
-			web.broken["homepage"] = badCertificate(x509.Expired, "current time 2026-12-29T10:00:00Z is after 2026-12-01T00:00:00Z")
-		}, "expired or is not yet valid: current time 2026-12-29T10:00:00Z is after 2026-12-01T00:00:00Z"},
-		"an expired certificate, as Windows says it": {func(web *fakeWeb) {
-			web.broken["homepage"] = badCertificate(x509.Expired, "")
-		}, "expired or is not yet valid"},
-		"a proxy that is mistyped": {func(web *fakeWeb) {
-			web.broken["homepage"] = &net.OpError{Op: "dial", Net: "tcp", Err: &net.AddrError{Err: "too many colons in address", Addr: "192.168.1.9:80:80"}}
-		}, "too many colons in address"},
+			web.broken["homepage"] = &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}
+		}, "no answer in time"},
+		"no connection":     {func(web *fakeWeb) { web.broken["homepage"] = httpxtest.BrokenConnection() }, syscall.ECONNRESET.Error()},
+		"no such name":      {func(web *fakeWeb) { web.broken["homepage"] = httpxtest.NoSuchName() }, "looked up"},
 		"too many requests": {func(web *fakeWeb) { web.instead["homepage"] = status(429) }, "too many requests"},
 		"a captcha": {func(web *fakeWeb) {
 			web.instead["homepage"] = redirect("https://www.google.com/sorry/index?continue=x")

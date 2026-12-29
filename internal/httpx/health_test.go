@@ -240,8 +240,9 @@ func TestUnprobedClientKeepsTheReleasedTransportShape(t *testing.T) {
 	if !ok {
 		t.Fatalf("Transport is %T, want *http.Transport", c.Transport)
 	}
-	if tr.HTTP2 != nil || tr.DialContext != nil {
-		t.Errorf("HTTP2 = %+v, DialContext set = %v; want neither", tr.HTTP2, tr.DialContext != nil)
+	if tr.HTTP2 != nil || tr.DialContext != nil || tr.OnProxyConnectResponse != nil {
+		t.Errorf("HTTP2 = %+v, DialContext set = %v, OnProxyConnectResponse set = %v; want none of them",
+			tr.HTTP2, tr.DialContext != nil, tr.OnProxyConnectResponse != nil)
 	}
 	d := newDefaultTransport()
 	if !tr.ForceAttemptHTTP2 || tr.MaxIdleConns != d.MaxIdleConns || tr.MaxIdleConnsPerHost != d.MaxIdleConnsPerHost ||

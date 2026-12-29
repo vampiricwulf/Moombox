@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/constants"
+	"github.com/vampiricwulf/Moombox/internal/httpx/httpxtest"
 	"github.com/vampiricwulf/Moombox/internal/jshost"
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
 )
@@ -27,7 +28,7 @@ func TestRoutes(t *testing.T) {
 		"an error":                func(web *fakeWeb, r string) { web.instead[r] = status(500) },
 		"too many requests":       func(web *fakeWeb, r string) { web.instead[r] = status(429) },
 		"a redirect":              func(web *fakeWeb, r string) { web.instead[r] = redirect("/") },
-		"no connection":           func(web *fakeWeb, r string) { web.broken[r] = brokenConnection() },
+		"no connection":           func(web *fakeWeb, r string) { web.broken[r] = httpxtest.BrokenConnection() },
 		"no answer":               func(web *fakeWeb, r string) { web.instead[r] = never(false) },
 		"an answer without end":   func(web *fakeWeb, r string) { web.instead[r] = never(true) },
 		"an empty answer":         func(web *fakeWeb, r string) { web.instead[r] = text("") },
@@ -92,8 +93,8 @@ func TestAnExchangeThatNeverAnswers(t *testing.T) {
 				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 					t.Errorf("%v looks as if the caller's time were over", err)
 				}
-				if strings.Count(err.Error(), "no answer within 10 s") != 2 {
-					t.Errorf("the error is %q, want the time limit of both routes in it", err)
+				if strings.Count(err.Error()+";", ": no answer within 10 s;") != 2 {
+					t.Errorf("the error is %q, want the time limit of both routes in it, and no more", err)
 				}
 			})
 		})

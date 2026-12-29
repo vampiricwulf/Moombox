@@ -20,6 +20,7 @@ import (
 
 	"github.com/vampiricwulf/Moombox/internal/bgutils"
 	"github.com/vampiricwulf/Moombox/internal/constants"
+	"github.com/vampiricwulf/Moombox/internal/httpx"
 	"github.com/vampiricwulf/Moombox/internal/httpx/httpxtest"
 	"github.com/vampiricwulf/Moombox/internal/jshost"
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
@@ -418,7 +419,7 @@ func (v *realVideo) watch(ctx context.Context) (link liveLink, err error) {
 func withoutAddress(err error) error {
 	switch status := regexp.MustCompile(`HTTP \d{3}`).FindString(err.Error()); status {
 	case "":
-		return plain(err)
+		return httpx.Plain(err)
 	case "HTTP 429":
 		return tooMany(status)
 	default:
@@ -480,12 +481,12 @@ func (v *realVideo) get(ctx context.Context, token string) (status, head int, er
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link.String(), nil)
 	if err != nil {
-		return 0, 0, plain(err)
+		return 0, 0, httpx.Plain(err)
 	}
 	req.Header.Set("User-Agent", constants.UserAgents.Web)
 	resp, err := v.client.Do(req)
 	if err != nil {
-		return 0, 0, plain(err)
+		return 0, 0, httpx.Plain(err)
 	}
 	defer resp.Body.Close()
 	head, _ = strconv.Atoi(resp.Header.Get("X-Head-Seqnum")) // 0 if it does not say

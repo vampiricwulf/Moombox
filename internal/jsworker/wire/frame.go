@@ -4,7 +4,11 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"strings"
+
+	"github.com/vampiricwulf/Moombox/internal/jsengine"
 )
 
 // Moombox starts the program that it is itself, with Arg and Protocol as the only
@@ -16,15 +20,25 @@ const (
 	// Moombox on the same database.
 	Arg = "-js-worker"
 
-	// Protocol has to change when the messages do, and when jsengine.Version or
-	// PlayerFormat does: Moombox keeps compiled players on disk and hands them to
-	// whatever worker is there.
-	Protocol = "1"
+	// messages numbers what the two sides say to each other, which is all that is in
+	// this package. When that changes, this has to be raised by hand.
+	messages = 1
 
 	// ExitOtherRelease is the exit code of a worker that was asked for another
 	// Protocol than its own, or for none. All that it says before is Hello.
 	ExitOtherRelease = 9
 )
+
+// Protocol says which worker can work for this Moombox: one that knows the messages, and
+// that can load the compiled players which Moombox keeps on disk. An engine believes what
+// it loads, so it has to be the same one. A new engine and a new PlayerFormat change the
+// protocol by themselves.
+var Protocol = protocol(messages, jsengine.Version, PlayerFormat)
+
+// protocol makes one word of the three, because it is an argument on a command line.
+func protocol(messages int, engine string, format int) string {
+	return strings.ReplaceAll(fmt.Sprintf("%d %s %d", messages, engine, format), " ", "-")
+}
 
 // How large a message can be. Whoever sends or gets a larger one refuses it.
 const (
