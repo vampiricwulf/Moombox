@@ -115,7 +115,7 @@ func (s *Service) Init(ctx context.Context) {
 			// same aliasing leak extractYtcfgAndPlayerResponse guards.
 			s.visitorData = strings.Clone(m[1])
 			s.visitorDataSetAt = time.Now()
-			s.logger.Debug("[YouTube] Visitor data extracted", "prefix", m[1][:min(30, len(m[1]))])
+			s.logger.Debug("[YouTube] Visitor data extracted", "length", len(m[1]))
 		}
 		s.vdMu.Unlock()
 	}
