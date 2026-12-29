@@ -217,7 +217,7 @@ bash .github/scripts/live-tests.sh youtube   # does YouTube serve a link with it
 - If the build cannot find an import, upstream has a new file. Take it over as well. A file that is empty now is one that upstream no longer has: delete it.
 - `cipher` has the port and ejs solve today's player. What counts now is that ejs does; the port still fails.
 - If ejs still cannot do it, look where upstream's repair is. Of ejs the program has only `preprocessPlayer`, the half that prepares a player. A repair in `getFromPrepared` or in `main.ts` has to go into our own `compilePlayer` (`internal/jsworker/players.go`), and `PlayerFormat` (`internal/jsworker/wire/requests.go`) goes up with it.
-- It also helps when the port does not fail but answers wrongly. After a refused link Moombox asks ejs for a second opinion, and goes on with ejs if the two differ.
+- If the port does not fail but answers wrongly, `youtube` is refused although the new ejs is right, because the port is asked first. Only the running program asks ejs for a second opinion, a minute after the first refused link, and goes on with ejs if the two differ. So mend the port before the release, or accept that each new player begins with refused links.
 - Commit all that has changed: `jspage/`, `internal/jsassets/`, the note, and the ledger with the new pin and an open item for the port.
 
 #### The proper way
