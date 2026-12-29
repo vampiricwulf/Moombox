@@ -99,9 +99,11 @@ func resolveFormatURLByItag(
 // comes back at once marked errChallengesUnsolvable, which the
 // orchestrator's challenge-free fallback acts on (setupWithFallback): the
 // live HLS playlist for a capture still on air, the formats that need no
-// player JS for a post-live one. A failure once ctx has ended comes back at
-// once too, unmarked: it says nothing about the format, and the whole capture
-// would be made of the one that stood in for it.
+// player JS for a post-live one.
+//
+// Once ctx has ended, any failure comes back at once. The setup is over then,
+// and a format that needs nothing solved would have it succeed all the same,
+// with a stand-in that the whole capture is made of.
 func resolveManifestlessStream(
 	ctx context.Context,
 	formatPool []youtube.Format,

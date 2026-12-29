@@ -294,10 +294,12 @@ func DownloadManifestlessDash(
 				"videoSource", videoSource, "audioSource", audioSource)
 		default:
 			deg, degErr := manifestlessMissingPot(ctx, job, videoInfo, videoItag, audioItag, solver, bindingKind, err)
-			if degErr != nil && errors.Is(err, errGuessedGvsBinding) {
+			if degErr != nil && ctx.Err() == nil && errors.Is(err, errGuessedGvsBinding) {
 				// D12's last resort: a chosen stream — or a pinned rendition —
 				// has no token-free copy to record, so the first selection
-				// rides the token minted under the guessed binding.
+				// rides the token minted under the guessed binding. A degrade
+				// that failed as ctx ended says no such thing, and a token out
+				// of the cache would have the setup succeed after its end.
 				guessed, gErr := strategyGvsToken(ctx, potProvider, videoInfo, bindingValue, true)
 				if gErr == nil {
 					pot = guessed

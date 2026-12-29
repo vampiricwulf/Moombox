@@ -651,9 +651,8 @@ func selectVodFormats(job *JobContext, formats, dropped, segmented []youtube.For
 // the sidecar down or not configured, a player ejs cannot solve, an n no
 // solver answered, no player URL) is not re-selected around one itag at a
 // time — the alternate would fail alike — and comes back at once, marked
-// errChallengesUnsolvable, for DownloadVod's challenge-free fallback. A failure
-// once ctx has ended comes back at once too, unmarked: it says nothing about the
-// format.
+// errChallengesUnsolvable, for DownloadVod's challenge-free fallback. Once ctx
+// has ended, any failure comes back at once (resolveManifestlessStream says why).
 func resolveVodURLs(ctx context.Context, job *JobContext, result *DownloadResult, pool, dropped, segmented []youtube.Format, solver cipher.Solver, playerURL string) (videoResolved, audioResolved string, err error) {
 	if result.HasVideo && result.VideoFormat != nil {
 		resolvedURL, err := resolveFormatURL(ctx, result.VideoFormat, solver, playerURL, job.Logger)

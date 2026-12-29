@@ -217,20 +217,20 @@ func (w waitingSolver) Batch(ctx context.Context, _ string, _, _ []string) (map[
 
 // TestACallerOutOfTimeGetsItsOwnError: a signature or an n that is not answered
 // because the caller's own context has ended fails the URL with that context's
-// error alone. The callers read ErrNUnsolved, ErrSidecarUnavailable,
-// ErrPlayerJSStale and ErrPlayerJSFetch as a player nobody can solve, and a
-// live capture leaves its path for good on them, while a caller that ran out of
-// its own time has learned nothing about the player. That holds whatever the
-// solver says at that point: one that was waiting for something of its own says
-// that it could not have it.
+// error. The callers read ErrNUnsolved, ErrSidecarUnavailable, ErrPlayerJSStale
+// and ErrPlayerJSFetch as a player nobody can solve, and a live capture leaves
+// its path on them, while a caller that ran out of its own time has learned
+// nothing about the player. That holds whatever the solver says at that point:
+// one that was waiting for something of its own says that it could not have it.
+// The text still says so, for whoever reads the log.
 //
 // A solver that runs out of a time limit of its own, its caller still waiting,
 // has failed like any other.
 //
 // Mutants: the check of the caller's context dropped for the signature, or for
 // the n (their rows match a sentinel); the solver's error wrapped beside the
-// context's (the same rows); the solver's error read in place of the caller's
-// context (the last rows are not ErrNUnsolved).
+// context's (the same rows), or left out of the text; the solver's error read in
+// place of the caller's context (the last rows are not ErrNUnsolved).
 func TestACallerOutOfTimeGetsItsOwnError(t *testing.T) {
 	const (
 		plain  = "https://r1.googlevideo.com/videoplayback?itag=18"
@@ -280,6 +280,9 @@ func TestACallerOutOfTimeGetsItsOwnError(t *testing.T) {
 					got, err := entry.call(ctx, waitingSolver{fmt.Errorf("still waiting: %w", said)})
 					if !errors.Is(err, context.DeadlineExceeded) || got != "" {
 						t.Errorf("= %q, %v; want no URL and the context's own error", got, err)
+					}
+					if !strings.Contains(fmt.Sprint(err), "still waiting: "+said.Error()) {
+						t.Errorf("= %v, which does not say what the solver was waiting for", err)
 					}
 					for _, u := range unsolvable {
 						if errors.Is(err, u) {

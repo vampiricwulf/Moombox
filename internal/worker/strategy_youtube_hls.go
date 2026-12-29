@@ -71,6 +71,10 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	// unsolved as one the solver failed. Only a player URL and a solver used
 	// to let this run; without either, the n went out as sent.
 	decrypted, err := cipher.RoutedDecryptNInURL(ctx, solver, videoInfo.HlsPlayerURL(), hlsURL)
+	if err != nil && ctx.Err() != nil {
+		// The setup is over, and no other client is asked for a master.
+		return nil, fmt.Errorf("HLS: resolve the master playlist URL: %w", err)
+	}
 	if err != nil {
 		// A master whose n no solver answers is passed over for the next
 		// client's, as yt-dlp passes it over (`if solved_n or not

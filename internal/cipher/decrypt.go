@@ -22,8 +22,9 @@ import (
 //
 // A signature that solver does not answer fails the URL, since the CDN refuses
 // an unsigned one, and the caller can act on the error. So does an n in the
-// query, with ErrNUnsolved; see solveN for what counts as an answer. Once ctx
-// has ended, either fails with ctx's own error (unsolvedN says why).
+// query, with ErrNUnsolved; see solveN for what counts as an answer. When
+// solver fails once ctx has ended, either fails with ctx's error instead
+// (unsolvedN says why).
 func RoutedResolveURL(ctx context.Context, solver Solver, req ResolveURLRequest) (*ResolveURLResponse, error) {
 	if req.StreamURL == "" {
 		return nil, fmt.Errorf("stream URL: %w", ErrInputRequired)
@@ -48,7 +49,7 @@ func RoutedResolveURL(ctx context.Context, solver Solver, req ResolveURLRequest)
 		if err != nil {
 			if ctx.Err() != nil {
 				// As for an n: unsolvedN says why.
-				return nil, fmt.Errorf("cipher: routed sig: %w", ctx.Err())
+				return nil, fmt.Errorf("cipher: routed sig: %w (%v)", ctx.Err(), err)
 			}
 			return nil, fmt.Errorf("cipher: routed sig: %w", err)
 		}
@@ -126,15 +127,16 @@ func solveN(ctx context.Context, solver Solver, playerID, challenge string) (str
 
 // unsolvedN is the error of a URL whose n solveN got no answer for, because of
 // err. where says which n it is. It wraps ErrNUnsolved, on which a download
-// gives up every format of the player, and a live capture its path, for good.
+// gives up every format of the player, and a live capture its path, to which it
+// can return once in a run.
 //
-// A caller whose own context has ended gets that context's error instead, and
-// nothing of err. It has only run out of time, which says nothing about the
+// A caller whose own context has ended gets that context's error instead, with
+// err as text only. It has run out of time, which says nothing about the
 // player, and err can claim otherwise: a solver that was waiting for something
 // reports that it could not have it.
 func unsolvedN(ctx context.Context, where string, err error) error {
 	if ctx.Err() != nil {
-		return fmt.Errorf("cipher: n challenge (%s): %w", where, ctx.Err())
+		return fmt.Errorf("cipher: n challenge (%s): %w (%v)", where, ctx.Err(), err)
 	}
 	return fmt.Errorf("%w (%s): %w", ErrNUnsolved, where, err)
 }
@@ -148,8 +150,8 @@ func unsolvedN(ctx context.Context, where string, err error) error {
 // An n it cannot answer fails the URL: the error wraps ErrNUnsolved and the
 // URL is "". That is no player URL to solve with (the solver is not asked), no
 // solver, a solver that fails or answers with no answer (checkNResult), or a
-// query n that does not percent-decode (errNUndecodable). Once ctx has ended,
-// an unanswered n fails the URL with ctx's own error instead (unsolvedN).
+// query n that does not percent-decode (errNUndecodable). When solver fails once
+// ctx has ended, the URL fails with ctx's error instead (unsolvedN).
 // It used to hand the URL back unchanged with a Warn that downloads "may be
 // throttled", and its callers downloaded segments that 403. yt-dlp uses a
 // manifest only once its path n is solved and the answer is in the path
@@ -251,9 +253,9 @@ type ResolveFormatRequest struct {
 //
 // On error the caller (worker strategy) should mark this format as
 // broken in its in-memory exclusion set and re-run selection, unless
-// ctx has ended: the error is then ctx's own and says nothing about the
-// format. This function is stateless — it has no knowledge of what
-// alternatives exist or what "broken" means in the strategy context.
+// ctx has ended, which ends the setup. This function is stateless — it
+// has no knowledge of what alternatives exist or what "broken" means in
+// the strategy context.
 func ResolveFormatURL(ctx context.Context, solver Solver, playerURL string, req ResolveFormatRequest) (string, error) {
 	if req.URL == "" {
 		return "", fmt.Errorf("cipher: resolve format: empty URL")

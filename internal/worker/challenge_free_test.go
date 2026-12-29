@@ -311,10 +311,10 @@ func (e errSolver) Batch(ctx context.Context, _ string, _, _ []string) (map[stri
 // TestAWaitingWorkerChangesNoPath: a solve that ends because its caller's own
 // context has ended is not a failure that every format of the player shares
 // (systemicResolveFailure), whatever the solver says at that point. It has shown
-// nothing about the player, and a live capture leaves its path for good on such
-// a failure, so neither do the predicates that decide about a path take it for
-// one (setupFailedOnChallenges, liveSwitchWanted). That goes for a signature,
-// for an n in the query, and for one in the path, as manifests carry it.
+// nothing about the player, and a live capture leaves its path on such a
+// failure, so neither do the predicates that decide about a path take it for one
+// (setupFailedOnChallenges, liveSwitchWanted). That goes for a signature, for an
+// n in the query, and for one in the path, as manifests carry it.
 //
 // For a caller that still has time each of the cipher package's sentinels is
 // systemic, and so is an n that merely got no answer (cipher.ErrNUnsolved). A
@@ -376,16 +376,19 @@ func TestAWaitingWorkerChangesNoPath(t *testing.T) {
 // URL is being solved ends there, with the context's error. No other format is
 // taken in the place of the one being solved: nothing was wrong with it, and the
 // one that stands in is what the whole recording is made of. A DASH setup does
-// not go on to a token and a manifest for a URL that was never solved, and an
-// HLS one asks no other client for a master.
+// not go on to a token and a manifest for a URL that was never solved, an HLS
+// one asks no other client for a master, and a manifest-free one does not fall
+// back on a token bound to a guess, as it does for a stream that has no copy
+// without a token. None of these errors calls the challenge unsolved.
 //
 // The formats that could stand in here need nothing solved, so a re-selection
 // would succeed.
 //
 // Mutants: the check of the context dropped from resolveVodURLs, for the video
 // or for the audio, or from resolveManifestlessStream (the free format is
-// taken); DownloadDash going on after a manifest URL that did not resolve (a
-// token is minted).
+// taken); from DownloadManifestlessDash's last resort (a token is minted, and the
+// setup succeeds); from DownloadHls (its error says "unsolved"); DownloadDash
+// going on after a manifest URL that did not resolve (a token is minted).
 func TestASetupOutOfTimeTriesNothingElse(t *testing.T) {
 	w, h, fps := 1280, 720, 30
 	video := youtube.Format{Itag: 302, URL: "https://r1.googlevideo.com/videoplayback?itag=302&n=" + nChal,
@@ -417,6 +420,14 @@ func TestASetupOutOfTimeTriesNothingElse(t *testing.T) {
 			_, retry, err := resolveManifestlessStream(ctx, pool, cands, &cands[0], 0, 0, true, "", false, true, solver, nPlayer, map[int]bool{}, job.Logger)
 			return retry == nil, err
 		}},
+		{"a manifest-free stream's copy without a token, the binding a guess", func(ctx context.Context, job *JobContext, solver cipher.Solver) (bool, error) {
+			mints := fakeVodMint(t, "tok", nil)
+			info := manifestlessPotInfo("web_creator", "tv_auth") // the video needs a token, and nothing solved
+			info.GvsBinding, info.GvsBindingKind, info.GvsBindingGuessed = "vd-guess", youtube.BindingVisitorData, true
+			info.Formats = append(info.Formats, video)
+			_, err := DownloadManifestlessDash(ctx, job, info, solver, nil, &bgutils.PotProvider{}, nil)
+			return mints.Load() == 0, err
+		}},
 		{"a DASH manifest", func(ctx context.Context, job *JobContext, solver cipher.Solver) (bool, error) {
 			mints := fakeVodMint(t, "tok", nil)
 			_, err := DownloadDash(ctx, job, &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlayerURL: nPlayer, DashManifestSource: "web",
@@ -446,8 +457,9 @@ func TestASetupOutOfTimeTriesNothingElse(t *testing.T) {
 				cancel()
 				return errors.New("still waiting")
 			}))
-			if !errors.Is(err, context.Canceled) || setupFailedOnChallenges(err) || errors.Is(err, errMissingPot) {
-				t.Errorf("err = %v, want the context's own error", err)
+			if !errors.Is(err, context.Canceled) || setupFailedOnChallenges(err) || errors.Is(err, errMissingPot) ||
+				strings.Contains(fmt.Sprint(err), "unsolved") {
+				t.Errorf("err = %v, want the context's own error, and no claim that the challenge is unsolved", err)
 			}
 			if !nothingElse || asked != 1 {
 				t.Errorf("nothing else tried: %v, the solver asked %d times; want true after one question", nothingElse, asked)
