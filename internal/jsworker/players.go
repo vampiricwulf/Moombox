@@ -15,11 +15,12 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
 )
 
-// ejsMemory is how much ejs can hold while it prepares a player.
-const ejsMemory = 256 << 20
+// ejsMemory is how much ejs can hold while it prepares a player. 256 MB are enough for the
+// players of today, which have 2.7 MB, but not for one twice as large.
+const ejsMemory = 512 << 20
 
 // maxPlayer is how large a player can be. Moombox reads no more of one either. The port
-// can need more than a hundred times that, and no engine limits it: see watchMemory.
+// can need more than a hundred times that, and no engine limits it: see maxGoMemory.
 const maxPlayer = 10 << 20
 
 // preparePlayer turns a player as YouTube sends it into code for players.load.
