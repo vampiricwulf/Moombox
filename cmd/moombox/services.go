@@ -889,7 +889,8 @@ func (s *runState) initServices(logLevelOverride string) error {
 	// taking every signature-ciphered format (bar the learned sig specs) and every
 	// real PO token with it.
 	var bgSupervisor *sidecar.Supervisor
-	{
+	const startSidecar = true // no setting turns it off
+	if startSidecar {
 		// `sup` is assigned BEFORE Start, and Start is what creates the
 		// readPump goroutine that fires OnUnhealthy — so the closure below
 		// never reads a nil pointer and never races the write (goroutine
@@ -943,6 +944,8 @@ func (s *runState) initServices(logLevelOverride string) error {
 			sidecar.PublishHealth(sidecar.Health{Healthy: true, Since: time.Now()})
 			log.Info("BotGuard sidecar ready", slog.String("cacheDir", bgSidecar.CacheDir()))
 		}
+	} else {
+		log.Warn("BotGuard sidecar disabled in config; no PO tokens will be minted, and signatures are left to the in-process goja solver")
 	}
 
 	// =========================================================================
