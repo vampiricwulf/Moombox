@@ -1065,6 +1065,106 @@ func TestAHurriedCaller(t *testing.T) {
 	})
 }
 
+// Somebody who renews a refused link has 45 seconds and does not wait for a worker. If the
+// link's own player ends them all, such a solve may be the only one that knows why there is
+// none, and has to say it. Whoever looks for the player that is to blame goes by that. So a
+// solve that has only met the outage gives no reason of its own.
+func TestWhoKnowsWhyThereIsNoWorker(t *testing.T) {
+	// renews has such a caller ask, and checks what stands behind the text of ErrUnavailable.
+	renews := func(t *testing.T, w *solverWorld, when, why string) {
+		t.Helper()
+		var reported error
+		w.solver.OnResult(func(_ string, err error) { reported = err })
+		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+		defer cancel()
+		_, err := w.solver.N(ctx, solverPlayerID, solverN)
+		if !errors.Is(err, jshost.ErrUnavailable) || ctx.Err() != nil {
+			t.Fatalf("%s: N = %v, want ErrUnavailable in time", when, err)
+		}
+		if _, says, _ := strings.Cut(err.Error(), jshost.ErrUnavailable.Error()); says != why {
+			t.Errorf("%s: N = %v, want %q behind that no worker can be started", when, err, why)
+		}
+		if reported != err {
+			t.Errorf("%s: reported %v, want %v", when, reported, err)
+		}
+	}
+	itEnded := ": " + errSolverGone.Error()
+	// ending has every worker end that is to do this.
+	ending := func(doing string) func(n solverNote) error {
+		return func(n solverNote) error {
+			if n.doing == doing {
+				time.Sleep(730 * time.Millisecond)
+				return errSolverGone
+			}
+			return nil
+		}
+	}
+	runInSolverWorld(t, "its player ends every worker that prepares it", func(t *testing.T, w *solverWorld) {
+		w.failing(ending("prepare"))
+		renews(t, w, "the first one", itEnded)
+		time.Sleep(3 * time.Minute)
+		renews(t, w, "one that finds the player left alone", itEnded)
+	})
+	runInSolverWorld(t, "its player ends every worker that loads it", func(t *testing.T, w *solverWorld) {
+		w.wantN(t, "at first", "port main#1")
+		w.restart()
+		w.failing(ending("load"))
+		renews(t, w, "the first one", itEnded)
+	})
+	// The first way fails, and at the same time an outage begins.
+	for name, c := range map[string]struct {
+		times int // how often a worker is asked before that
+		err   error
+		why   string
+	}{
+		"the worker has ended over it twice": {2, fmt.Errorf("%w: panic: f(%s) = %q", jshost.ErrGone, solverN, "S0LVED"), ": the script worker ended: panic: f(…) = …"},
+		"once, as over anything else in it":  {1, errSolverGone, ""},
+		"it had to be killed":                {1, wire.NewError(wire.KindTime, "no answer to solve in 25s"), ": no answer to solve in 25s"},
+		"it took too much memory":            {1, wire.NewError(wire.KindMemory, "solving took too much memory"), ""},
+		"it was an odd challenge":            {1, wire.NewError(wire.KindScript, "no solutions"), ""},
+	} {
+		runInSolverWorld(t, name, func(t *testing.T, w *solverWorld) {
+			asked := 0
+			w.failing(func(n solverNote) error {
+				if n.doing != "solve" {
+					return nil
+				}
+				if asked++; asked == c.times {
+					w.outageBegins()
+				}
+				return c.err
+			})
+			renews(t, w, "then", c.why)
+		})
+	}
+	runInSolverWorld(t, "what has happened last counts", func(t *testing.T, w *solverWorld) {
+		w.failing(func(n solverNote) error {
+			switch {
+			case n.doing == "solve":
+				return wire.NewError(wire.KindTime, "no answer to solve in 25s")
+			case n.doing == "prepare" && n.what != "port main#1":
+				return errSolverGone
+			}
+			return nil
+		})
+		renews(t, w, "then", itEnded)
+	})
+	runInSolverWorld(t, "its script is not there", func(t *testing.T, w *solverWorld) {
+		w.failing(func(n solverNote) error {
+			if n.doing == "fetch" && n.what == "main" {
+				w.outageBegins()
+				return fmt.Errorf("%w: %w", ErrPlayerJSFetch, playerFetchStatus(404))
+			}
+			return nil
+		})
+		renews(t, w, "then", "")
+	})
+	runInSolverWorld(t, "it comes when there is none already", func(t *testing.T, w *solverWorld) {
+		w.outageBegins()
+		renews(t, w, "then", "")
+	})
+}
+
 func TestAPlayerThatCannotBeFetched(t *testing.T) {
 	notThere := fmt.Errorf("%w: %w", ErrPlayerJSFetch, playerFetchStatus(404))
 	unfetched := func(err error, variants ...string) func(n solverNote) error {

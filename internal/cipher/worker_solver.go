@@ -148,6 +148,9 @@ func (s *WorkerSolver) Sig(ctx context.Context, playerID, encryptedSig string) (
 // or it is, as it came, the error of ctx or jshost.ErrClosed. Only when ctx has ended
 // does errors.Is find context.DeadlineExceeded or context.Canceled in it. No error holds
 // the challenge or an answer.
+//
+// Why no worker can be started stands behind the text of jshost.ErrUnavailable, if the
+// solve knows it: from the host, or because workers have ended over this player.
 func (s *WorkerSolver) N(ctx context.Context, playerID, encryptedN string) (string, error) {
 	one := &oneSolve{challenge: encryptedN, isN: true}
 	answer, err := s.solve(ctx, playerID, one)
@@ -345,6 +348,9 @@ func (s *WorkerSolver) tryWays(ctx context.Context, one *oneSolve) (string, erro
 		}
 		var f *wayFailed
 		if !errors.As(err, &f) {
+			if err == jshost.ErrUnavailable { // it does not wait for a worker (see wait)
+				err = turnedAway(failed)
+			}
 			return "", err
 		}
 		failed = append(failed, f)
@@ -381,6 +387,19 @@ func (s *WorkerSolver) tryWays(ctx context.Context, one *oneSolve) (string, erro
 		}
 	}
 	return "", s.nobodyAnswers(one, failed)
+}
+
+// turnedAway is the error of a solve that does not wait for a worker. If a way of its player
+// has failed because workers ended over it, or had to be killed, that can be why there is
+// none, and perhaps nobody else knows. Then the error says so. It mentions no other failure,
+// because whoever looks for the player that is to blame goes by whether there is a reason.
+func turnedAway(failed []*wayFailed) error {
+	for _, f := range slices.Backward(failed) {
+		if errors.Is(f, jshost.ErrGone) || workerKind(f) == wire.KindTime {
+			return fmt.Errorf("%w: %v", jshost.ErrUnavailable, f.why)
+		}
+	}
+	return jshost.ErrUnavailable
 }
 
 // playerFor returns the loaded player whose turn it is (solverPlayer.turn), and has it
@@ -755,14 +774,20 @@ var quotedText = regexp.MustCompile(`"(\\.|[^"\\])*"?`)
 
 // withoutSecrets takes the challenge and all answers out of what the worker says, because
 // it can end up in the log. The text is the script's, which can put its challenge there.
-// Answers stand there when ejs and the port find two that differ: they quote both.
+// Answers stand there when ejs and the port find two that differ: they quote both. The last
+// words of a worker that has ended are treated in the same way.
 func withoutSecrets(err error, challenge string) error {
-	var e *wire.Error
-	if !errors.As(err, &e) {
-		return err
+	clean := func(text string) string {
+		return strings.ReplaceAll(quotedText.ReplaceAllString(text, "…"), challenge, "…")
 	}
-	text := strings.ReplaceAll(quotedText.ReplaceAllString(e.Text, "…"), challenge, "…")
-	return &wire.Error{Kind: e.Kind, Text: text}
+	var e *wire.Error
+	if errors.As(err, &e) {
+		return &wire.Error{Kind: e.Kind, Text: clean(e.Text)}
+	}
+	if errors.Is(err, jshost.ErrGone) {
+		return fmt.Errorf("%w%s", jshost.ErrGone, clean(strings.TrimPrefix(err.Error(), jshost.ErrGone.Error())))
+	}
+	return err
 }
 
 // wallClock is the time without Go's own clock, which can stand still while the computer
