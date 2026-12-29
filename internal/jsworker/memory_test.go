@@ -107,8 +107,8 @@ func TestAFullStderrDoesNotKeepTheWorker(t *testing.T) {
 		}()
 		select {
 		case code := <-ended:
-			if took := time.Since(start); code != 2 || took != 1100*time.Millisecond {
-				t.Errorf("the worker ended with %d after %v, want 2 a second after the first look", code, took)
+			if took := time.Since(start); code != 2 || took != 200*time.Millisecond {
+				t.Errorf("the worker ended with %d after %v, want 2 after 200 ms, 100 after the first look", code, took)
 			}
 		case <-time.After(time.Minute):
 			t.Error("a worker whose stderr nobody reads goes on")

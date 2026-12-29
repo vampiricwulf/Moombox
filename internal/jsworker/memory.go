@@ -65,7 +65,7 @@ func watchMemory(ctx context.Context, stderr io.Writer, limits []memoryLimit, en
 			}
 			const exitCode = 2 // as Go's when there is no memory left
 			// When stderr is full, the line waits until somebody reads. The end does not.
-			late := time.AfterFunc(time.Second, func() {
+			late := time.AfterFunc(100*time.Millisecond, func() {
 				defer func() {
 					if r := recover(); r != nil {
 						panicked("ending the worker", r)
