@@ -818,6 +818,9 @@ func TestAWorkerThatFailsDuringALongOutage(t *testing.T) {
 		if want := jshost.ErrUnavailable.Error() + ": no answer to page.open in 20s"; queued.err == nil || queued.err.Error() != want {
 			t.Errorf("its error is %v, want %s", queued.err, want)
 		}
+		if b.CanStart() {
+			t.Error("CanStart gives true with a worker that was killed and has not ended")
+		}
 	})
 }
 
@@ -1117,13 +1120,16 @@ func TestAnotherReleaseHoldsTheRequest(t *testing.T) {
 }
 
 // The restart has not come. From here on this is an outage, and starts look whether
-// Moombox's own program is back.
+// Moombox's own program is back. The hello of one is enough to end it.
 func TestAfterTheHold(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t)
-		b.turn = func(int) behaviour {
-			if b.now() < 200*second {
+		b.turn = func(n int) behaviour {
+			switch {
+			case b.now() < 200*second:
 				return behaviour{Protocol: "2"}
+			case n == 9: // the first one after that
+				return behaviour{Dies: wire.OpOpenPage}
 			}
 			return behaviour{}
 		}
@@ -1140,12 +1146,12 @@ func TestAfterTheHold(t *testing.T) {
 		b.mustHaveStarted(0, 150*second, 151*second, 152*second, 154*second, 158*second, 166*second, 182*second)
 		synctest.Sleep(20 * second)
 		b.call(within(t, 5*second), openPage).mustEnd("the caller that starts the right one", b.now(), jshost.ErrUnavailable)
-		b.mustGoAt(b.now() + 30*second) // nobody has asked it for anything
-		if !b.CanStart() {
-			t.Error("the outage goes on after a worker of this release")
-		}
-		b.mustAsk(openPage)
 		mustBeCalm(t, &b.log, "INFO")
+		// Its death is the first of a row, so the next one is started at once.
+		b.call(within(t, 5*second), openPage).mustEnd("the caller after that", b.now(), nil)
+		if n := b.started(); n != 10 {
+			t.Errorf("there have been %d workers, want 8 of the other release, one that dies and one that answers", n)
+		}
 	})
 }
 
