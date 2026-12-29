@@ -68,8 +68,8 @@ func (m *Maker) PlayerURL(ctx context.Context) (string, error) {
 }
 
 // wantHomepage has the homepage loaded if the data is too old, or if it is for a new minter
-// and a refused link has used it up. It returns what to wait for, which is nil if there is
-// nothing to wait for. An error says that there is no data and will be none soon.
+// and the data is used up. It returns what to wait for, which is nil if there is nothing to
+// wait for. An error says that there is no data and will be none soon.
 func (m *Maker) wantHomepage(forMinter bool) (loading <-chan struct{}, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -119,12 +119,13 @@ var errNoHomepage = errors.New("YouTube's homepage could not be read")
 // noHomepage says why the last load has failed. The caller holds m.mu.
 func (m *Maker) noHomepage() error { return fmt.Errorf("%w: %w", errNoHomepage, m.loadErr) }
 
-// addNoHomepage adds to the error of a mint why the last load has failed, if it has. The mint
-// has gone on with old data then. That can be the reason, and its own error does not say so.
+// addNoHomepage adds to the error of a mint why the last load has failed, if it has and the
+// error does not say so yet. The mint has gone on with old data then, and that can be the
+// reason.
 func (m *Maker) addNoHomepage(err error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.loadErr == nil || errors.Is(err, errNoHomepage) { // there was no data, and it does say so
+	if m.loadErr == nil || errors.Is(err, errNoHomepage) {
 		return err
 	}
 	return fmt.Errorf("%w; %w", err, m.noHomepage())
@@ -144,7 +145,7 @@ func (m *Maker) mayLoad() bool {
 func (m *Maker) load() {
 	last, began, over := m.data, m.now(), make(chan struct{})
 	if m.badScript {
-		last = nil
+		last = nil // so that nothing is taken over from it
 	}
 	m.loading, m.loadBegan = over, began
 	go func() {

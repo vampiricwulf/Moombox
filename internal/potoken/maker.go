@@ -253,7 +253,8 @@ func (m *Maker) takeTurn(ctx context.Context) error {
 	}
 }
 
-// source is what a mint makes new minters from. It stays the same when it starts over.
+// source is what a mint makes new minters from. When it starts over, only the route can
+// change.
 type source struct {
 	gen     int       // Maker.gen when the mint began
 	data    *homepage // nil until it is needed
