@@ -73,7 +73,7 @@ type Engine struct {
 }
 
 // New returns an engine whose scripts can hold up to memoryLimit bytes, the
-// frames of their calls included: see framesFit.
+// frames of their calls included: see frameRoom.
 //
 // On Windows the engines that New makes take turns: Eval, RunCompiled and
 // RunJobs wait while another engine is in one of them, because two that convert
@@ -302,39 +302,62 @@ func (e *Engine) mustEnd() bool {
 // poll is how the engine asks whether to go on. Anything but 0 ends the code
 // that is running, past every catch and finally in it.
 func (e *Engine) poll(*libc.TLS, uintptr, uintptr) int32 {
-	e.outgrown = e.outgrown || !e.cut && !e.framesFit()
+	room := int64(0)
+	if !e.cut {
+		room = e.frameRoom()
+		e.outgrown = room < 0
+	}
 	if e.mustEnd() {
 		return 1
 	}
-	e.askAfter(pollSteps)
+	// Every step until the next poll can be a call. With room for all their
+	// frames none of them needs to be seen.
+	e.askAfter(int32(min(room/maxFrame, pollSteps)))
 	return 0
 }
 
-// pollSteps is how many steps a script runs before the engine asks again. The
-// engine's own number is 10,000, but one step can sort an array or search a
-// megabyte of text, and 10,000 of those take 7 to 20 s. Asking every 100 costs
-// too little to measure.
+// pollSteps is how many steps a script runs at most before the engine asks
+// again. The engine's own number is 10,000, but one step can sort an array or
+// search a megabyte of text, and 10,000 of those take 7 to 20 s. Asking costs
+// about 16 ns and 6 more for each call in progress: see frameRoom.
 const pollSteps = 100
 
-// framesFit reports whether the frames of the calls in progress fit into what
-// the engine has left. The engine itself does not count them. A frame comes
-// straight from the system: 16 bytes for each parameter, variable and operand
-// of its function, and 8 for each variable that a function inside it uses. A
-// script decides all of these numbers, up to 65,535 each, and needs none of
-// the memory: 5,000 calls within one another ask the system for 15 GB in a
-// fraction of a second, and give it back before anybody looks.
+// maxFrame is the most that the frame of one call takes: see frameRoom.
+const maxFrame = 65535 * (3*16 + 8)
+
+// frameRoom returns how many bytes the engine has left when the frames of the
+// calls in progress are counted, and less than 0 when they do not fit. The
+// engine itself does not count them. A frame comes straight from the system:
+// 16 bytes for each parameter, variable and operand of its function, and 8 for
+// each variable that a function inside it uses. A script decides all of these
+// numbers, up to 65,535 each, and needs none of the memory: 5,000 calls within
+// one another ask the system for 15 GB in a fraction of a second, and give it
+// back before anybody looks.
 //
-// Every call in progress is looked at, each time. Nothing less would do: in the
-// 100 steps between two polls a script can leave every call and make as many
-// others. So a loop that does nothing else takes a sixth longer when it runs
-// 100 calls deep, nearly twice as long 1,000 deep, and five and a half times as
-// long 5,000 deep. The time limit holds for it as before. And the calls that
-// begin between two polls are not seen until the second: 100 of them can take
-// 370 MB.
+// Every call in progress is looked at, each time. Nothing less would do:
+// between two polls a script can leave every call and make as many others.
+//
+// And a script can count its steps, and so begin and end its calls between two
+// polls. That is why poll asks again before more calls can have begun than
+// there is room for, at every step in the end. An empty engine of 128 MB asks
+// every 34 steps, and only one with 367 MB to spare asks every 100.
+//
+// What that costs, in an engine of 128 MB: nothing to measure for BotGuard or a
+// player, and nothing up to 30 calls deep. A loop that does nothing else takes
+// a sixth longer 100 calls deep, up to twice as long 300 deep, four times
+// 1,000 deep and up to twenty times 5,000 deep; one that works on arrays in
+// each round, twice as long 1,000 deep and three times 5,000 deep. With every
+// step asking, an empty loop takes a third longer. The time limit holds for
+// all of it as before.
+//
+// What the engine allocates between two polls is not held against the frames
+// until the second. So for those steps a script can have its engine's limit in
+// allocations and beside it the frames that fitted before: less than twice the
+// limit together.
 //
 // A script that has filled its engine has nothing left for a frame. It ends at
 // the next poll, also when it has caught the refusal.
-func (e *Engine) framesFit() bool {
+func (e *Engine) frameRoom() int64 {
 	const valueSize = int64(unsafe.Sizeof(lib.TJSValue{}))
 	left := e.left()
 	for address := at[lib.TJSRuntime](e.runtime).Fcurrent_stack_frame; address != 0 && left >= 0; {
@@ -354,7 +377,7 @@ func (e *Engine) framesFit() bool {
 		left -= (int64(code.Farg_count)+int64(code.Fvar_count)+int64(code.Fstack_size))*valueSize +
 			int64(code.Fvar_ref_count)*int64(unsafe.Sizeof(uintptr(0)))
 	}
-	return left >= 0
+	return left
 }
 
 // left returns how many bytes the engine has left for the frames of calls: its
