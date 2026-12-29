@@ -1541,8 +1541,7 @@ func TestANewMainScriptPutsTheTvScriptInDoubt(t *testing.T) {
 			w.wantN(t, "with a new main script", "port tv#1")
 		}
 		w.wantDid(t, "with a new main script", "recheck", "tv")
-		time.Sleep(time.Hour)
-		w.wantDid(t, "with a new main script", "prepare", "port main#2") // no reason for a second opinion
+		w.wantDid(t, "with a new main script", "prepare", "port main#2")
 	})
 	runInSolverWorld(t, "the main one is the same", func(t *testing.T, w *solverWorld) {
 		inTv(t, w)
@@ -1563,7 +1562,8 @@ func TestANewMainScriptPutsTheTvScriptInDoubt(t *testing.T) {
 			w.somebodyFetches()
 			w.wantN(t, "after the files have a main script", "port tv#1")
 			w.wantDid(t, "after a new start", "recheck", "tv")
-			w.wantDid(t, "after a new start", "prepare")
+			time.Sleep(time.Hour)
+			w.wantDid(t, "after a new start", "prepare") // nor is ejs asked for a second opinion
 		})
 	}
 	runInSolverWorld(t, "it was confirmed a moment ago", func(t *testing.T, w *solverWorld) {
