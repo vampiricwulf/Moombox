@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+
+	"github.com/vampiricwulf/Moombox/internal/cipher"
 )
 
 // leftoverLog keeps every line that is logged, with its level.
@@ -175,6 +177,10 @@ func TestNodeLeftovers(t *testing.T) {
 			files: append(slices.Concat(node, players), "cache/Moombox/players/0a1b2c3d-main-01234567.qjs"),
 			left:  append(slices.Clone(players), "cache/Moombox/players/0a1b2c3d-main-01234567.qjs"),
 		},
+		"a file is in the way of the new folder": {
+			files: append(slices.Clone(players), strings.TrimSuffix(newPlace, "/")),
+			left:  append(slices.Clone(players), strings.TrimSuffix(newPlace, "/")),
+		},
 		"somebody else's files among the players": {
 			files: append(slices.Clone(players), newPlace,
 				"temp/yt-cipher/player_cache/"+key+".js.bak",
@@ -244,6 +250,30 @@ func TestNodeLeftovers(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestNodeLeftoversKnowThePlayerCache: the folder that decides about the old players is the
+// one that the player cache creates, below the user's cache folder as the system names it.
+//
+// Mutant: another name for it in removeNodeLeftovers.
+func TestNodeLeftoversKnowThePlayerCache(t *testing.T) {
+	root := leftoverTree(t, []string{"temp/yt-cipher/player_cache/0123456789abcdef.js"})
+	for _, name := range []string{"LocalAppData", "XDG_CACHE_HOME"} { // see os.UserCacheDir
+		t.Setenv(name, filepath.Join(root, "cache"))
+	}
+	log := &leftoverLog{}
+	if _, err := cipher.NewPlayerCache(cipher.CompiledDir(), log); err != nil {
+		t.Fatal(err)
+	}
+	userCacheDir, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	removeNodeLeftovers(userCacheDir, log)
+	want := []string{"cache/Moombox/players/player_cache/", "temp/"}
+	if got := filesBelow(t, root); !slices.Equal(got, want) || len(log.lines) != 0 {
+		t.Errorf("left are %q and not %q; logged %q", got, want, log.lines)
 	}
 }
 

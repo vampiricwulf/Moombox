@@ -19,7 +19,7 @@ import (
 //
 // It must not run before the player cache has been built, which decides where the players
 // are.
-func removeNodeLeftovers(userCacheDir string, log interface {
+func removeNodeLeftovers(userCacheDir string, logger interface {
 	Debug(msg string, args ...any)
 	Info(msg string, args ...any)
 	Warn(msg string, args ...any)
@@ -33,15 +33,15 @@ func removeNodeLeftovers(userCacheDir string, log interface {
 	// Moombox.
 	node := filepath.Join(moombox, "sidecar")
 	if err := removeUnpackedNode(node); err != nil {
-		log.Debug("could not delete the Node.js that an older version has unpacked", "path", node, "error", err)
+		logger.Debug("could not delete the Node.js that an older version has unpacked", "path", node, "error", err)
 	}
 	// The player cache creates this folder. Where it cannot, the players are still in the
 	// temporary one, and in use.
-	if _, err := os.Stat(filepath.Join(moombox, "players", "player_cache")); err != nil {
+	if info, err := os.Stat(filepath.Join(moombox, "players", "player_cache")); err != nil || !info.IsDir() {
 		return
 	}
 	if err := removeOldPlayers(os.TempDir()); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		log.Debug("could not delete the YouTube players that an older version has left in the temporary folder", "error", err)
+		logger.Debug("could not delete the YouTube players that an older version has left in the temporary folder", "error", err)
 	}
 }
 
