@@ -164,7 +164,7 @@ A check is real work: a token for a throwaway binding, or the failed player aske
 |---|---|---|---|
 | Dashboard | YouTube tokens failing | YouTube signatures failing | YouTube helper failing |
 | Terminal | `TOKENS FAILING` | `SIGS FAILING` | `HELPER DOWN` |
-| Terminal, narrow | `POT` | `SIG` | `YT` |
+| Terminal, narrow | `POT` | `SIG` | `HLP` (approved as `YT`, which is the badge for rejected YouTube cookies already) |
 | Webhook title | YouTube Tokens Failing | YouTube Signatures Failing | YouTube Helper Failing |
 | … when it clears | YouTube Tokens Working Again | YouTube Signatures Working Again | YouTube Helper Working Again |
 
