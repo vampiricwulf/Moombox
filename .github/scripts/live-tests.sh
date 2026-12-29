@@ -349,7 +349,7 @@ for g in "${groups[@]}"; do n_pkgs=$((n_pkgs + $(group_entries "$g" | wc -l))); 
 # tokens can wait for a homepage to grow old: until the last age of the list.
 # Whether the list is right, the test itself says.
 aging_s=0
-if [[ ${MOOMBOX_LIVE_TOKENS_AGE:-} =~ ^([0-9]+) ]]; then
+if [[ ${MOOMBOX_LIVE_TOKENS_AGE:-} =~ ([0-9]+)[[:space:]]*$ ]]; then
 	aging_s=$((10#${BASH_REMATCH[1]} * 60))
 fi
 deadline=$(($(date +%s) + n_pkgs * $(duration_s "$timeout") + aging_s + 1800))
