@@ -396,8 +396,9 @@ func (y *refusingYouTube) refuse(w http.ResponseWriter) {
 // ends: there it is the segment that is missing.
 //
 // Mutants: renewRefusedLink not called after ErrQualityLost, or after the player response is
-// read; not telling the maker, or not dropping the finished tokens (the second link has
-// the first token); called for every rebuild (the last row).
+// read; reporting nothing (the second link has the first token), or dropping the caches in
+// place of that or besides (what the maker was told); called for every rebuild (the last
+// row).
 func TestARebuildAfterARefusalGetsANewToken(t *testing.T) {
 	const first, second = "token-for-ACCOUNT-1", "token-for-ACCOUNT-2"
 	anew := []string{"mint ACCOUNT", "link refused", "mint VIDEO", "mint ACCOUNT"}

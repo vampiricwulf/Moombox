@@ -486,7 +486,7 @@ func minterUsable(m gvsTokenMinter) bool {
 // could exhaust the whole window and hand GeneratePoTokenString an
 // already-expired context, killing the re-mint — which is the half this
 // entire recovery path exists for; a stale URL still fetches the same
-// (still-valid-until-expiry) bytes, but a stale/cached token is the exact
+// (still-valid-until-expiry) bytes, but the stale token is the exact
 // credential that just earned the 403. Minting first guarantees it gets a
 // full shot at the budget regardless of how slow the URL half turns out to
 // be; the URL half degrading to "" under a starved remainder is the
