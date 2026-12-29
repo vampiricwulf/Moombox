@@ -52,6 +52,12 @@ const (
 	ByEjs  = "ejs"  // ejs itself
 )
 
+// PlayerFormat numbers what the worker puts around a player before it compiles it, in
+// compilePlayer in internal/jsworker/players.go. It has to change when that text does,
+// and Protocol with it. Moombox keeps compiled players on disk, and one with another
+// number is not there for it.
+const PlayerFormat = 1
+
 // Limit is how long the worker may work on a request, counted from when it
 // begins to. by says who prepares, for OpPrepare. A BotGuard run has two steps,
 // each with half of its time. A request that runs no script has no limit: 0.

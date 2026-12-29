@@ -274,10 +274,11 @@ func TestFetch_200_DifferentSize_RotatesCache(t *testing.T) {
 	}
 }
 
-// TestFetch_200_SameSize_TreatedAsUnchanged — Last-Modified flap defense:
-// 200 with identical Content-Length is treated as unchanged content even
-// when Last-Modified differs.
-func TestFetch_200_SameSize_TreatedAsUnchanged(t *testing.T) {
+// TestFetch_200_SameBody_TreatedAsUnchanged — Last-Modified flap defense:
+// 200 with the cached body is treated as unchanged content even when
+// Last-Modified differs. Another body is a change, also one of the same
+// length.
+func TestFetch_200_SameBody_TreatedAsUnchanged(t *testing.T) {
 	defer usePlayerHTTPClient(t)()
 
 	const body = "// player JS body that does not change"
@@ -294,6 +295,15 @@ func TestFetch_200_SameSize_TreatedAsUnchanged(t *testing.T) {
 		t.Fatalf("first Fetch: %v", err)
 	}
 
+	// A sig spec beside it, refreshed with the rest.
+	if err := pc.PutSigSpec(fs.URL(), 3, []int{2, 0, 1}); err != nil {
+		t.Fatalf("PutSigSpec: %v", err)
+	}
+	old := time.Now().Add(-1 * time.Hour)
+	if err := os.Chtimes(pc.FilePathSigSpec(fs.URL()), old, old); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+
 	// Server flaps Last-Modified (CDN edge inconsistency) but content is
 	// byte-identical.
 	fs.Set(body, "Thu, 02 Jan 2025 00:00:00 GMT", "")
@@ -303,10 +313,13 @@ func TestFetch_200_SameSize_TreatedAsUnchanged(t *testing.T) {
 		t.Fatalf("flap Fetch: %v", err)
 	}
 	if changed {
-		t.Errorf("Last-Modified flap with identical size: want Changed=false, got true")
+		t.Errorf("Last-Modified flap with identical body: want Changed=false, got true")
 	}
 	if js != body {
 		t.Errorf("flap body: want %q got %q", body, js)
+	}
+	if info, err := os.Stat(pc.FilePathSigSpec(fs.URL())); err != nil || !info.ModTime().After(old.Add(30*time.Minute)) {
+		t.Errorf("flap: the sig spec's mtime should be refreshed with the player's (stat err = %v)", err)
 	}
 
 	// Meta should still update so the next conditional GET uses the
@@ -314,6 +327,13 @@ func TestFetch_200_SameSize_TreatedAsUnchanged(t *testing.T) {
 	meta := pc.readMeta(fs.URL())
 	if meta.LastModified != "Thu, 02 Jan 2025 00:00:00 GMT" {
 		t.Errorf("flap meta.LastModified: got %q want updated", meta.LastModified)
+	}
+
+	other := strings.Replace(body, "not", "now", 1)
+	fs.Set(other, "Fri, 03 Jan 2025 00:00:00 GMT", "")
+	js, changed, err = pc.Fetch(context.Background(), fs.URL())
+	if err != nil || !changed || js != other {
+		t.Errorf("another body of the same length: got %q, Changed=%t, %v, want %q and Changed=true", js, changed, err, other)
 	}
 }
 

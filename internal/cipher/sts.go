@@ -126,11 +126,9 @@ func (sc *StsCache) runInflight(ctx context.Context, entry *stsInflight, key str
 // fetchAndExtract runs the cache miss path: download (via PlayerCache) +
 // regex-scan for the signature timestamp.
 func (sc *StsCache) fetchAndExtract(ctx context.Context, playerCache *PlayerCache, playerURL string) (string, error) {
-	// STS extraction doesn't care about the changed flag: the StsCache is
-	// keyed on player and gets explicitly invalidated by the cipher solver
-	// (InvalidateKey, see InvalidateSolver). When Fetch returns changed=true
-	// here, the upstream caller (compileSolver / PlayerJS) will have already
-	// invalidated derivative state via dropSolverData.
+	// STS extraction doesn't care about the changed flag: what was made from
+	// the old body, an entry here included, went before Fetch returned
+	// (GojaResolver.bodyChanged).
 	playerJS, _, err := playerCache.Fetch(ctx, playerURL)
 	if err != nil {
 		return "", fmt.Errorf("fetch player for STS: %w", err)
@@ -145,7 +143,8 @@ func (sc *StsCache) fetchAndExtract(ctx context.Context, playerCache *PlayerCach
 // InvalidateKey drops the cached STS for a single player. Called from
 // Solver.InvalidateSolver so that re-fetching the player script also gets
 // a fresh signatureTimestamp — a stale STS paired with a freshly compiled
-// solver can produce a 403/loop cycle (see audit cipher.md C2).
+// solver can produce a 403/loop cycle (see audit cipher.md C2) — and when a
+// fetch finds that the script has changed (GojaResolver.bodyChanged).
 func (sc *StsCache) InvalidateKey(key string) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
