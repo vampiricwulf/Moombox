@@ -119,7 +119,7 @@ A page or player number is only good for the worker that gave it out.
 
 **Interpreter rule.** The check that decides which script may be fetched and run is ported whole: eight exact hosts, a static `.js` path, no redirects, a rebuilt challenge. Inline script was accepted only from `att/get`, so that exception goes. There is one copy of the host list, in a package that both `internal/youtube` and the token maker can import.
 
-**Routes (call).** `GenerateIT` first. The other route takes over when the current one answers with an error or without a token, and when a link that is at least 30 s old is refused within 10 min after it got its token, if that token came by the current route; it then stays until it is refused itself. A report names the refused token, so a refusal of one from before the change does not count. So Moombox keeps working if YouTube closes either route. Each route needs its own BotGuard run, because `att/log` binds the answer to the page's challenge.
+**Routes (call).** `GenerateIT` first. The other route takes over when the current one answers with an error or without a token, and when a link that is at least 30 s old is refused within 5 min after it got its token, if that token came by the current route; it then stays until it is refused itself. A report names the refused token, so a refusal of one from before the change does not count. So Moombox keeps working if YouTube closes either route. Each route needs its own BotGuard run, because `att/log` binds the answer to the page's challenge.
 
 ### Signatures and `n`
 
