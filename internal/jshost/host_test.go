@@ -169,6 +169,15 @@ func (b *bench) call(ctx context.Context, r request) *call {
 	return c
 }
 
+func (c *call) isOver() bool {
+	select {
+	case <-c.over:
+		return true
+	default:
+		return false
+	}
+}
+
 // mustEnd waits until the caller has its answer and checks what it is, and when it came.
 func (c *call) mustEnd(what string, at time.Duration, want error) {
 	c.b.t.Helper()
@@ -688,29 +697,63 @@ func TestAnOutageDoesNotLockItselfIn(t *testing.T) {
 		synctest.Sleep(30 * second)
 		b.call(within(t, 5*second), solve).mustEnd("the caller that asks", b.now(), jshost.ErrUnavailable)
 		synctest.Sleep(3 * second)
-		if !b.Running() || b.CanStart() {
-			t.Errorf("a worker runs: %v, and there is no outage: %v, want it to last until an answer", b.Running(), b.CanStart())
-		}
 		b.call(within(t, 5*second), solve).mustEnd("the caller after that", b.now(), nil)
-		if !b.CanStart() {
-			t.Error("the outage goes on after an answer")
-		}
 	})
 }
 
-// A worker that nobody uses says nothing about the outage, and goes like any other.
+// CanStart is false exactly while the host turns away whoever has no time to wait. Others
+// ask it for callers that the host does not see: those who wait for the work of another.
+func TestCanStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		exits := behaviour{Exits: true}
+		b := newBench(t, exits, exits, behaviour{Hello: second, Takes: 5 * second, Dies: wire.OpOpenPage}, exits)
+		check := func(when string, want bool) {
+			t.Helper()
+			if got := b.CanStart(); got != want {
+				t.Errorf("%s CanStart gives %v, want %v", when, got, want)
+			}
+			if stays := !b.call(within(t, 59*second), solve).isOver(); stays != want {
+				t.Errorf("%s a caller that has 59 s is not turned away: %v, want %v", when, stays, want)
+			}
+		}
+		if !b.CanStart() {
+			t.Error("before the first start CanStart gives false")
+		}
+		waits := b.call(t.Context(), openPage)
+		check("between two starts", false)
+		synctest.Sleep(second)
+		check("before the worker says hello", false)
+		synctest.Sleep(second)
+		check("when it has not answered yet", true)
+		synctest.Sleep(5 * second)
+		check("when it has ended without an answer", false)
+
+		// To the outage that worker was one of the others.
+		waits.mustEnd("the caller without a deadline", 60*second, jshost.ErrUnavailable)
+		half := second / 2
+		b.mustHaveStarted(0, 0, half, 15*half, 19*half, 27*half, 43*half, 75*half)
+	})
+}
+
+// A worker that nobody uses says nothing about the outage, and is let go like any other.
 func TestAWorkerThatWasStartedForNobody(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := newBench(t, behaviour{Exits: true}, behaviour{Exits: true}, behaviour{Hello: second}, behaviour{})
+		b := newBench(t, behaviour{Exits: true}, behaviour{Exits: true}, behaviour{Hello: second, Stays: true}, behaviour{})
 		b.call(within(t, 5*second), openPage).mustEnd("the first caller", 0, jshost.ErrUnavailable)
 		synctest.Sleep(second)
 		b.call(within(t, 5*second), openPage).mustEnd("the second caller", second, jshost.ErrUnavailable)
-		b.mustGoAt(32 * second)
-		if b.CanStart() {
-			t.Error("the outage has ended without an answer")
+		synctest.Sleep(30 * second)
+		if !b.CanStart() {
+			t.Error("CanStart gives false while a worker is there")
 		}
-		b.call(t.Context(), openPage).mustEnd("a caller that can wait", 32*second, nil)
-		b.mustHaveStarted(0, 0, second, 32*second)
+		synctest.Sleep(2 * second)
+		if b.CanStart() {
+			t.Error("CanStart gives true when the worker has been let go, and the outage has not ended")
+		}
+		b.call(within(t, 5*second), openPage).mustEnd("a caller that cannot wait for the next one", 33*second, jshost.ErrUnavailable)
+		b.mustGoAt(37 * second)
+		b.call(t.Context(), openPage).mustEnd("a caller that can", 37*second, nil)
+		b.mustHaveStarted(0, 0, second, 37*second)
 	})
 }
 
@@ -718,12 +761,12 @@ func TestAnAnswerEndsAnOutage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t, behaviour{Exits: true}, behaviour{Exits: true}, behaviour{Dies: wire.OpSolve}, behaviour{Exits: true}, behaviour{})
 		b.call(t.Context(), openPage).mustEnd("a page", second/2, nil)
-		if !b.CanStart() {
-			t.Error("the outage goes on after an answer")
-		}
 		// This worker has answered, and the next death is the first of a row again. So
 		// neither of them has anybody wait.
 		b.call(t.Context(), solve).mustEnd("solving", second/2, jshost.ErrGone)
+		if !b.CanStart() {
+			t.Error("the outage goes on after an answer")
+		}
 		b.call(within(t, 5*second), openPage).mustEnd("a page after two deaths", second/2, nil)
 		if !b.CanStart() {
 			t.Error("two deaths with an answer between them count as an outage")
@@ -874,8 +917,9 @@ func TestAfterTheHold(t *testing.T) {
 		b.mustHaveStarted(0, 150*second, 151*second, 152*second, 154*second, 158*second, 166*second, 182*second)
 		synctest.Sleep(20 * second)
 		b.call(t.Context(), openPage).mustEnd("the caller that starts the right one", b.now(), jshost.ErrUnavailable)
-		if !b.Running() || !b.CanStart() {
-			t.Errorf("a worker of this release runs: %v, and there is no outage: %v, want both", b.Running(), b.CanStart())
+		b.mustGoAt(b.now() + 30*second) // nobody has asked it for anything
+		if !b.CanStart() {
+			t.Error("the outage goes on after a worker of this release")
 		}
 		b.mustAsk(openPage)
 		mustBeCalm(t, &b.log, "INFO")

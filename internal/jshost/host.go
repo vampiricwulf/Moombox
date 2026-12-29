@@ -139,11 +139,13 @@ func (h *Host) SolvePlayer(ctx context.Context, player string, sigs, ns []string
 }
 
 // CanStart reports whether a request finds a worker, as far as anybody knows. It is
-// false only during an outage, so it is true when no worker runs because none is needed.
+// false exactly while a caller without the time to wait would get ErrUnavailable: during
+// an outage, unless a worker is there that takes requests. So it is true when no worker
+// runs because none is needed.
 func (h *Host) CanStart() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return !h.trouble.outage(time.Now())
+	return h.worker.serves() || !h.trouble.outage(time.Now())
 }
 
 // Running reports whether there is a worker, from its start until its process has ended.
