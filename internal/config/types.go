@@ -44,8 +44,9 @@ type MoomboxConfig struct {
 	// without the log nothing said so.
 	NormalizedOnLoad []string `toml:"-" json:"-"`
 	// IgnoredOnLoad lists the retired keys (retiredKeys) the file still
-	// carries. Nothing reads them; boot logs each one, and the next save
-	// leaves them out of the file.
+	// carries with a value that Moombox did not write there itself. Nothing
+	// reads them; boot logs each one, and the next save leaves every retired
+	// key out of the file.
 	IgnoredOnLoad []string `toml:"-" json:"-"`
 	// UnknownOnLoad lists the keys the file holds that nothing reads and that
 	// are neither legacy nor retired (unknownKeysIn): a misspelt key or

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,9 +10,9 @@ import (
 )
 
 // An older config.toml may hold keys that nothing reads any more. Load records
-// them so that boot can say they are ignored, whatever values they hold, and
-// the next save leaves them out of the file, with a section that held nothing
-// else.
+// those that somebody has set, so that boot can say they are ignored, whatever
+// they are set to, and the next save leaves them out of the file, with a
+// section that held nothing else.
 //
 // Mutants: retiredKeysIn returning nothing (the keys go unreported); any one
 // name taken off retiredKeys (reported as unknown instead); a retired key back
@@ -30,7 +31,7 @@ use_sidecar = false
 [memory]
 go_soft_limit_mb = 300
 sidecar_soft_limit_mb = 600
-sidecar_hard_limit_mb = 512
+sidecar_hard_limit_mb = 500
 
 [connectivity]
 `
@@ -74,6 +75,48 @@ sidecar_hard_limit_mb = 512
 	if again.Downloader.SegmentWorkers != 4 || again.Memory.GoSoftLimitMB != 300 {
 		t.Errorf("segment_workers = %d and go_soft_limit_mb = %d after the save, want 4 and 300: the keys beside the retired ones must stay",
 			again.Downloader.SegmentWorkers, again.Memory.GoSoftLimitMB)
+	}
+}
+
+// Every file that an older version saved holds all the keys of that version, with
+// its defaults where nobody has changed them. A value that Moombox itself wrote is
+// nobody's choice, so its key is passed over without a word. Any other value is
+// named, one of the wrong type too. Moombox never wrote a po_token by itself, so an
+// empty one is somebody's doing as well.
+//
+// Mutants: the value not looked at (the untouched rows name all three keys); only
+// the last defaults taken for Moombox's own (the row of 2.6.20); one list of values
+// for both limits (the row of the swapped ones); the limits written as int, which
+// TOML does not decode to (every untouched row).
+func TestARetiredKeyThatNobodyChangedIsPassedOver(t *testing.T) {
+	const useSidecar, soft, hard = "bgutils.use_sidecar", "memory.sidecar_soft_limit_mb", "memory.sidecar_hard_limit_mb"
+	saved := func(useSidecar string, soft, hard int) string {
+		return fmt.Sprintf("[bgutils]\nuse_sidecar = %s\n\n[memory]\nsidecar_soft_limit_mb = %d\nsidecar_hard_limit_mb = %d\n", useSidecar, soft, hard)
+	}
+	for _, tc := range []struct {
+		name, body string
+		want       []string
+	}{
+		{"untouched", saved("true", 200, 512), nil},
+		{"untouched since 2.6.20", saved("true", 100, 256), nil},
+		{"the switch changed", saved("false", 200, 512), []string{useSidecar}},
+		{"the soft limit changed", saved("true", 300, 512), []string{soft}},
+		{"the hard limit changed", saved("true", 200, 1024), []string{hard}},
+		{"the soft limit untouched, the others changed", saved("false", 200, 1024), []string{useSidecar, hard}},
+		{"the limits swapped", saved("true", 512, 200), []string{soft, hard}},
+		{"a limit switched off", saved("true", 0, 512), []string{soft}},
+		{"a text for the switch", saved(`"yes"`, 200, 512), []string{useSidecar}},
+		{"empty texts", "[downloader]\npo_token = \"\"\nvisitor_data = \"\"\n", []string{"downloader.po_token", "downloader.visitor_data"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := loadBody(t, tc.body)
+			if !slices.Equal(cfg.IgnoredOnLoad, tc.want) {
+				t.Errorf("IgnoredOnLoad = %q, want %q", cfg.IgnoredOnLoad, tc.want)
+			}
+			if len(cfg.UnknownOnLoad) != 0 || len(cfg.NormalizedOnLoad) != 0 {
+				t.Errorf("reported in another list: unknown %q, corrected %q", cfg.UnknownOnLoad, cfg.NormalizedOnLoad)
+			}
+		})
 	}
 }
 

@@ -380,14 +380,28 @@ func loadFromFile(path string) (*MoomboxConfig, error) {
 // accepted and saved as a "manual PO token override" that no code path ever
 // consulted; Moombox makes the tokens itself, and a pasted one would expire
 // within hours anyway.
-var retiredKeys = map[string][]string{
-	"bgutils":    {"use_sidecar"},
-	"downloader": {"po_token", "visitor_data"},
-	"memory":     {"sidecar_soft_limit_mb", "sidecar_hard_limit_mb"},
+var retiredKeys = map[string][]retiredKey{
+	"bgutils":    {{"use_sidecar", []any{true}}},
+	"downloader": {{"po_token", nil}, {"visitor_data", nil}},
+	"memory": { // 100 and 256 were the defaults of 2.6.20
+		{"sidecar_soft_limit_mb", []any{int64(200), int64(100)}},
+		{"sidecar_hard_limit_mb", []any{int64(512), int64(256)}},
+	},
+}
+
+// retiredKey is one of retiredKeys. written holds the values that Moombox itself
+// put into the files it saved, as TOML decodes them: the default of every release
+// that had the key. A file holds one of them without anybody's doing, so nothing is
+// said about it. Any other value is somebody's choice that has lost its effect, and
+// is named. A key that Moombox never wrote by itself has none and is always named.
+type retiredKey struct {
+	name    string
+	written []any
 }
 
 // retiredKeysIn returns the retiredKeys present in raw as "section.key",
-// sorted by section then in retiredKeys order.
+// sorted by section then in retiredKeys order, without those that hold a value
+// Moombox itself wrote.
 func retiredKeysIn(raw map[string]any) []string {
 	var found []string
 	for _, section := range slices.Sorted(maps.Keys(retiredKeys)) {
@@ -396,8 +410,8 @@ func retiredKeysIn(raw map[string]any) []string {
 			continue
 		}
 		for _, key := range retiredKeys[section] {
-			if _, ok := table[key]; ok {
-				found = append(found, section+"."+key)
+			if v, ok := table[key.name]; ok && !slices.Contains(key.written, v) {
+				found = append(found, section+"."+key.name)
 			}
 		}
 	}
@@ -408,7 +422,7 @@ func retiredKeysIn(raw map[string]any) []string {
 // decode does not take and that are not mistakes: the ones migrateOldFormat
 // reads from the raw map (the flat top-level keys, [tasklist], [auto_cookies],
 // the [downloader] keys that moved), the ones dropped from the struct without
-// a migration, and retiredKeys, which are reported on their own list. They are
+// a migration, and retiredKeys, which have a list of their own. They are
 // never "unknown". A key migrateOldFormat starts reading, and a key removed
 // from the struct after a release carried it, must be added here;
 // TestLegacyKeysAreNotReportedUnknown holds every one of them.
@@ -430,9 +444,9 @@ var legacyKeys = func() map[string]bool {
 	} {
 		keys[k] = true
 	}
-	for section, names := range retiredKeys {
-		for _, name := range names {
-			keys[section+"."+name] = true
+	for section, retired := range retiredKeys {
+		for _, key := range retired {
+			keys[section+"."+key.name] = true
 		}
 	}
 	return keys

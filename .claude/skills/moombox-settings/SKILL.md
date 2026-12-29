@@ -81,7 +81,7 @@ Some keys are deliberately `config.toml`-only: no Settings row in either UI, abs
 ### 9. Config Migration (if renaming/moving)
 `internal/config/config.go` → `migrateOldFormat()` — Non-destructive: only applies when new section doesn't exist. Converts legacy field to current location.
 - Add every key the migration reads from the raw map to `legacyKeys` (same file). A key in the file that the struct does not decode and `legacyKeys` does not name is logged at boot as not recognised (`UnknownOnLoad`); `TestLegacyKeysAreNotReportedUnknown` holds every entry.
-- Removing a released key without a migration: add it to `legacyKeys` too (silent), or to `retiredKeys` when the operator should be told it is no longer used.
+- Removing a released key without a migration: add it to `legacyKeys` too (silent), or to `retiredKeys` when the operator should be told it is no longer used. There, give it the default of every release that had it (look through the tags): every saved file holds one, and only another value is worth a word.
 
 ### 10. Docs site reference
 Every key has one heading on the GitHub Pages site, under `docs-site/docs/configuration/`, written as its dotted path in backticks (`### `downloader.segment_workers``; arrays of tables take `[]`: `### `channels[].archive_slots``). Give its default, range, when it takes effect and where it sits in each UI, then what it does. `TestSettingsReferenceCoversEveryConfigKey` (`internal/docs/settings_reference_test.go`) fails when a key has no heading, a heading names a key that is gone, or a key is documented twice — so a rename moves the heading too. Format: `docs-site/CONTRIBUTING-DOCS.md`.

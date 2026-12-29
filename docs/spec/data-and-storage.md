@@ -604,13 +604,16 @@ value `Validate` rejects back to its default; the issues `Validate` found first 
 `NormalizedOnLoad` (`internal/config/types.go`) and boot logs one Warn per issue. The default is what
 the next save writes, so without the line a hand-edited value disappeared from the file unexplained.
 
-**Retired keys are ignored, and said so.** `retiredKeys` (`internal/config/config.go`) lists keys an
+**Retired keys are ignored, and a changed one is named.** `retiredKeys` (`internal/config/config.go`) lists keys an
 older file may still hold that nothing reads — today `bgutils.use_sidecar`, `memory.sidecar_soft_limit_mb`
 and `memory.sidecar_hard_limit_mb`, the switch and the memory limits of a helper that the script worker
 replaces, and `downloader.po_token` and `downloader.visitor_data`, which were saved as a "manual PO token
-override" no code path ever consulted. `loadFromFile` records the ones present in `IgnoredOnLoad`, boot
-logs one Warn per key, and the next save leaves them out of the file. An empty `[bgutils]`, as the Docker
-image once seeded it, is a known old section (`legacyKeys`) and logs nothing.
+override" no code path ever consulted. `loadFromFile` records in `IgnoredOnLoad` those that somebody has
+set, boot logs one Warn for each, and the next save leaves all of them out of the file. A key counts as
+set unless it holds a value that Moombox itself wrote: each entry of `retiredKeys` carries the default of
+every release that had the key, and a file saved by such a release holds it without anybody's doing. An
+empty `[bgutils]`, as the Docker image once seeded it, is a known old section (`legacyKeys`) and logs
+nothing.
 
 **Unknown keys are ignored, and said so.** A key the file holds that nothing reads (a misspelt key or
 section, or a key under the wrong section) leaves its setting on the default. `loadFromFile` keeps the
