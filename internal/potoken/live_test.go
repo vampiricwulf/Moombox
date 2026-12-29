@@ -64,7 +64,7 @@ func TestLiveTokensAreAccepted(t *testing.T) {
 			t.Fatal("MOOMBOX_LIVE_TOKENS is not the number of tokens for each route")
 		}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 9*time.Minute) // go test ends it after ten, and does not say why
 	defer cancel()
 
 	log := &liveLog{}
@@ -165,16 +165,15 @@ func (c *liveCheck) run(ctx context.Context) error {
 	c.log.add("the link's n is solved by: %s", by)
 	// While the link is new, it has to work without a token. If it does not, something else
 	// is wrong with it, and the rest would only seem to be about tokens.
-	works := false
-	if age := time.Since(issued); age < servesAll {
-		status, err := c.video.ask(ctx, "")
-		if err != nil || status != http.StatusOK {
-			return fmt.Errorf("no link that needs a token: after %d s it is refused already: %s", age/time.Second, answer(status, err))
-		}
+	status, err := c.video.ask(ctx, "")
+	works, age := status == http.StatusOK, time.Since(issued) // the first answer can take a while
+	switch {
+	case works:
 		c.log.add("without a token after %d s: served", age/time.Second)
-		works = true
-	} else {
-		c.log.add("the link was too old by then to try it without a token before YouTube looks")
+	case age < servesAll:
+		return fmt.Errorf("no link that needs a token: after %d s it is refused already: %s", age/time.Second, answer(status, err))
+	default:
+		c.log.add("the link was too old by then to see whether it works at first, without a token")
 	}
 
 	first := tries[0].token
@@ -205,7 +204,7 @@ func (c *liveCheck) run(ctx context.Context) error {
 		c.log.add("%s: %v", try.name, try.got)
 	}
 	if !works { // so nobody can say whether it is the tokens or the link
-		return errors.New("no link that needs a token: nothing is served, and it was too old already to try it without a token")
+		return errors.New("no link that needs a token: nothing is served, and it was too old by then to see whether it works at first")
 	}
 	c.judge(tries)
 	return nil
@@ -543,9 +542,10 @@ func TestTheLiveCheckSaysWhatIsWrong(t *testing.T) {
 		"a slow PC": {func(w *world, _ *madeUpVideo) { w.host.takes["run"] = 9 * time.Second }, "", nil},
 		"a slow PC, and YouTube refuses all": {func(w *world, v *madeUpVideo) {
 			w.host.takes["run"], v.refuses = 9*time.Second, "token"
-		}, "no link that needs a token: nothing is served, and it was too old already to try it without a token", nil},
-		"a link without a token": {func(_ *world, v *madeUpVideo) { v.late = 200 }, "", withoutToken},
-		"no answer without one":  {func(_ *world, v *madeUpVideo) { v.late = 0 }, "", withoutToken},
+		}, "no link that needs a token: nothing is served, and it was too old by then to see whether it works at first", nil},
+		"YouTube takes its time at first": {func(_ *world, v *madeUpVideo) { v.slow = 45 * time.Second }, "", nil},
+		"a link without a token":          {func(_ *world, v *madeUpVideo) { v.late = 200 }, "", withoutToken},
+		"no answer without one":           {func(_ *world, v *madeUpVideo) { v.late = 0 }, "", withoutToken},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inWorld(t, func(t *testing.T, w *world) {
@@ -621,6 +621,7 @@ type madeUpVideo struct {
 	longer          string        // tokens that are made from something with this in it are too long
 	refuses         string        // and these are refused
 	from            time.Duration // when the link is this old
+	slow            time.Duration // how long the first answer takes
 }
 
 func (v *madeUpVideo) MakeToken(ctx context.Context, p jshost.PageID, integrityToken, binding string) (string, error) {
@@ -645,6 +646,8 @@ func (v *madeUpVideo) watch(context.Context) (liveLink, error) {
 func (v *madeUpVideo) solve(context.Context) (by string, err error) { return "nobody", v.solves }
 
 func (v *madeUpVideo) ask(_ context.Context, token string) (status int, err error) {
+	time.Sleep(v.slow)
+	v.slow = 0
 	if time.Since(v.issued) < 45*time.Second {
 		return v.early, nil
 	}
