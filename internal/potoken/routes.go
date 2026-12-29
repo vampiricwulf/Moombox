@@ -94,16 +94,17 @@ func (r route) binding(d *homepage) json.RawMessage {
 // exchange gets an integrity token for BotGuard's answer. life is how long it is good. Every
 // error is a *routeError.
 //
-// The first route that a mint tries gets at most half of the time that the caller has left.
-// If it never answers, the other one still has its turn. Otherwise callers with little time
-// would fail one after the other, and none of them would find the route that works.
+// The first route that a mint tries gets at most half of the time that the caller has left,
+// unless the other one cannot be taken anyway. If it never answers, the other one still has
+// its turn. Otherwise callers with little time would fail one after the other, and none of
+// them would find the route that works.
 func (m *Maker) exchange(ctx context.Context, r route, first bool, d *homepage, answer string) (token string, life time.Duration, err error) {
 	ask, read := askGenerateIT(answer), readGenerateIT
 	if r == attLog {
 		ask, read = askAttLog(d, answer), readAttLog
 	}
 	ask.time, ask.size = exchangeTime, exchangeSize
-	if end, ok := ctx.Deadline(); ok && first {
+	if end, ok := ctx.Deadline(); ok && first && m.canTake(r.other(), d) {
 		ask.time = min(ask.time, time.Until(end)/2)
 	}
 	body, err := m.fetch(ctx, ask)

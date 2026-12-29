@@ -151,6 +151,22 @@ func TestTheTimeOfTheFirstRoute(t *testing.T) {
 			})
 		}
 	}
+	t.Run("there is no other one", func(t *testing.T) {
+		inWorld(t, func(t *testing.T, w *world) {
+			w.wantToken(t, "the first mint", "video", false)
+			w.web.instead["homepage"] = status(500)
+			w.sleep(3 * time.Hour) // so the challenge is too old for att/log
+			w.host.takes, w.web.did = nil, nil
+			w.web.takes = map[string]time.Duration{"GenerateIT": 6 * time.Second}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			start := time.Now()
+			if _, err := w.maker.Mint(ctx, "video", true); err != nil || time.Since(start) != 6*time.Second {
+				t.Errorf("Mint gives %v after %v, want a token after 6 s", err, time.Since(start))
+			}
+			w.wantWeb(t, "the mint", "homepage", "GenerateIT")
+		})
+	})
 	t.Run("both never answer", func(t *testing.T) {
 		inWorld(t, func(t *testing.T, w *world) {
 			w.wantToken(t, "the first mint", "video", false)
