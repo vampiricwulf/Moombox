@@ -455,8 +455,8 @@ has gone, **Resume** keeps what was already recorded and continues, for example
 with a stream that still runs. **Reinitialize** discards it and starts over, so
 use that only if nothing was recorded (see [Jobs](jobs.md#error)).
 
-If the helper cannot be started at all, a download first waits up to a minute
-for it. The job's log says which path it took and why.
+If the helper cannot be started at all, a download first waits for it, for a
+minute or a little more. The job's log says which path it took and why.
 
 What you can do about a warning that stays is in
 [Troubleshooting](../help/troubleshooting.md#youtube-tokens-or-signatures-are-failing).

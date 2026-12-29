@@ -1016,6 +1016,10 @@ func (d *SegmentDownloader) getBaseURL() string {
 	return d.opts.BaseURL
 }
 
+// BaseURL reports the URL that this downloader fetches from at the moment (see
+// getBaseURL). The worker reads there when a link that was refused expires.
+func (d *SegmentDownloader) BaseURL() string { return d.getBaseURL() }
+
 // refreshCredentials asks the owner for fresh download credentials and
 // installs whatever it returns. Returns true when a refresh actually ran and
 // installed at least one value. Cooldown-gated: a 403 burst can call this on

@@ -410,6 +410,9 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		if solver != nil {
 			origURL := originalBaseURLs[videoStream.Itag]
 			result.VideoDownloader.OnCipherFailure = func() string {
+				if liveLinkOver(job, result.VideoDownloader, "DASH video") {
+					return "" // the rebuild gets another link: an n solved in this one helps nobody
+				}
 				invalidate403Caches(job, videoInfo.DashPlayerURL(), players, potProvider, "DASH video")
 				if videoInfo.DashPlayerURL() == "" {
 					return ""
@@ -448,6 +451,9 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		if solver != nil {
 			origURL := originalBaseURLs[audioStream.Itag]
 			result.AudioDownloader.OnCipherFailure = func() string {
+				if liveLinkOver(job, result.AudioDownloader, "DASH audio") {
+					return ""
+				}
 				invalidate403Caches(job, videoInfo.DashPlayerURL(), players, potProvider, "DASH audio")
 				if videoInfo.DashPlayerURL() == "" {
 					return ""

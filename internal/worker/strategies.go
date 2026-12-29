@@ -301,10 +301,40 @@ type DownloadResult struct {
 	LiveEdgeReason string
 }
 
+// liveLinkOver reports whether the link that d has, and that YouTube has just
+// refused, has merely come to its end (refusedAtExpiry). Whoever answers a refusal
+// in a live capture asks this first. A recording of many hours gets there about
+// every six, and its link is renewed then like any refused one. But nothing else
+// is stale: the finished tokens, what they were made from and the player are as
+// good as before, for this recording and for all others. So is the visitor
+// session, and the renewal needs that one: a link from another session does not go
+// with the token that the download has (renewGvsCredentials).
+//
+// A link that does not say when it expires counts as refused. YouTube's live links
+// all say it, so nothing is known about such a one, and the two mistakes differ: an
+// end that is reported costs every other job a new token, while a refused token
+// that is not reported would go into one new link after the other.
+//
+// A link that says it can be judged wrongly too, if its token is refused in its
+// last half hour. That happens once: the new link gets the same token, but it has
+// hours left, so its refusal is reported.
+func liveLinkOver(job *JobContext, d *engine.SegmentDownloader, tag string) bool {
+	link, now := d.BaseURL(), time.Now()
+	over, _ := refusedAtExpiry(link, now)
+	if over {
+		exp, _ := formatURLExpiry(link)
+		job.Logger.Info("[POT] "+tag+": the link has come to its end — it is renewed, and everything else stays",
+			"jobID", job.Job.ID, "expiresIn", exp.Sub(now).Round(time.Second).String())
+	}
+	return over
+}
+
 // invalidate403Caches clears cipher solver state, POT caches, and visitor data
 // after a 403 burst. Cipher rotation and POT expiry both surface as 403 from
 // segment fetches; without distinguishing signal, invalidate everything that
-// could be stale and let the next manifest refresh repopulate.
+// could be stale and let the next manifest refresh repopulate. Only the end of a
+// link can be told apart, and then nothing here is stale: callers ask liveLinkOver
+// first.
 //
 // The POT half is the report of the refused link
 // (bgutils.PotProvider.LinkRefused): no finished token stays, and what the last
@@ -532,6 +562,10 @@ func minterUsable(m gvsTokenMinter) bool {
 // Never returns an error: a failed refresh yields empty strings, the engine
 // keeps its existing credentials, and the download fails the same way it
 // would have without this callback.
+//
+// This is for a link that was refused before its end. At its end a link is
+// renewed as it would have been shortly before (renewGvsCredentials with
+// recovering false; liveLinkOver decides).
 func refreshGvsCredentials(
 	ctx context.Context,
 	job *JobContext,
@@ -548,16 +582,17 @@ func refreshGvsCredentials(
 
 // renewGvsCredentials is refreshGvsCredentials, and the live downloaders'
 // proactive renewal before their URL expires (liveURLRenewal, audit G48) when
-// recovering is false. A renewal recovers from nothing — no segment was
-// refused — so it skips invalidate403Caches: it has no refused link to report,
-// and the shared cipher solver, the POT caches and the session's visitor data
-// are all still good. Dropping them would cost a player-JS recompile for the
-// sibling downloader for nothing (the cost the verifier of yt-live-5 named),
-// and, for a token bound to the visitor session, hand the re-extraction a
-// session of its own, whose URL the binding guard below then refuses to
-// install — leaving the renewal a token alone and the URL to expire after all.
-// The token is still re-minted fresh (bypassCache), as yt-dlp mints each
-// re-extraction's own.
+// recovering is false, or the same renewal come late, when the URL was refused
+// at its end (liveLinkOver). A renewal recovers from nothing — no segment was
+// refused, or only for the URL's age — so it skips invalidate403Caches: it has
+// no refused link to report, and the shared cipher solver, the POT caches and
+// the session's visitor data are all still good. Dropping them would cost a
+// player-JS recompile for the sibling downloader for nothing (the cost the
+// verifier of yt-live-5 named), and, for a token bound to the visitor session,
+// hand the re-extraction a session of its own, whose URL the binding guard below
+// then refuses to install — leaving the renewal a token alone and the URL to
+// expire after all. The token is still re-minted fresh (bypassCache), as yt-dlp
+// mints each re-extraction's own.
 func renewGvsCredentials(
 	ctx context.Context,
 	job *JobContext,

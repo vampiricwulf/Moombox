@@ -1509,9 +1509,14 @@ func qualityChangeQuiet(waiting bool, sinceLastSeg time.Duration) time.Duration 
 // fire once for a download, so they miss a second refusal. And the engine leaves
 // them alone when the answer to a DASH segment names the token, because they
 // drop the cipher solver as well, which is not at fault then.
+//
+// A link that has merely come to its end (liveLinkOver) is not reported. The
+// rebuild renews it all the same, and takes the finished token for the new one.
 func (o *DownloadOrchestrator) renewRefusedLink(jobCtx *JobContext, stopped *DownloadResult) {
-	refused := func(d *engine.SegmentDownloader) bool { return d != nil && d.StoppedOnRefusal() }
-	if refused(stopped.VideoDownloader) || refused(stopped.AudioDownloader) {
+	refused := func(d *engine.SegmentDownloader, stream string) bool {
+		return d != nil && d.StoppedOnRefusal() && !liveLinkOver(jobCtx, d, "live capture, "+stream)
+	}
+	if refused(stopped.VideoDownloader, "video") || refused(stopped.AudioDownloader, "audio") {
 		reportRefusedLink(jobCtx, o.potProvider, "the link of a live capture")
 	}
 }

@@ -221,7 +221,9 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 				tag = "HLS audio"
 			}
 			d.OnCipherFailure = func() string {
-				invalidate403Caches(job, videoInfo.HlsPlayerURL(), players, potProvider, tag)
+				if !liveLinkOver(job, d, tag) {
+					invalidate403Caches(job, videoInfo.HlsPlayerURL(), players, potProvider, tag)
+				}
 				return ""
 			}
 		}

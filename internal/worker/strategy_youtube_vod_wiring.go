@@ -26,7 +26,8 @@ func vodStreamID(videoID string, f *youtube.Format) string {
 }
 
 // vodRefusalExpiryMargin is how close to the expiry a refused URL states
-// (formatURLExpiry) the refusal must come to be read as that expiry. A
+// (formatURLExpiry) the refusal must come to be read as that expiry, for a
+// whole file and for the link of a live capture (refusedAtExpiry). A
 // googlevideo URL lives about six hours and a long transfer meets its end at
 // whatever chunk is in flight, so a refusal with more than half an hour left
 // on the URL was for something else — the field case's tv_auth URLs were
@@ -41,6 +42,15 @@ const vodRefusalExpiryMargin = 30 * time.Minute
 // before its download starts, for the same reason: well inside the usual
 // lifetime.
 const vodRefusalExpiryAge = vodInfoMaxAge
+
+// refusedAtExpiry reports whether the refusal of link, landing at now, is the
+// expiry that the link states: it lands within vodRefusalExpiryMargin of that, or
+// past it. Such a refusal says nothing about a token. stated is false for a link
+// that states no expiry.
+func refusedAtExpiry(link string, now time.Time) (yes, stated bool) {
+	exp, stated := formatURLExpiry(link)
+	return stated && exp.Sub(now) <= vodRefusalExpiryMargin, stated
+}
 
 // vodRefreshNow is the whole-file refresh's clock — when a URL is handed out
 // and when its refusal lands, which the rule on a URL's age reads
@@ -159,13 +169,11 @@ func adWindowEnd(info *youtube.VideoInfo, f *youtube.Format) time.Time {
 }
 
 // refusedForAge reports whether the refusal of the URL st last handed out,
-// landing at now, is its expiry: it lands within vodRefusalExpiryMargin of the
-// expiry that the URL states, or past it, or — the URL stating none —
-// vodRefusalExpiryAge or more after it was handed out. Such a refusal says
-// nothing about a token.
+// landing at now, is its expiry: the one that the URL states (refusedAtExpiry),
+// or — the URL stating none — vodRefusalExpiryAge or more after it was handed out.
 func (st *vodRefreshState) refusedForAge(now time.Time) bool {
-	if exp, ok := formatURLExpiry(st.url); ok {
-		return exp.Sub(now) <= vodRefusalExpiryMargin
+	if yes, stated := refusedAtExpiry(st.url, now); stated {
+		return yes
 	}
 	return now.Sub(st.issued) >= vodRefusalExpiryAge
 }
@@ -267,9 +275,10 @@ func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.Vide
 // The token provider hears of a refused link before anything else
 // (bgutils.PotProvider.LinkRefused), whether this stream carries a token or not,
 // and no finished token stays then, not even that of another video. A link that
-// was refused for its age (refusedForAge) is not reported: that would use up what
-// all other jobs make their tokens from, and leave them without any when no new
-// one can be made. It is renewed like any other.
+// was refused for its age (refusedForAge) or inside its own pre-roll ad is not
+// reported: that would use up what all other jobs make their tokens from, and
+// leave them without any when no new one can be made. It is renewed like any
+// other.
 //
 // The token fallback. A token-free stream — tv, a missing_pot
 // copy — whose URL is refused long before its expiry was not refused for the
@@ -361,7 +370,7 @@ func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *v
 	defer cancel()
 
 	now := vodRefreshNow()
-	if minterUsable(potProvider) && !st.refusedForAge(now) {
+	if minterUsable(potProvider) && !st.refusedForAge(now) && !now.Before(st.adEnd) {
 		potProvider.LinkRefused()
 	}
 	if st.binding != "" {
