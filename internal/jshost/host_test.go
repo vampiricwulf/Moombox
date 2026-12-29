@@ -634,6 +634,53 @@ func TestAnAnswerThatDoesNotFit(t *testing.T) {
 	})
 }
 
+// A script can have taken the worker over. Then the worker's own care for what goes into
+// the log is worth nothing.
+func TestTheErrorsOfAWorkerAreCleaned(t *testing.T) {
+	const token = "MnRoaXMvaXMrbWFkZS91cCthbmQvb25seS9hL3Rlc3Q" // made up
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t,
+			behaviour{Fails: &wire.Error{Kind: wire.KindScript, Text: "\x1b[2Jno " + token + "\nin the page " + strings.Repeat("ü", 1000)}},
+			behaviour{Fails: &wire.Error{Kind: "\x1b[" + token, Text: "no"}},
+		)
+		for _, want := range []wire.Error{
+			{Kind: wire.KindScript, Text: "[2Jno … in the page " + strings.Repeat("ü", 300-len("[2Jno . in the page "))},
+			{Kind: "[…", Text: "no"},
+		} {
+			got := wire.Error{Kind: "none"}
+			if e := new(wire.Error); errors.As(ask(t.Context(), b.Host, openPage), &e) {
+				got = *e
+			}
+			if got != want {
+				t.Errorf("the error is %q, want %q", got, want)
+			}
+			synctest.Sleep(time.Minute) // the next one has another error
+		}
+	})
+}
+
+func TestTheLinesOfAWorkerAreCleaned(t *testing.T) {
+	const token = "MnRoaXMvaXMrbWFkZS91cCthbmQvb25seS9hL3Rlc3Q" // made up
+	const file = "github.com/vampiricwulf/Moombox/internal/jsworker/page.go:12 +0x1d"
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t, behaviour{Dies: wire.OpSolve, Stderr: "a token " + token + "\n\x1b[2Jgone\npanic: out of order\n\n" +
+			"goroutine 1 [running]:\nmain.main()\n\t" + file + "\n\x1b[2Jgone\n"})
+		ask(t.Context(), b.Host, solve)
+		want := []string{"a token …", "[2Jgone", "panic: out of order",
+			// The filter for secrets would take the names of the files for some.
+			"goroutine 1 [running]:", "main.main()", " " + file, " [2Jgone"}
+		var got []string
+		for _, line := range b.log.at("DEBUG") {
+			if _, said, ok := strings.Cut(line, " stderr="); ok {
+				got = append(got, said)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the log has the lines\n%q, want\n%q", got, want)
+		}
+	})
+}
+
 // The program ends at once, each time.
 func TestAnOutage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -679,26 +726,31 @@ func TestALongOutage(t *testing.T) {
 	})
 }
 
-// Callers with little time do not wait, but they ask. If nothing came of that, an outage
-// in which only such callers come would never end.
+// Whoever does not wait still asks. If nothing came of that, an outage in which only such
+// callers come would never end. It must not matter how far apart they come: a worker that
+// one of them has caused can be gone again when the next one asks.
 func TestAnOutageDoesNotLockItselfIn(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newBench(t)
-		b.turn = func(int) behaviour { return behaviour{Exits: b.now() < 10*second, Hello: second} }
-		for b.now() < 10*second {
-			b.call(within(t, 5*second), solve).mustEnd("a caller", b.now(), jshost.ErrUnavailable)
-			synctest.Sleep(3 * second)
-		}
-		if b.CanStart() {
-			t.Fatal("there is no outage")
-		}
-		// The program works again. As soon as a start is due, whoever asks next causes
-		// it, and the one after that finds the worker.
-		synctest.Sleep(30 * second)
-		b.call(within(t, 5*second), solve).mustEnd("the caller that asks", b.now(), jshost.ErrUnavailable)
-		synctest.Sleep(3 * second)
-		b.call(within(t, 5*second), solve).mustEnd("the caller after that", b.now(), nil)
-	})
+	for _, apart := range []time.Duration{3 * second, time.Minute, time.Hour} {
+		t.Run(apart.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				b.turn = func(int) behaviour { return behaviour{Exits: b.now() < 10*second} }
+				for b.now() < 10*second {
+					b.call(within(t, 5*second), solve).mustEnd("a caller", b.now(), jshost.ErrUnavailable)
+					synctest.Sleep(3 * second)
+				}
+				if b.CanStart() {
+					t.Fatal("there is no outage")
+				}
+				// The program works again. The outage has lasted for more than a minute, so
+				// nobody waits any more. But the next one who asks causes a start.
+				synctest.Sleep(time.Minute)
+				b.call(t.Context(), solve).mustEnd("the caller that causes the start", b.now(), jshost.ErrUnavailable)
+				synctest.Sleep(apart)
+				b.call(within(t, 5*second), solve).mustEnd("the caller after that", b.now(), nil)
+			})
+		})
+	}
 }
 
 // CanStart is false exactly while the host turns away whoever has no time to wait. Others
@@ -735,10 +787,12 @@ func TestCanStart(t *testing.T) {
 	})
 }
 
-// A worker that nobody uses says nothing about the outage, and is let go like any other.
+// Nobody has asked it for anything, and it is let go like any other. But it has lived
+// until then, so workers can be started again.
 func TestAWorkerThatWasStartedForNobody(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := newBench(t, behaviour{Exits: true}, behaviour{Exits: true}, behaviour{Hello: second, Stays: true}, behaviour{})
+		exits := behaviour{Exits: true}
+		b := newBench(t, exits, exits, behaviour{Hello: second, Stays: true}, exits, behaviour{})
 		b.call(within(t, 5*second), openPage).mustEnd("the first caller", 0, jshost.ErrUnavailable)
 		synctest.Sleep(second)
 		b.call(within(t, 5*second), openPage).mustEnd("the second caller", second, jshost.ErrUnavailable)
@@ -748,12 +802,15 @@ func TestAWorkerThatWasStartedForNobody(t *testing.T) {
 		}
 		synctest.Sleep(2 * second)
 		if b.CanStart() {
-			t.Error("CanStart gives true when the worker has been let go, and the outage has not ended")
+			t.Error("CanStart gives true when the worker has been let go, but has not ended")
 		}
-		b.call(within(t, 5*second), openPage).mustEnd("a caller that cannot wait for the next one", 33*second, jshost.ErrUnavailable)
 		b.mustGoAt(37 * second)
-		b.call(t.Context(), openPage).mustEnd("a caller that can", 37*second, nil)
-		b.mustHaveStarted(0, 0, second, 37*second)
+		if !b.CanStart() {
+			t.Error("the outage goes on after a worker that has lived until it was let go")
+		}
+		// The next death is the first of a row again.
+		b.call(within(t, 5*second), openPage).mustEnd("a caller that has 5 s", 37*second, nil)
+		b.mustHaveStarted(0, 0, second, 37*second, 37*second)
 	})
 }
 
@@ -825,12 +882,54 @@ func TestAWorkerThatSaysNoHello(t *testing.T) {
 	})
 }
 
+// Something else can have the pipes of a worker, or the system does not end it. Nothing
+// here waits for a pipe without an end, and the log says that the worker is still there.
+func TestAWorkerThatIsHardToEnd(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		worker behaviour
+		ends   time.Duration
+	}{
+		{"something else has its pipes", behaviour{Held: true, Deaf: true}, 25 * second},
+		{"the kill takes half a minute", behaviour{Survives: 30 * second, Stays: true, Silent: []string{wire.OpOpenPage}}, 50 * second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t, c.worker, behaviour{})
+				late := b.call(t.Context(), openPage) // which has the worker killed after 20 s
+				synctest.Sleep(24 * second)
+				mustBeCalm(t, &b.log)
+				synctest.Sleep(second)
+				if lines := b.log.at("WARN"); len(lines) == 0 || !strings.Contains(lines[0], "still there") {
+					t.Errorf("5 s after the kill the log has the warnings %q, want one that the worker is still there", lines)
+				}
+				late.mustEnd("the page", c.ends, ofKind(wire.KindTime))
+				b.mustAsk(openPage)
+				b.mustHaveStarted(0, c.ends)
+				synctest.Sleep(time.Hour)
+				if lines := b.log.at("WARN"); len(lines) != 2 {
+					t.Errorf("the log has the warnings %q, want one that the worker is still there, and one for its end", lines)
+				}
+			})
+		})
+	}
+}
+
 // The process can come when nobody wants it any more. It must not stay.
 func TestAStartThatTakesTooLong(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := newBench(t, behaviour{Starts: 40 * second, Stays: true})
-		b.turn = func(n int) behaviour { return behaviour{Starts: 40 * second / time.Duration(n), Stays: true} }
-		b.call(t.Context(), openPage).mustEnd("a page in the second worker", 60*second, nil)
+		b := newBench(t, behaviour{Starts: 40 * second, Stays: true, Held: true}, behaviour{})
+		b.call(t.Context(), openPage).mustEnd("a page in the second worker", 45*second, nil)
+		// It is told after 5 s that the start goes on, and once more when the process has
+		// come, was killed, and something else still has its pipes 5 s later.
+		var told []string
+		for _, line := range b.log.at("WARN", "ERROR") {
+			told = append(told, strings.TrimPrefix(line, "WARN [YouTubeHelper] the script worker "))
+		}
+		const still = "is still there 5s after it was killed"
+		if want := []string{still, still, "ended reason=no hello in 30s"}; !slices.Equal(told, want) {
+			t.Errorf("the log says %q, want %q", told, want)
+		}
 
 		b = newBench(t, behaviour{Starts: 10 * second, Stays: true})
 		begun := b.now()
@@ -1369,6 +1468,42 @@ func TestWhyAProcessEnded(t *testing.T) {
 			t.Errorf("the error is %v, want %s", err, want)
 		}
 	})
+}
+
+// The worker is gone, but a program that it has started still has one of its pipes. The
+// real one starts none.
+func TestSomethingElseHasThePipes(t *testing.T) {
+	workers := watchProcesses(t)
+	var hosts sync.WaitGroup
+	begun := time.Now()
+	for _, pipe := range []string{"stdout", "stderr"} {
+		h := jshost.New(jshost.Options{Exe: jshost.SelfPath, Args: standInArgs(behaviour{Leaves: pipe}), Idle: time.Minute, Logger: &recorder{}})
+		if err := ask(inAHurry(t), h, openPage); err != nil {
+			t.Fatal(err)
+		}
+		hosts.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("panic: %v", r)
+				}
+			}()
+			h.Close()
+		})
+	}
+	hosts.Wait()
+	// Each of the two programs goes by itself a minute after its start.
+	left := workers.left()
+	if took := time.Since(begun); len(left) != 2 || took > 40*time.Second {
+		t.Errorf("after %v two hosts are closed, and the processes %v run, want the two that were left behind", took, left)
+	}
+	for _, pid := range left {
+		if process, err := os.FindProcess(pid); err == nil {
+			process.Kill()
+		}
+	}
+	for end := time.Now().Add(time.Minute); len(workers.left()) != 0 && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestTheEnvironment(t *testing.T) {

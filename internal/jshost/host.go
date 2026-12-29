@@ -17,7 +17,7 @@ import (
 const (
 	helloTime  = 30 * time.Second       // from the start of a worker until it says hello
 	graceTime  = 5 * time.Second        // from the end of a request's limit until its worker is killed
-	leaveTime  = 5 * time.Second        // from when a worker is let go until it is killed
+	leaveTime  = 5 * time.Second        // from when a worker is let go until it is killed, and then until it counts as stuck
 	outageTime = time.Minute            // from the beginning of an outage, while callers wait for its end
 	holdTime   = 2 * time.Minute        // while requests wait for the restart after an update
 	firstPause = 500 * time.Millisecond // before a start in an outage; it doubles each time
@@ -340,6 +340,10 @@ func (h *Host) settle() {
 		if !w.leaves.IsZero() && due(w.leaves.Add(leaveTime)) {
 			w.kill("")
 		}
+		if !w.killed.IsZero() && !w.stuck && due(w.killed.Add(leaveTime)) {
+			w.stuck = true
+			h.cutOff(w.process)
+		}
 	}
 
 	if next.IsZero() {
@@ -416,7 +420,7 @@ func (h *Host) await(now time.Time, due func(time.Time) bool) {
 // trouble is why there is no worker, although somebody waits for one. The zero value
 // says that nothing is wrong.
 type trouble struct {
-	deaths       int       // how many workers in a row have ended without an answer
+	deaths       int       // how many workers in a row have died without an answer
 	otherRelease bool      // the program file belongs to one
 	since        time.Time // when the outage began, or when the other release was found
 	reason       string    // of the last failure, for whoever is turned away
@@ -424,8 +428,8 @@ type trouble struct {
 	next         time.Time // when the next start is due, after the pause
 }
 
-// died notes that a worker has ended without an answer. That can happen once, so the
-// next one is started at once. From the second in a row on it is an outage.
+// died notes that a worker has died without an answer. That can happen once, so the next
+// one is started at once. From the second in a row on it is an outage.
 func (t *trouble) died(now time.Time, reason string) {
 	t.deaths++
 	t.reason = reason
@@ -485,7 +489,7 @@ func (h *Host) answered(w *worker, m wire.Message) {
 		h.trouble = trouble{}
 		o := outcome{worker: w.number, answer: m}
 		if m.Err != nil {
-			o.err = m.Err
+			o.err = wire.NewError(oneLine(m.Err.Kind), m.Err.Text)
 		}
 		var page int
 		if c.left && c.op == wire.OpOpenPage && o.body(&page) == nil {
@@ -514,6 +518,12 @@ func (h *Host) ended(w *worker, e ending) {
 			h.trouble.foundOtherRelease(now, e.reason)
 		case !w.answered && !h.wanted(w):
 			h.trouble.died(now, e.reason)
+		case !w.leaves.IsZero():
+			// It has lived until it was let go, so workers can be started. If only an
+			// answer counted, an outage would never end once nobody waits any more and
+			// the callers come so far apart that each finds the worker gone that the one
+			// before it has caused.
+			h.trouble = trouble{}
 		}
 		var again []*call
 		for _, c := range w.requests {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -75,12 +76,16 @@ type behaviour struct {
 	Deaf     bool          // it reads no request
 	Closes   bool          // it closes its input, so that nobody can write to it
 	Wrong    bool          // it answers something else than what it was asked for
+	Fails    *wire.Error   // it answers everything with this, as it is
 	Says     string        // what it writes to stderr at each request
 	Dies     string        // the request at which it ends
 	Stderr   string        // what it writes there before it ends by itself
 	Code     int           // the exit code then
 	Signal   string        // what ends it in the place of an exit code (not for a process)
 	Stays    bool          // it does not end with its input, but a minute later
+	Survives time.Duration // how long it goes on when it was killed (not for a process)
+	Held     bool          // something else has its pipes, also when it has ended (not for a process)
+	Leaves   string        // a program with its "stdout" or its "stderr" stays behind (only for a process)
 	Tells    string        // what it gives as the compiled player: its "environment", its "name" or its "terminal"
 }
 
@@ -120,6 +125,9 @@ func (s *standIn) run() int {
 	defer close(over)
 	if s.Exits {
 		return s.end()
+	}
+	if s.Leaves != "" {
+		s.leave()
 	}
 	hello := time.After(s.Hello)
 	if s.Mute {
@@ -244,6 +252,10 @@ func (s *standIn) answer(m wire.Message) wire.Message {
 		body([]string{"neither a number nor a text"})
 		return a
 	}
+	if s.Fails != nil {
+		a.Err = s.Fails
+		return a
+	}
 	switch m.Op {
 	case wire.OpOpenPage:
 		s.pages++
@@ -283,6 +295,20 @@ func (s *standIn) answer(m wire.Message) wire.Message {
 	return a
 }
 
+// leave starts a program that has one of the pipes and stays for a minute.
+func (s *standIn) leave() {
+	args := standInArgs(behaviour{Hello: time.Minute})
+	program := exec.Command(os.Args[0], args...)
+	if s.Leaves == "stdout" {
+		program.Stdout = os.Stdout
+	} else {
+		program.Stderr = os.Stderr
+	}
+	if err := program.Start(); err != nil {
+		fmt.Fprintln(s.stderr, "leaving a program behind:", err)
+	}
+}
+
 // requests returns what the stand-in has been asked for until now.
 func (s *standIn) requests() []string {
 	s.mu.Lock()
@@ -297,6 +323,16 @@ func (s *standIn) start(t *testing.T, stderr io.Writer) *jshost.Process {
 	killed := make(chan struct{})
 	s.in, s.out, s.stderr, s.killed = toWorker, fromWorker, stderr, killed
 	exit := make(chan jshost.Exit, 1)
+	closePipes := func() {
+		if !s.Held {
+			toWorker.Close()
+			fromWorker.Close()
+		}
+	}
+	kill := sync.OnceFunc(func() {
+		close(killed)
+		closePipes()
+	})
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -313,16 +349,17 @@ func (s *standIn) start(t *testing.T, stderr io.Writer) *jshost.Process {
 		default:
 		}
 		exit <- e
-		toWorker.Close()
-		fromWorker.Close()
+		closePipes()
 	}()
 	return &jshost.Process{
 		Stdin: stdin, Stdout: stdout,
-		Kill: sync.OnceFunc(func() {
-			close(killed)
-			toWorker.Close()
-			fromWorker.Close()
-		}),
+		Kill: func() {
+			if s.Survives == 0 {
+				kill()
+			} else {
+				time.AfterFunc(s.Survives, kill)
+			}
+		},
 		Wait: func() jshost.Exit { return <-exit },
 	}
 }

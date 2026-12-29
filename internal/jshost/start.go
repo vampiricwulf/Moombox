@@ -16,6 +16,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/vampiricwulf/Moombox/internal/childproc"
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
@@ -24,7 +25,7 @@ import (
 // process is a program that was started to be a worker.
 type process struct {
 	Stdin  io.WriteCloser
-	Stdout io.Reader
+	Stdout io.ReadCloser
 	Kill   func()      // from any goroutine, and also when it has ended already
 	Wait   func() exit // from the one that has started it, when Stdout has ended
 }
@@ -53,6 +54,7 @@ func (o Options) start(stderr io.Writer) (*process, error) {
 	}
 	cmd.Env = environment(os.Environ())
 	cmd.Stderr = stderr
+	cmd.WaitDelay = leaveTime // for the rest of stderr, if something else has the pipe too
 	hideWindow(cmd.Cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -105,8 +107,9 @@ type worker struct {
 
 	hello  bool      // it has said that
 	leaves time.Time // when it was let go, if it was
-	killed bool
-	reason string // why, if the host had a reason to kill it
+	killed time.Time // when it was killed, if it was
+	reason string    // why, if the host had a reason to kill it
+	stuck  bool      // it was still there long after that
 
 	requests []*call // what it works on, in the order in which it was sent
 	lastID   int64
@@ -118,7 +121,9 @@ type worker struct {
 }
 
 // serves reports whether the worker takes requests. w can be nil: there is none.
-func (w *worker) serves() bool { return w != nil && w.hello && w.leaves.IsZero() && !w.killed }
+func (w *worker) serves() bool {
+	return w != nil && w.hello && w.leaves.IsZero() && w.killed.IsZero()
+}
 
 // busyWith reports whether something has the slot.
 func (w *worker) busyWith(slot string) bool {
@@ -166,10 +171,10 @@ func (w *worker) letGo(now time.Time) {
 
 // kill ends the worker, if nothing has yet. The first reason counts.
 func (w *worker) kill(reason string) {
-	if w.killed {
+	if !w.killed.IsZero() {
 		return
 	}
-	w.killed, w.reason = true, reason
+	w.killed, w.reason = time.Now(), reason
 	if w.process != nil {
 		w.process.Kill()
 	}
@@ -239,11 +244,32 @@ func (h *Host) run(w *worker) (e ending) {
 	}()
 	h.change(func() {
 		w.process = p
-		if w.killed {
+		if !w.killed.IsZero() { // before there was a process
 			p.Kill()
+			w.killed, w.stuck = time.Now(), false
 		}
 	})
 	return h.read(w, p.Stdout)
+}
+
+// cutOff is for a worker that is still there long after it was killed. If only something
+// else has its pipes, its end is noted as soon as they are closed on this side. If it is
+// the system that has not ended it, or is still starting it (then p is nil), all that is
+// left is to say so, because no other is started before that. The goroutine is for the
+// lock, which whoever calls this holds.
+func (h *Host) cutOff(p *process) {
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				h.panicked(r)
+			}
+		}()
+		h.o.Logger.Warn(fmt.Sprintf("[YouTubeHelper] the script worker is still there %v after it was killed", leaveTime))
+		if p != nil {
+			p.Stdin.Close()
+			p.Stdout.Close()
+		}
+	}()
 }
 
 // read passes on what the worker says until there is no more, or something that is no
@@ -299,7 +325,7 @@ func (h *Host) write(w *worker, stdin io.WriteCloser) {
 func (h *Host) nextMessage(w *worker) (m wire.Message, more bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for !w.killed && w.leaves.IsZero() {
+	for w.killed.IsZero() && w.leaves.IsZero() {
 		if len(w.queue) > 0 {
 			m = w.queue[0]
 			w.queue = slices.Delete(w.queue, 0, 1)
@@ -332,6 +358,7 @@ type complaints struct {
 	line   []byte // the beginning of the one that has not ended yet
 	first  string // the first line
 	crash  string // the first one that begins like Go's own when it ends a program
+	stack  bool   // from here on come the stacks that Go writes after it
 }
 
 // maxLine is how much of a line counts.
@@ -361,7 +388,11 @@ func (c *complaints) end() {
 	if line == "" {
 		return
 	}
-	c.logger.Debug("[YouTubeHelper] the script worker says", "stderr", line)
+	shown := oneLine(line)
+	if c.stack = c.stack || strings.HasPrefix(line, "goroutine "); c.stack {
+		shown = printable(line) // oneLine would take the names of the files for secrets
+	}
+	c.logger.Debug("[YouTubeHelper] the script worker says", "stderr", shown)
 	c.first = cmp.Or(c.first, line)
 	for _, beginning := range []string{"panic:", "fatal error:", "runtime:"} {
 		if strings.HasPrefix(line, beginning) {
@@ -370,6 +401,17 @@ func (c *complaints) end() {
 	}
 }
 
-// oneLine makes a reason of what a program or the system says. It goes to the operator,
-// so it is short, and nothing is left in it that could be a secret.
+// oneLine makes a text that can go to the operator and into the log of what a program or
+// the system says: it is short, and nothing is left in it that could be a secret. A
+// worker does the same with its errors. But a script can have taken it over.
 func oneLine(text string) string { return wire.NewError("", text).Text }
+
+// printable takes out what a terminal would obey.
+func printable(line string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return ' '
+	}, line)
+}
