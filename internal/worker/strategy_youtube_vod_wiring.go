@@ -52,7 +52,7 @@ var vodRefreshNow = time.Now
 // vodRefreshMinter is the minter DownloadVod hands each whole-file refresh,
 // the job's *bgutils.PotProvider, behind a package var so a test can drive
 // the token fallback end to end with a fake: the provider is concrete, and a
-// zero one reaches for BotGuard. A nil provider stays a typed nil, which
+// zero one has no token maker. A nil provider stays a typed nil, which
 // minterUsable reads as no minter. Production never writes it.
 var vodRefreshMinter = func(p *bgutils.PotProvider) gvsTokenMinter { return p }
 
@@ -256,6 +256,11 @@ func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.Vide
 // stream the fresh pool does not serve is looked for in the cookieless chain
 // too, where DownloadVod's missing_pot re-extract found it.
 //
+// Every call answers a refused link, so the token maker is told that before
+// anything else (bgutils.PotProvider.LinkRefused), whatever the refusal was for
+// and whether this stream carries a token or not. The caches stay: the finished
+// tokens of other videos are as good as before.
+//
 // The token fallback. A token-free stream — tv, a missing_pot
 // copy — whose URL is refused long before its expiry was not refused for the
 // expiry. The field case's tv_auth URLs were refused at their very first
@@ -345,6 +350,9 @@ func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *v
 	refreshCtx, cancel := context.WithTimeout(ctx, credentialRefreshTimeoutFor(job.Config))
 	defer cancel()
 
+	if minterUsable(potProvider) {
+		potProvider.LinkRefused()
+	}
 	if st.binding != "" {
 		binding = st.binding
 	}

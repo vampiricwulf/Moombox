@@ -1,0 +1,152 @@
+package bgutils
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/vampiricwulf/Moombox/internal/jshost"
+)
+
+// While no script worker can be started, a mint may wait up to a minute for one. The
+// host tells its own callers whether they have the time for that (owner ruling R-F1:
+// do not wait when time is short). It never sees the deadlines of those who wait for
+// another's mint, so the provider holds them to the same rule.
+
+// within is a context with d left.
+func within(t *testing.T, d time.Duration) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// Behind a mint that waits for a worker, a caller with less than a minute gives up as
+// soon as none can be started, so that the work it has after the token — the new
+// address of a refused link — keeps nearly all of its time. One that arrives then does
+// not wait at all. A caller with a minute or more waits on, and that is decided once,
+// when it arrives: the one with exactly a minute still waits with half of it left.
+//
+// Mutants: no second look at CanStart (the short ones wait until their deadlines); no
+// look at it on arrival (the late one waits for the next look, and counts as a
+// waiter); every caller held to it (the patient ones give up too); the time asked
+// again at every look (the one with a minute gives up).
+func TestACallerShortOfTimeDoesNotWaitOutAnothersMint(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		back := make(chan struct{})
+		maker := &fakeMaker{mint: func(context.Context, string, bool) (string, error) {
+			<-back // the host has the leader wait for a worker
+			return "token", nil
+		}}
+		pp := NewPotProvider(maker, &testLogger{})
+		leader := ask(context.Background(), t, pp, "VIDEOID", false)
+		synctest.Wait()
+
+		short := map[string]<-chan reply{
+			"45 s":                    ask(within(t, 45*time.Second), t, pp, "VIDEOID", false),
+			"a moment under a minute": ask(within(t, time.Minute-time.Millisecond), t, pp, "VIDEOID", false),
+		}
+		patient := map[string]<-chan reply{
+			"a minute":    ask(within(t, time.Minute), t, pp, "VIDEOID", false),
+			"5 min":       ask(within(t, 5*time.Minute), t, pp, "VIDEOID", false),
+			"no deadline": ask(context.Background(), t, pp, "VIDEOID", false),
+		}
+		time.Sleep(10 * time.Second) // while a worker can be started, everybody waits
+		maker.down.Store(true)
+		for name, c := range short {
+			r := <-c
+			if !errors.Is(r.err, jshost.ErrUnavailable) {
+				t.Errorf("the caller with %s = %q, %v; want ErrUnavailable", name, r.token, r.err)
+			}
+			if r.took < 10*time.Second || r.took > 11*time.Second {
+				t.Errorf("the caller with %s gave up after %v, want within a second of the outage at 10 s", name, r.took)
+			}
+		}
+		if r := <-ask(within(t, 45*time.Second), t, pp, "VIDEOID", false); !errors.Is(r.err, jshost.ErrUnavailable) || r.took != 0 {
+			t.Errorf("a short caller that arrives during the outage = %q, %v after %v; want ErrUnavailable at once", r.token, r.err, r.took)
+		}
+		if got := pp.Stats(); got.InflightWaits != 5 || got.GenerateErrors != 3 {
+			t.Errorf("after the outage began: %+v; want 5 waits, since the late one did not wait, and 3 errors", got)
+		}
+
+		time.Sleep(20 * time.Second)
+		maker.down.Store(false)
+		close(back)
+		if r := <-leader; r.err != nil {
+			t.Errorf("the leader = %v", r.err)
+		}
+		for name, c := range patient {
+			if r := <-c; r.err != nil || r.token != "token" {
+				t.Errorf("the caller with %s = %q, %v; want the leader's token", name, r.token, r.err)
+			}
+		}
+		if got := maker.told(); len(got) != 1 {
+			t.Errorf("the maker was told %q, want the leader's mint alone", got)
+		}
+	})
+}
+
+// A leader that was refused because its own time was short is no answer for a waiter
+// that has the time: that one asks for itself, and the host lets it wait for a worker.
+// A waiter without the time takes the leader's answer. It would be told the same.
+//
+// Mutants: the patient waiter taking the leader's answer (it fails 30 s before a worker
+// is back); the short one asking again (the maker is asked for it too, or it waits
+// behind the patient one's mint).
+func TestAWaiterWithTheTimeOutlivesALeaderWithout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refuse := make(chan struct{})
+		var asked atomic.Int32
+		maker := &fakeMaker{mint: func(context.Context, string, bool) (string, error) {
+			if asked.Add(1) == 1 {
+				<-refuse
+				return "", fmt.Errorf("%w: the program file is missing", jshost.ErrUnavailable)
+			}
+			time.Sleep(30 * time.Second) // until a worker is back
+			return "token", nil
+		}}
+		pp := NewPotProvider(maker, &testLogger{})
+
+		leader := ask(within(t, 20*time.Second), t, pp, "VIDEOID", false)
+		synctest.Wait()
+		short := ask(within(t, 20*time.Second), t, pp, "VIDEOID", false)
+		patient := ask(context.Background(), t, pp, "VIDEOID", false)
+		synctest.Wait()
+		close(refuse)
+
+		for name, c := range map[string]<-chan reply{"the leader": leader, "the short waiter": short} {
+			if r := <-c; !errors.Is(r.err, jshost.ErrUnavailable) || r.took != 0 {
+				t.Errorf("%s = %q, %v after %v; want ErrUnavailable at once", name, r.token, r.err, r.took)
+			}
+		}
+		if r := <-patient; r.err != nil || r.token != "token" || r.took != 30*time.Second {
+			t.Errorf("the patient waiter = %q, %v after %v; want a token of its own after 30 s", r.token, r.err, r.took)
+		}
+		if got := maker.told(); len(got) != 2 {
+			t.Errorf("the maker was told %q, want the leader's mint and the patient waiter's", got)
+		}
+	})
+}
+
+// Whoever has no mint to wait for reaches the maker, whatever CanStart says and however
+// little time it has. The host tries to start a worker only when it is asked, so an
+// outage in which only hurried callers came would otherwise never end.
+//
+// Mutant: the check of CanStart made before every mint (the maker is never asked).
+func TestAnOutageDoesNotLockItselfIn(t *testing.T) {
+	maker := &fakeMaker{mint: func(context.Context, string, bool) (string, error) {
+		return "", jshost.ErrUnavailable
+	}}
+	maker.down.Store(true)
+	pp := NewPotProvider(maker, &testLogger{})
+	if _, err := pp.GeneratePoTokenString(within(t, 10*time.Second), "VIDEOID", true); !errors.Is(err, jshost.ErrUnavailable) {
+		t.Errorf("err = %v, want the maker's ErrUnavailable", err)
+	}
+	if got, want := maker.told(), []string{"mint VIDEOID fresh"}; !slices.Equal(got, want) {
+		t.Errorf("the maker was told %q, want %q", got, want)
+	}
+}

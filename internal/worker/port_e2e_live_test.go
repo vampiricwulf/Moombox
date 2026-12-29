@@ -76,6 +76,22 @@ func (l *e2eLogger) matching(frags ...string) []string {
 	return out
 }
 
+// sidecarMaker makes this test's tokens with the sidecar that the test starts for the
+// signatures.
+type sidecarMaker struct{ sc *sidecar.Sidecar }
+
+func (m sidecarMaker) Mint(ctx context.Context, binding string, fresh bool) (string, error) {
+	if fresh {
+		res, err := m.sc.GenerateGvsPoToken(ctx, binding, "")
+		return res.PoToken, err
+	}
+	return m.sc.GeneratePlayerPoToken(ctx, binding, "")
+}
+func (m sidecarMaker) LinkRefused()      { m.Drop() }
+func (m sidecarMaker) Drop()             { _ = m.sc.InvalidateIT(context.Background()) }
+func (m sidecarMaker) HoldsMinter() bool { return false }
+func (m sidecarMaker) CanStart() bool    { return m.sc.IsHealthy() }
+
 // TestLivePortEndToEnd runs real jobs through a download worker wired as
 // cmd/moombox wires it (sidecar, PO tokens, the composite solver), in a temp
 // directory of its own: a signed-in VOD, a signed-out age-restricted VOD
@@ -130,8 +146,7 @@ func TestLivePortEndToEnd(t *testing.T) {
 			t.Fatalf("goja resolver: %v", err)
 		}
 		routed := cipher.NewCompositeSolver(cipher.NewSidecarSolver(sc, goja), goja)
-		pot := bgutils.NewPotProvider(&bgutils.BgConfig{}, log)
-		pot.SetSidecar(sc)
+		pot := bgutils.NewPotProvider(sidecarMaker{sc}, log)
 		yt := youtube.NewService(jar, log)
 		yt.PlayerAPI.SetCipherSolver(goja)
 		yt.PlayerAPI.SetJSChallengeSolvable(routed.ChallengesSolvable)

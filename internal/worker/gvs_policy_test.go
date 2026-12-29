@@ -501,7 +501,7 @@ func TestDownloadManifestlessDashMissingPot(t *testing.T) {
 			built := recordDownloaders(t)
 			job, logs := vodPotJob(t)
 			job.Job.SelectedVideoItag = tc.pin
-			res, err := DownloadManifestlessDash(context.Background(), job, tc.info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
+			res, err := DownloadManifestlessDash(context.Background(), job, tc.info, stubCipherSolver{}, nil, bgutils.NewPotProvider(&recordingMaker{}, discardLogger{}), nil)
 			if n := int(calls.Load()); n != tc.wantMints {
 				t.Errorf("mint ran %d times, want %d", n, tc.wantMints)
 			}

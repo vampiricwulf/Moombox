@@ -327,6 +327,7 @@ func TestVodMissingPotStreamRefreshesItsURL(t *testing.T) {
 		return formats
 	}
 	fakeVodMint(t, "", errors.New("sidecar down"))
+	refreshesMintNothing(t)
 	var rx atomic.Int32
 	orig := fetchCookielessFormats
 	fetchCookielessFormats = func(*youtube.Service, context.Context, string) ([]youtube.Format, error) {

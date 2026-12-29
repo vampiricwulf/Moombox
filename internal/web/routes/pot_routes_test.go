@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -312,14 +313,11 @@ func TestMinterCacheRejectsNonLoopback(t *testing.T) {
 func TestPotStatsReturnsCounters(t *testing.T) {
 	f := newPotFixture(t)
 	f.prov.stats = bgutils.PotStats{
-		SessionHits:        12,
-		MinterHits:         3,
-		MintersCreated:     2,
-		MintersInvalidated: 1,
-		MintersEvicted:     1,
-		GenerateErrors:     4,
-		InflightWaits:      6,
-		CachedMinters:      1,
+		SessionHits:    12,
+		GenerateErrors: 4,
+		InflightWaits:  6,
+		MintsOK:        3,
+		MintsFailed:    2,
 	}
 
 	req := loopbackPotRequest("GET", "/pot_stats", nil)
@@ -329,12 +327,14 @@ func TestPotStatsReturnsCounters(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("pot_stats: want 200, got %d", rec.Code)
 	}
-	var got bgutils.PotStats
+	// Read by name: an operator's script samples the counters by theirs.
+	var got map[string]uint64
 	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
 		t.Fatalf("decode pot_stats response: %v", err)
 	}
-	if got != f.prov.stats {
-		t.Errorf("pot_stats: want %+v, got %+v", f.prov.stats, got)
+	want := map[string]uint64{"session_hits": 12, "generate_errors": 4, "inflight_waits": 6, "mints_ok": 3, "mints_failed": 2}
+	if !maps.Equal(got, want) {
+		t.Errorf("pot_stats: want %v, got %v", want, got)
 	}
 }
 

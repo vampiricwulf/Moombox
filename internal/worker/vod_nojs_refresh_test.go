@@ -39,6 +39,7 @@ func TestNoJSVodStreamRefreshesOnANoJSCopy(t *testing.T) {
 		}
 		return formats
 	}
+	refreshesMintNothing(t)
 	var rx atomic.Int32
 	orig := fetchCookielessFormats
 	fetchCookielessFormats = func(*youtube.Service, context.Context, string) ([]youtube.Format, error) {

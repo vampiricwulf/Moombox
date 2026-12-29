@@ -39,7 +39,8 @@ func (s *orderedSolver) Batch(ctx context.Context, playerID string, sigs, ns []s
 // resolves it to nil (nothing to invalidate) and minterUsable() reports it
 // usable for the mint step. That split is exactly what makes it useful
 // here: the test can pin the mint call's arguments without pulling in a
-// real BotGuard sidecar.
+// provider. What a refresh reports about the refused link is
+// refused_link_test.go's subject, on a real one.
 type fakePotProvider struct {
 	generate func(ctx context.Context, binding string, bypassCache bool) (string, error)
 }
@@ -47,6 +48,8 @@ type fakePotProvider struct {
 func (f *fakePotProvider) GeneratePoTokenString(ctx context.Context, binding string, bypassCache bool) (string, error) {
 	return f.generate(ctx, binding, bypassCache)
 }
+
+func (f *fakePotProvider) LinkRefused() {}
 
 // TestRefreshGvsCredentialsBypassesTokenCache pins the property that makes
 // recovery work at all: the re-mint must bypass the session cache. The token
