@@ -296,7 +296,7 @@ A failure names the step, and the line in the runner's summary begins with it:
 
 | The line begins with | What has failed |
 |----------------------|-----------------|
-| `no link that needs a token` | The watch page, its link or its player, or the link works without a token. This says nothing about the tokens. |
+| `no link that needs a token` | The watch page, its link or its player, or the link works without a token. On a slow machine also: YouTube served nothing at all, and the link was too old already to try it without a token. This says nothing about the tokens. |
 | `YouTube's homepage could not be read` | The homepage, its challenge, or Google's script |
 | `BotGuard` | BotGuard on the page of the script worker |
 | `no integrity token by <route>`, also after `token 2 of 3:` | The answer to BotGuard was not accepted by that route |

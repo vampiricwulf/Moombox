@@ -21,6 +21,7 @@ import (
 
 	"github.com/vampiricwulf/Moombox/internal/bgutils"
 	"github.com/vampiricwulf/Moombox/internal/constants"
+	"github.com/vampiricwulf/Moombox/internal/httpx/httpxtest"
 	"github.com/vampiricwulf/Moombox/internal/jshost"
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
 	"github.com/vampiricwulf/Moombox/internal/utils"
@@ -70,7 +71,7 @@ func TestLiveTokensAreAccepted(t *testing.T) {
 	host := jshost.New(jshost.Options{Exe: jshost.SelfPath, Args: []string{wire.Arg, wire.Protocol}, Idle: 5 * time.Minute, Logger: log})
 	defer host.Close()
 	maker := New(host, &http.Client{}, log)
-	c := &liveCheck{maker: maker, video: &realVideo{id: id, host: host, fetch: maker.fetch}, log: log, each: each}
+	c := &liveCheck{maker: maker, video: &realVideo{id: id, host: host, fetch: maker.fetch, client: &http.Client{}}, log: log, each: each}
 	err := c.run(ctx)
 
 	// The runner shows the last line of whatever has failed. So the reasons come last.
@@ -108,8 +109,9 @@ type liveCheck struct {
 type liveVideo interface {
 	// watch reads the watch page, which has a link that is new.
 	watch(ctx context.Context) (liveLink, error)
-	// solve makes the link usable, for which it takes the script worker.
-	solve(ctx context.Context) error
+	// solve makes the link usable, for which it takes the script worker. It returns whose
+	// solver did it.
+	solve(ctx context.Context) (by string, err error)
 	// ask asks for a piece of the stream with a token, or without one if that is "".
 	ask(ctx context.Context, token string) (status int, err error)
 }
@@ -156,17 +158,21 @@ func (c *liveCheck) run(ctx context.Context) error {
 	if err != nil || len(tries) == 0 {
 		return err
 	}
-	if err := c.video.solve(ctx); err != nil {
+	by, err := c.video.solve(ctx)
+	if err != nil {
 		return fmt.Errorf("no link that needs a token: %w", err)
 	}
+	c.log.add("the link's n is solved by: %s", by)
 	// While the link is new, it has to work without a token. If it does not, something else
 	// is wrong with it, and the rest would only seem to be about tokens.
+	works := false
 	if age := time.Since(issued); age < servesAll {
 		status, err := c.video.ask(ctx, "")
 		if err != nil || status != http.StatusOK {
 			return fmt.Errorf("no link that needs a token: after %d s it is refused already: %s", age/time.Second, answer(status, err))
 		}
 		c.log.add("without a token after %d s: served", age/time.Second)
+		works = true
 	} else {
 		c.log.add("the link was too old by then to try it without a token before YouTube looks")
 	}
@@ -188,11 +194,18 @@ func (c *liveCheck) run(ctx context.Context) error {
 				status, _ = c.video.ask(ctx, tries[i].token)
 			}
 			tries[i].got = append(tries[i].got, status)
+			works = works || status == http.StatusOK
 			if err := pause(ctx, betweenRequests); err != nil {
 				return err
 			}
 		}
 		wait = betweenPasses
+	}
+	for _, try := range tries {
+		c.log.add("%s: %v", try.name, try.got)
+	}
+	if !works { // so nobody can say whether it is the tokens or the link
+		return errors.New("no link that needs a token: nothing is served, and it was too old already to try it without a token")
 	}
 	c.judge(tries)
 	return nil
@@ -255,7 +268,6 @@ func (c *liveCheck) makeTokens(ctx context.Context, binding string) (tries []*li
 func (c *liveCheck) judge(tries []*liveTry) {
 	right := map[string]int{}
 	for _, try := range tries {
-		c.log.add("%s: %v", try.name, try.got)
 		if !slices.ContainsFunc(try.got, func(status int) bool { return status != try.want }) {
 			right[try.step]++
 			continue
@@ -362,10 +374,12 @@ type realVideo struct {
 	host  *jshost.Host
 	fetch func(context.Context, request) ([]byte, error)
 
+	client *http.Client // for the stream
+
 	player  string
 	link    *url.URL
 	query   url.Values
-	segment int
+	segment int // the one to ask for; 0 as long as nobody knows where the stream is
 }
 
 func (v *realVideo) watch(ctx context.Context) (link liveLink, err error) {
@@ -416,23 +430,11 @@ func withoutAddress(err error) string {
 	return plain(err).Error()
 }
 
-func (v *realVideo) solve(ctx context.Context) error {
-	if n := v.query.Get("n"); n != "" {
-		solved, err := v.solveN(ctx, n)
-		if err != nil {
-			return err
-		}
-		v.query.Set("n", solved)
+func (v *realVideo) solve(ctx context.Context) (by string, err error) {
+	n := v.query.Get("n")
+	if n == "" {
+		return "nobody, there is none", nil
 	}
-	// Any answer says which segment is the newest. The one before it is complete.
-	if _, err := v.ask(ctx, ""); v.segment == 0 {
-		return fmt.Errorf("it does not say where the stream is: %v", err)
-	}
-	v.segment--
-	return nil
-}
-
-func (v *realVideo) solveN(ctx context.Context, n string) (string, error) {
 	raw, err := v.fetch(ctx, request{url: v.player, time: 30 * time.Second, size: 20 << 20})
 	if err != nil {
 		return "", fmt.Errorf("the player did not come: %w", err)
@@ -447,13 +449,28 @@ func (v *realVideo) solveN(ctx context.Context, n string) (string, error) {
 		}
 		out, err := v.host.SolvePlayer(ctx, by, nil, []string{n})
 		if solved := out.Ns[n]; err == nil && solved != "" && solved != n {
-			return solved, nil
+			v.query.Set("n", solved)
+			return by, nil
 		}
 	}
 	return "", errors.New("nobody solves today's player; the group cipher says more")
 }
 
 func (v *realVideo) ask(ctx context.Context, token string) (status int, err error) {
+	if v.segment == 0 {
+		// An answer says which segment is the newest, but a refusal may not. Then the next one
+		// who asks finds it out. The segment before the newest is complete.
+		status, head, err := v.get(ctx, token)
+		if head == 0 {
+			return status, err
+		}
+		v.segment = head - 1
+	}
+	status, _, err = v.get(ctx, token)
+	return status, err
+}
+
+func (v *realVideo) get(ctx context.Context, token string) (status, head int, err error) {
 	query := url.Values{"sq": {strconv.Itoa(v.segment)}}
 	for name, value := range v.query {
 		query[name] = value
@@ -467,22 +484,20 @@ func (v *realVideo) ask(ctx context.Context, token string) (status int, err erro
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link.String(), nil)
 	if err != nil {
-		return 0, plain(err)
+		return 0, 0, plain(err)
 	}
 	req.Header.Set("User-Agent", constants.UserAgents.Web)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := v.client.Do(req)
 	if err != nil {
-		return 0, plain(err)
+		return 0, 0, plain(err)
 	}
 	defer resp.Body.Close()
-	if head, err := strconv.Atoi(resp.Header.Get("X-Head-Seqnum")); err == nil && v.segment == 0 {
-		v.segment = head
-	}
-	n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
+	head, _ = strconv.Atoi(resp.Header.Get("X-Head-Seqnum")) // 0 if it does not say
+	n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
 	if resp.StatusCode == http.StatusOK && n == 0 {
-		return 0, fmt.Errorf("status 200, and nothing in it: %v", err)
+		return 0, head, errors.New("status 200, and nothing in it")
 	}
-	return resp.StatusCode, nil
+	return resp.StatusCode, head, nil
 }
 
 // The runner shows why the check has failed, and whoever repairs the tokens begins with that.
@@ -523,6 +538,12 @@ func TestTheLiveCheckSaysWhatIsWrong(t *testing.T) {
 			map[string]string{"GenerateIT": "YouTube does not accept token 1 of 3 by GenerateIT: [403 403]"}},
 		"YouTube refuses a route, but not at once": {func(_ *world, v *madeUpVideo) { v.refuses, v.from = "att/log", time.Minute }, "",
 			map[string]string{"att-log": "YouTube does not accept token 1 of 3 by att/log: [200 403]"}},
+		"YouTube refuses all": {func(_ *world, v *madeUpVideo) { v.refuses = "token" }, "", map[string]string{
+			"att-log": "YouTube does not accept token 1 of 3 by att/log: [403 403]", "GenerateIT": "YouTube does not accept token 1 of 3 by GenerateIT: [403 403]"}},
+		"a slow PC": {func(w *world, _ *madeUpVideo) { w.host.takes["run"] = 9 * time.Second }, "", nil},
+		"a slow PC, and YouTube refuses all": {func(w *world, v *madeUpVideo) {
+			w.host.takes["run"], v.refuses = 9*time.Second, "token"
+		}, "no link that needs a token: nothing is served, and it was too old already to try it without a token", nil},
 		"a link without a token": {func(_ *world, v *madeUpVideo) { v.late = 200 }, "", withoutToken},
 		"no answer without one":  {func(_ *world, v *madeUpVideo) { v.late = 0 }, "", withoutToken},
 	} {
@@ -552,6 +573,40 @@ func TestTheLiveCheckSaysWhatIsWrong(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// An answer says where the stream is, but a refusal may not. When the tokens take long, the
+// first try can already be one that is refused.
+func TestTheLiveVideoFindsItsPlace(t *testing.T) {
+	var asked []string
+	youTube := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		asked = append(asked, q.Get("sq")+q.Get("pot"))
+		switch q.Get("pot") {
+		case " good":
+			w.Header().Set("X-Head-Seqnum", "1000")
+			io.WriteString(w, "media")
+		case " empty":
+		default:
+			w.WriteHeader(http.StatusForbidden)
+		}
+	})
+	link, _ := url.Parse("https://r1.example/videoplayback")
+	v := &realVideo{link: link, client: httpxtest.NewClient(youTube)}
+	for _, try := range []struct {
+		token string
+		want  int
+	}{{"", 403}, {" bad", 403}, {" good", 200}, {"", 403}, {" good", 200}} {
+		if status, err := v.ask(t.Context(), try.token); err != nil || status != try.want {
+			t.Errorf("with the token %q: %d, %v, want %d", try.token, status, err, try.want)
+		}
+	}
+	if want := []string{"0", "0 bad", "0 good", "999 good", "999", "999 good"}; !slices.Equal(asked, want) {
+		t.Errorf("YouTube is asked for %q, want %q", asked, want)
+	}
+	if status, err := v.ask(t.Context(), " empty"); err == nil || status == http.StatusOK {
+		t.Errorf("a 200 with nothing in it counts as %d, %v", status, err)
 	}
 }
 
@@ -587,7 +642,7 @@ func (v *madeUpVideo) watch(context.Context) (liveLink, error) {
 	return liveLink{binding: "video", kind: youtube.BindingVideoID}, v.watches
 }
 
-func (v *madeUpVideo) solve(context.Context) error { return v.solves }
+func (v *madeUpVideo) solve(context.Context) (by string, err error) { return "nobody", v.solves }
 
 func (v *madeUpVideo) ask(_ context.Context, token string) (status int, err error) {
 	if time.Since(v.issued) < 45*time.Second {
