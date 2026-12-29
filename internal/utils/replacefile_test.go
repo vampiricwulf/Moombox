@@ -2,8 +2,10 @@ package utils
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -120,5 +122,65 @@ func TestReplaceFileRenamesForReal(t *testing.T) {
 	}
 	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
 		t.Errorf("temp file still present after the replace (stat err %v)", err)
+	}
+}
+
+// TestRemoveFile: a refusal that passes is waited out like one of a replace,
+// any other is returned at once, and a file that is not there is what the
+// caller wants.
+//
+// Mutants: no second attempt; every error tried again; a missing file as an
+// error; an error swallowed.
+func TestRemoveFile(t *testing.T) {
+	permanent := errors.New("fake: a folder")
+	for _, c := range []struct {
+		name     string
+		refusals []error // of the first attempts
+		attempts int
+		want     error
+	}{
+		{"deleted at once", nil, 1, nil},
+		{"held for a while", []error{errFakeTransient, errFakeTransient}, 3, nil},
+		{"held for good", slices.Repeat([]error{errFakeTransient}, 100), replaceFileAttempts, errFakeTransient},
+		{"not there", []error{&fs.PathError{Op: "remove", Path: "a", Err: fs.ErrNotExist}}, 1, nil},
+		{"refused for good", []error{permanent}, 1, permanent},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			slept := stubReplaceFile(t, nil, func(err error) bool { return errors.Is(err, errFakeTransient) })
+			attempts := 0
+			prevRemove := removeFile
+			removeFile = func(string) error {
+				attempts++
+				if attempts <= len(c.refusals) {
+					return c.refusals[attempts-1]
+				}
+				return nil
+			}
+			t.Cleanup(func() { removeFile = prevRemove })
+			if err := RemoveFile("a"); !errors.Is(err, c.want) || (err == nil) != (c.want == nil) {
+				t.Errorf("RemoveFile = %v, want %v", err, c.want)
+			}
+			if attempts != c.attempts || len(*slept) != c.attempts-1 {
+				t.Errorf("%d attempts with %d pauses, want %d with a pause between each two", attempts, len(*slept), c.attempts)
+			}
+		})
+	}
+}
+
+// TestRemoveFileForReal: what the systems themselves say, in particular of a
+// path below something that is no folder. Linux has an error of its own for
+// that, and Go does not count it as "does not exist".
+func TestRemoveFileForReal(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(file, "below", "it"), file, file, ""} {
+		if err := RemoveFile(path); err != nil {
+			t.Errorf("RemoveFile(%q) = %v, want nil", path, err)
+		}
+	}
+	if _, err := os.Lstat(file); !os.IsNotExist(err) {
+		t.Errorf("the file is still there (%v)", err)
 	}
 }

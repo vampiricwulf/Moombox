@@ -50,8 +50,11 @@ func (s *GojaResolver) PlayerBody(ctx context.Context, playerID, variant string)
 // date can change without them.
 //
 // It asks once, and never answers from PlayerCache: when YouTube cannot be reached, nobody
-// knows, and that is an error. A main script that comes is in the cache afterwards. If it
-// is another one, what was made from the old one has gone.
+// knows, and that is an error. A main script that comes is in the cache afterwards.
+//
+// If the script is another one, what was learned from the player has gone, also when it is
+// the tv script: both give the same answers, so one does not change alone. The main one
+// stays in the cache then, because the next fetch asks about it anyway.
 func (s *GojaResolver) Recheck(ctx context.Context, playerID, variant string, b PlayerBody) (changed bool, err error) {
 	got, err := fetchPlayerBody(ctx, b.URL, b.LastModified)
 	if errors.Is(err, playerFetchStatus(http.StatusNotModified)) {
@@ -64,8 +67,25 @@ func (s *GojaResolver) Recheck(ctx context.Context, playerID, variant string, b 
 	// from an address that was used before.
 	if variant == VariantMain && b.URL == variantURL(playerID, VariantMain) {
 		s.playerCache.keepBody(got, "", b.SHA256) // no ETag: YouTube sends none
+		// A fetch that is under way will end with the old one. Whoever asks from now on
+		// starts another instead of waiting for that.
+		s.playerCache.fetchSF.Forget(CacheKey(b.URL))
 	}
-	return got.SHA256 != b.SHA256, nil
+	if got.SHA256 == b.SHA256 {
+		return false, nil
+	}
+	s.dropLearned(playerID)
+	return true, nil
+}
+
+// dropLearned forgets what was learned from a player, the signature patterns and the
+// timestamp. The script itself stays.
+func (s *GojaResolver) dropLearned(playerID string) {
+	playerURL := variantURL(playerID, VariantMain)
+	if err := s.playerCache.removeSigSpecs(playerURL); err != nil {
+		s.logger.Debug("cipher: failed to remove the signature patterns", "playerID", playerID, "err", err)
+	}
+	s.stsCache.InvalidateKey(CacheKey(playerURL))
 }
 
 func sha256Hex(b []byte) string {

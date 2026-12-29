@@ -155,9 +155,12 @@ func (c *CompiledStore) put(playerID, variant string, p *CompiledPlayer) error {
 	return utils.WriteFileAtomic(path, text, 0o600)
 }
 
-// Remove forgets a player.
+// Remove forgets a player. On Windows that can take a second, because a file that somebody
+// has open cannot be deleted.
 func (c *CompiledStore) Remove(playerID, variant string) {
-	_ = os.Remove(c.path(playerID, variant))
+	if err := utils.RemoveFile(c.path(playerID, variant)); err != nil {
+		c.logger.Debug("cipher: failed to remove a compiled player", "playerID", playerID, "variant", variant, "err", err)
+	}
 }
 
 // keepUnused is how long a player stays that nobody asks for.

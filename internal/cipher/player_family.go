@@ -138,7 +138,7 @@ func KnownSTSSuffix(suffix string) bool {
 func fetchPlayerBody(ctx context.Context, playerURL, since string) (PlayerBody, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, playerURL, nil)
 	if err != nil {
-		return PlayerBody{}, fmt.Errorf("%w: %v", ErrPlayerJSFetch, err)
+		return PlayerBody{}, playerFetchFailed(err)
 	}
 	req.Header.Set("User-Agent", playerFetchUserAgent)
 	if since != "" {
@@ -146,7 +146,7 @@ func fetchPlayerBody(ctx context.Context, playerURL, since string) (PlayerBody, 
 	}
 	resp, err := playerHTTPClient.Do(req)
 	if err != nil {
-		return PlayerBody{}, fmt.Errorf("%w: %v", ErrPlayerJSFetch, err)
+		return PlayerBody{}, playerFetchFailed(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -160,7 +160,7 @@ func fetchPlayerBody(ctx context.Context, playerURL, since string) (PlayerBody, 
 func readPlayerBody(playerURL string, resp *http.Response) (PlayerBody, error) {
 	js, err := io.ReadAll(io.LimitReader(resp.Body, playerJSMaxBytes))
 	if err != nil {
-		return PlayerBody{}, fmt.Errorf("%w: read body: %v", ErrPlayerJSFetch, err)
+		return PlayerBody{}, playerFetchFailed(fmt.Errorf("read body: %w", err))
 	}
 	if len(js) == 0 {
 		return PlayerBody{}, fmt.Errorf("%w: empty body", ErrPlayerJSFetch)

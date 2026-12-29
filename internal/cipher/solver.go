@@ -141,12 +141,11 @@ func (s *GojaResolver) refuses(playerURL string) bool {
 	return ok && resolverNow().Before(until)
 }
 
-// unrefuse ends the player's refusal: YouTube sent a body other than the one
-// before (bodyChanged), so the failure on the old one says nothing about it. A
-// cold fetch does not count, and InvalidateSolver does not call it: a per-job
-// 403 invalidates a player whose body may well be the same, and a timed-out
-// compile lifted that way costs the slot up to compileTimeout again (owner
-// ruling R3-9).
+// unrefuse ends the player's refusal: it has a body other than the one before
+// (bodyChanged), so the failure on the old one says nothing about it.
+// InvalidateSolver does not call it: a per-job 403 invalidates a player whose
+// body may well be the same, and a timed-out compile lifted that way costs the
+// slot up to compileTimeout again (owner ruling R3-9).
 func (s *GojaResolver) unrefuse(key string) {
 	s.timedOutMu.Lock()
 	defer s.timedOutMu.Unlock()
@@ -694,15 +693,12 @@ func (s *GojaResolver) PlayerJS(playerID string) (string, error) {
 }
 
 // bodyChanged is the player cache's onChange: it drops what is in memory of a
-// player's old body. Only a body that replaced another one ends a refusal: the
-// cold fetch after InvalidateSolver or RemovePlayerJS (a job's 403, the
-// sidecar's stale-JS recovery) may bring the same one again.
-func (s *GojaResolver) bodyChanged(key string, replaced bool) {
+// player's old body. The timestamp is not among it, because it knows which body
+// it is from (StsCache).
+func (s *GojaResolver) bodyChanged(now PlayerBody) {
+	key := CacheKey(now.URL)
 	s.dropSolverData(key)
-	s.stsCache.InvalidateKey(key)
-	if replaced {
-		s.unrefuse(key)
-	}
+	s.unrefuse(key)
 }
 
 // RemovePlayerJS satisfies cipher.PlayerSource. Drops every cache layer

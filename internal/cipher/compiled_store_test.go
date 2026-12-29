@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
@@ -288,6 +289,44 @@ func TestSweep(t *testing.T) {
 			t.Errorf("%s: it is still there: %t, want %t", filepath.Base(path), !stays, stays)
 		}
 	}
+}
+
+// A solver that has found a player to be bad relies on Remove: the next start would begin
+// with that player again.
+func TestRemove(t *testing.T) {
+	const id = "abcdef12"
+	var log storeLog
+	dir := t.TempDir()
+	c := NewCompiledStore(dir, &log)
+	wantLines := func(what string, want int32) {
+		t.Helper()
+		if debug, above := log.debug.Swap(0), log.above.Load(); debug != want || above != 0 {
+			t.Errorf("%s: %d lines at Debug and %d above it, want %d and 0", what, debug, above, want)
+		}
+	}
+
+	c.Remove(id, VariantMain)
+	c.Remove("no/file name", VariantMain)
+	wantLines("nothing there", 0)
+
+	// Windows does not delete a file that somebody has open.
+	c.Put(id, VariantMain, aPlayer("bad"))
+	reader, err := os.Open(onlyFile(t, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	synctest.Test(t, func(t *testing.T) {
+		time.AfterFunc(100*time.Millisecond, func() { reader.Close() })
+		c.Remove(id, VariantMain)
+		time.Sleep(time.Second)
+	})
+	wantNone(t, c, id, VariantMain)
+	wantLines("somebody was reading", 0)
+
+	block(t, c.path(id, VariantMain))
+	c.Remove(id, VariantMain)
+	wantLines("it cannot be deleted", 1)
 }
 
 // storeLog counts the lines that a store writes.
