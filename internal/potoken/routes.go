@@ -55,8 +55,8 @@ type origin struct {
 }
 
 // remembered is how long the maker knows where a token comes from. Others keep tokens for up
-// to six hours before they go into a link, and it takes ten minutes at most until YouTube
-// has judged them there.
+// to six hours before they go into a link, and a refusal there counts for five minutes. The
+// rest is for what comes in between.
 const remembered = 6*time.Hour + 15*time.Minute
 
 // remember notes where a token comes from, and forgets those that nobody can report any
@@ -78,8 +78,11 @@ func (m *Maker) remember(token string, r route) {
 //   - The link is at least 30 s old. YouTube looks at the token when the link is about 45 s
 //     old, and from then on with every request. A younger link was refused for something
 //     else, and on an older one a new token is judged at once.
-//   - The link has had it for 10 minutes at most. After that it had been accepted, and it is
-//     the link that has come to its end.
+//   - The link has had it for 5 minutes at most. After that it had been accepted, and it is
+//     the link or the stream that has come to its end. A refused playlist is reported after
+//     71 to 76 s, and a whole file, whose next chunk is refused, after two minutes on a slow
+//     line. A stream that ends or breaks off sooner than that looks the same, and changes the
+//     route for nothing: the longer this time, the more often.
 //
 // YouTube can also refuse all links at once, however old they are. Those that have had their
 // token for longer get one more by the closed route then, and that one counts.
@@ -89,7 +92,7 @@ func (m *Maker) speaksAgainstRoute(token string, since, linkSince time.Time) boo
 	o, known := m.tokens[token]
 	return known && o.route == m.route &&
 		m.age(linkSince) >= 30*time.Second &&
-		m.age(since) <= 10*time.Minute
+		m.age(since) <= 5*time.Minute
 }
 
 // canTake reports whether a route can be taken with this data. att/log wants YouTube's own

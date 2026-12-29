@@ -286,10 +286,10 @@ func TestTheCurrentRoute(t *testing.T) {
 		},
 		"a token that was kept for six hours": func(t *testing.T, w *world) {
 			token := fresh(t, w, "at first", "GenerateIT")
-			w.sleep(6*time.Hour + 9*time.Minute)
+			w.sleep(6*time.Hour + 4*time.Minute)
 			fresh(t, w, "another one", "GenerateIT")
 			w.sleep(time.Minute)
-			w.refused(token, 10*time.Minute)
+			w.refused(token, 5*time.Minute)
 			fresh(t, w, "after a refusal of the first", "att/log")
 		},
 
@@ -396,6 +396,7 @@ func TestTheCurrentRoute(t *testing.T) {
 		"a new link, right when it is judged":       {judged, judged, "att/log"},
 		"one that has just begun":                   {5 * time.Second, 5 * time.Second, "GenerateIT"},
 		"a whole file after a long chunk":           {5 * time.Minute, 5 * time.Minute, "att/log"},
+		"one whose stream ends after six minutes":   {6 * time.Minute, 6 * time.Minute, "GenerateIT"},
 		"an old link with a new token":              {3 * time.Hour, time.Second, "att/log"},
 		"an old link that has always had its token": {3 * time.Hour, 3 * time.Hour, "GenerateIT"},
 	} {
@@ -437,7 +438,7 @@ func TestAClosedRoute(t *testing.T) {
 	var together, hoursOld []link
 	for i := range time.Duration(10) {
 		together = append(together, link{asks: i * 90 * time.Millisecond, lives: judged})
-		hoursOld = append(hoursOld, link{asks: i * 20 * time.Minute, lives: 188*time.Minute + i*400*time.Millisecond - i*20*time.Minute})
+		hoursOld = append(hoursOld, link{asks: i * 20 * time.Minute, lives: 184*time.Minute + i*400*time.Millisecond - i*20*time.Minute})
 	}
 	for name, c := range map[string]struct {
 		links []link
@@ -451,7 +452,7 @@ func TestAClosedRoute(t *testing.T) {
 		// The tokens of nine had been accepted long ago, so that these are refused says nothing.
 		// They get one more by the same route. The last one is young enough to count, and can
 		// still join the mint of one before it.
-		"all links at once, eight minutes to 3 h old": {hoursOld, 2},
+		"all links at once, four minutes to 3 h old": {hoursOld, 2},
 	} {
 		for _, closed := range []route{generateIT, attLog} {
 			for _, run := range []time.Duration{200 * time.Millisecond, 5 * time.Second} {
