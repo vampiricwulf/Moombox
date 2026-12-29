@@ -445,7 +445,7 @@ func TestNoJSCaptureRefreshesOnTheNoJSFormats(t *testing.T) {
 	}
 }
 
-// TestLiveLoopSeamsAreTheProductionMethods pins the live loop's two package
+// TestLiveLoopSeamsAreTheProductionMethods pins the live loop's three package
 // seams to the methods production runs.
 func TestLiveLoopSeamsAreTheProductionMethods(t *testing.T) {
 	if reflect.ValueOf(liveVideoInfo).Pointer() != reflect.ValueOf((*youtube.Service).GetVideoInfo).Pointer() {
@@ -453,6 +453,9 @@ func TestLiveLoopSeamsAreTheProductionMethods(t *testing.T) {
 	}
 	if reflect.ValueOf(runLiveDownloaders).Pointer() != reflect.ValueOf((*DownloadOrchestrator).runDownloaders).Pointer() {
 		t.Error("runLiveDownloaders is not (*DownloadOrchestrator).runDownloaders")
+	}
+	if reflect.ValueOf(liveQualityProbe).Pointer() != reflect.ValueOf((*DownloadOrchestrator).buildYouTubeProbeFn).Pointer() {
+		t.Error("liveQualityProbe is not (*DownloadOrchestrator).buildYouTubeProbeFn")
 	}
 }
 

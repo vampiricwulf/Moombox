@@ -1,8 +1,11 @@
 package youtube
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -135,5 +138,50 @@ func TestSetVisitorData_TimestampUpdatedOnRefresh(t *testing.T) {
 	s.vdMu.RUnlock()
 	if !t1.After(backdate) {
 		t.Errorf("expected visitorDataSetAt to advance past backdated value; backdate=%v t1=%v", backdate, t1)
+	}
+}
+
+// lineLogger keeps every line of every level, as text.
+type lineLogger struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *lineLogger) add(msg string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, fmt.Sprintln(msg, args))
+}
+func (l *lineLogger) Debug(msg string, args ...any) { l.add(msg, args...) }
+func (l *lineLogger) Info(msg string, args ...any)  { l.add(msg, args...) }
+func (l *lineLogger) Warn(msg string, args ...any)  { l.add(msg, args...) }
+func (l *lineLogger) Error(msg string, args ...any) { l.add(msg, args...) }
+
+// Visitor data names a session, and its first 20 characters are the whole visitor ID. So
+// what the log says of the homepage's is that it came, and how long it is.
+//
+// Mutants: a prefix of it logged; the line gone.
+func TestInitLogsTheLengthOfTheVisitorDataOnly(t *testing.T) {
+	const visitor = "CgtWaXNpdG9yRGF0YSiAgICAgICAgAEyCgoCVVMSBBoAIDQ%3D"
+	stubHomepage(t, map[string]string{"a": `"visitorData":"` + visitor + `",`})
+	jar, _ := loadAccountJar(t, accountCookies("a"))
+	logs := &lineLogger{}
+	svc := NewService(jar, logs)
+	svc.Init(t.Context())
+	if got := svc.GetVisitorData(); got != visitor {
+		t.Fatalf("visitor data = %q, want the homepage's", got)
+	}
+
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	said := false
+	for _, line := range logs.lines {
+		if strings.Contains(line, visitor[:8]) {
+			t.Errorf("a line holds the visitor data or its beginning: %s", line)
+		}
+		said = said || strings.Contains(line, "Visitor data") && strings.Contains(line, fmt.Sprint(len(visitor)))
+	}
+	if !said {
+		t.Errorf("no line says that visitor data of length %d came: %q", len(visitor), logs.lines)
 	}
 }

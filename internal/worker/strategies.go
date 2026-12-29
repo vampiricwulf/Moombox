@@ -306,6 +306,11 @@ type DownloadResult struct {
 // segment fetches; without distinguishing signal, invalidate everything that
 // could be stale and let the next manifest refresh repopulate.
 //
+// The refused link is reported to the token maker first
+// (bgutils.PotProvider.LinkRefused): what the last tokens were made from is used
+// up, so a mint that begins while the rest is being cleared already starts from
+// scratch.
+//
 // Order matters: POT caches wipe BEFORE visitor data invalidation. A
 // concurrent goroutine that observed empty visitor data after invalidation
 // would otherwise fetch a fresh watch page, install fresh visitor data, and
@@ -325,6 +330,7 @@ func invalidate403Caches(job *JobContext, playerURL string, players *cipher.Goja
 		players.InvalidateSolver(playerURL)
 	}
 	if potProvider != nil {
+		potProvider.LinkRefused()
 		potProvider.InvalidateCaches()
 	}
 	if job.YT != nil {
@@ -332,10 +338,26 @@ func invalidate403Caches(job *JobContext, playerURL string, players *cipher.Goja
 	}
 }
 
-// gvsTokenMinter is the slice of *bgutils.PotProvider that credential
-// refresh needs to mint a fresh GVS token. Declared here (consumer side)
-// so refreshGvsCredentials is testable without a real BotGuard sidecar;
-// *bgutils.PotProvider satisfies it implicitly.
+// reportRefusedLink tells the token maker that YouTube refused a link of this
+// job, and then has the finished tokens go: one of them is in that link, and the
+// next setup would take it again, for hours if nobody else clears it. what says
+// which link it was. This is for the refusals that no 403 hook answers: those
+// that end a run of downloads (renewRefusedLink), and those of a setup's own
+// master playlist or manifest.
+func reportRefusedLink(job *JobContext, potProvider *bgutils.PotProvider, what string) {
+	if potProvider == nil {
+		return
+	}
+	job.Logger.Warn("[POT] YouTube refused "+what+" — no token made before now is handed out again", "jobID", job.Job.ID)
+	potProvider.LinkRefused()
+	potProvider.InvalidateCaches()
+}
+
+// gvsTokenMinter is the slice of *bgutils.PotProvider that the credential
+// refreshes need: to mint a fresh GVS token, and to report the refused link that
+// they answer (the whole-file refresh; the live one does so through
+// invalidate403Caches). Declared here (consumer side) so that they are testable
+// without a token maker; *bgutils.PotProvider satisfies it implicitly.
 //
 // invalidate403Caches deliberately keeps taking the concrete
 // *bgutils.PotProvider rather than this interface: widening it would let a
@@ -347,6 +369,7 @@ func invalidate403Caches(job *JobContext, playerURL string, players *cipher.Goja
 // minterUsable below instead of touching invalidate403Caches's signature.
 type gvsTokenMinter interface {
 	GeneratePoTokenString(ctx context.Context, contentBinding string, bypassCache bool) (string, error)
+	LinkRefused()
 }
 
 // credentialRefreshTimeout is the CEILING refreshGvsCredentials' entire
@@ -358,14 +381,10 @@ type gvsTokenMinter interface {
 // stall budget on network calls instead of segment retries, defeating the
 // recovery it exists to provide.
 //
-// 45s sits comfortably above a normal mint: invalidate403Caches wipes the
-// POT cache on every call, so the mint this function triggers is always at
-// least a warm-cache miss and often the full cold path (challenge fetch +
-// GenerateIT + a BotGuard interpreter pass) — the sidecar's own
-// RequestTimeout budgets up to 90s for exactly that case, sized generously
-// to also catch a genuinely wedged V8, not because a healthy cold mint
-// needs the full 90s. 45s leaves a cold mint about half that ceiling while
-// costing at most 7.5% of config.MaximumTimeout's 600s default.
+// 45s sits comfortably above a normal mint: a refused link has the token made
+// from scratch (YouTube's homepage, a BotGuard run, the integrity token), which
+// takes about a second on a PC and about 5s on a board ten times slower. It
+// costs at most 7.5% of config.MaximumTimeout's 600s default.
 //
 // This ceiling is clamped per-job by credentialRefreshTimeoutFor against
 // job.Config.MaximumTimeout, specifically so a job running near the 30s
@@ -414,11 +433,10 @@ func credentialRefreshTimeoutFor(cfg *JobConfig) time.Duration {
 
 // asPotProvider extracts the concrete *bgutils.PotProvider from a
 // gvsTokenMinter for invalidate403Caches, which needs the concrete type
-// (it fans cache clearing out to the sidecar, which gvsTokenMinter doesn't
-// expose). Returns nil for a test fake (or any other non-PotProvider
-// implementation) and for a genuinely nil *bgutils.PotProvider — both read
-// as "nothing to invalidate", which is exactly what invalidate403Caches's
-// own nil check already expects.
+// (it clears the caches too, which gvsTokenMinter doesn't expose). Returns
+// nil for a test fake (or any other non-PotProvider implementation) and for a
+// genuinely nil *bgutils.PotProvider — both read as "nothing to invalidate",
+// which is exactly what invalidate403Caches's own nil check already expects.
 func asPotProvider(m gvsTokenMinter) *bgutils.PotProvider {
 	concrete, _ := m.(*bgutils.PotProvider)
 	return concrete
@@ -466,8 +484,7 @@ func minterUsable(m gvsTokenMinter) bool {
 // resolve) spends whatever is left on the SAME shared deadline. This order
 // is deliberate, not incidental: credentialRefreshTimeoutFor's clamp can
 // take the whole budget as low as ~1/3 of a 30s-floor MaxTimeout (10s), and
-// a cold BotGuard mint can genuinely need tens of seconds — the sidecar's
-// own RequestTimeout budgets 90s for exactly that case. If the player-
+// a mint from scratch needs about half of that on a slow board. If the player-
 // response re-fetch ran first on a tight budget, a slow-but-honest fetch
 // could exhaust the whole window and hand GeneratePoTokenString an
 // already-expired context, killing the re-mint — which is the half this
@@ -535,14 +552,15 @@ func refreshGvsCredentials(
 // renewGvsCredentials is refreshGvsCredentials, and the live downloaders'
 // proactive renewal before their URL expires (liveURLRenewal, audit G48) when
 // recovering is false. A renewal recovers from nothing — no segment was
-// refused — so it skips invalidate403Caches: the shared cipher solver, the
-// POT caches and the session's visitor data are all still good. Dropping them
-// would cost a player-JS recompile for the sibling downloader for nothing
-// (the cost the verifier of yt-live-5 named), and, for a token bound to the
-// visitor session, hand the re-extraction a session of its own, whose URL
-// the binding guard below then refuses to install — leaving the renewal a
-// token alone and the URL to expire after all. The token is still re-minted
-// fresh (bypassCache), as yt-dlp mints each re-extraction's own.
+// refused — so it skips invalidate403Caches: it has no refused link to report,
+// and the shared cipher solver, the POT caches and the session's visitor data
+// are all still good. Dropping them would cost a player-JS recompile for the
+// sibling downloader for nothing (the cost the verifier of yt-live-5 named),
+// and, for a token bound to the visitor session, hand the re-extraction a
+// session of its own, whose URL the binding guard below then refuses to
+// install — leaving the renewal a token alone and the URL to expire after all.
+// The token is still re-minted fresh (bypassCache), as yt-dlp mints each
+// re-extraction's own.
 func renewGvsCredentials(
 	ctx context.Context,
 	job *JobContext,
@@ -568,13 +586,12 @@ func renewGvsCredentials(
 
 	// Mint FIRST — before the URL half spends any of the shared refreshCtx
 	// deadline. See the doc comment above for why: the clamp can leave as
-	// little as ~10s, a cold mint can need tens of seconds, and the token is
-	// the credential that actually went stale.
+	// little as ~10s, a mint from scratch can need half of that, and the token
+	// is the credential that actually went stale.
 	//
-	// A sidecar that is restarting is not waited for here: refreshCtx's
-	// deadline is nearer than the mint grace, so the mint fails at once
-	// (bgutils.PotProvider.awaitSidecar) and the URL half below has the
-	// whole budget, as it did before the grace existed.
+	// While no script worker can be started, the mint does not wait for one
+	// here: refreshCtx has less than a minute left, so the mint fails at once
+	// (jshost.MayWait) and the URL half below has the whole budget.
 	//
 	// Gated by the refreshed stream's own client, read from the same setup
 	// format the strategy chose (formatSourceByItag), by the rule every

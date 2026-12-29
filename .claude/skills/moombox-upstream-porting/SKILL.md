@@ -32,7 +32,7 @@ The sidecar's V8 path is the **primary** cipher (ejs) and BotGuard (bgutils-js) 
 
 **Dual-update obligation:** When upstream ships a fix:
 - **ejs fix** → re-vendor `bgutil-sidecar/vendor/ejs/` to the new commit, bump `VERSION`, run `node build.mjs` to regenerate the bundle, **and port the same change into `internal/cipher/extractor.go`** (a standing cost the owner accepted, RV-12): move `ejsPortVersion` to the new pin, add upstream's new test pairs to `internal/cipher/ejs_vectors.json`, and pass `TestEjsPortVectors` (`internal/jsworker/vectors_test.go`). Goja is the last solver asked, for an n and a signature alike, after the sidecar on the main and the tv variant, the sig spec and the sidecar's readiness grace (`compositeSolver`, the one place that decides the order).
-- **bgutils-js fix** → bump pin in `bgutil-sidecar/package.json`, run `npm install`, run `node build.mjs`. Consider porting to `internal/bgutils/botguard.go` and friends.
+- **bgutils-js fix** → bump pin in `bgutil-sidecar/package.json`, run `npm install`, run `node build.mjs`.
 - **yt-dlp fix** → port to `internal/youtube/` or `internal/twitch/`. No sidecar mirror.
 
 ## File Mappings
@@ -68,11 +68,11 @@ The sidecar runs ejs in V8 (Node.js). The `internal/cipher/` goja implementation
 ### BgUtils → Moombox
 | BgUtils Component | Sidecar | Fallback (Goja) | What It Covers |
 |--------------------|---------|----------------|----------------|
-| Challenge handling | `bgutils-js` npm dep in `bgutil-sidecar/` | `internal/bgutils/challenge.go` | Challenge descrambling |
-| BotGuard runtime | `bgutils-js` npm dep in `bgutil-sidecar/` | `internal/bgutils/botguard.go` | Goja VM execution |
-| Token minting | `bgutils-js` npm dep in `bgutil-sidecar/` | `internal/bgutils/webpo_minter.go` | PO token generation |
+| Challenge handling | `bgutils-js` npm dep in `bgutil-sidecar/` | — | Challenge descrambling |
+| BotGuard runtime | `bgutils-js` npm dep in `bgutil-sidecar/` | — | Running BotGuard's program |
+| Token minting | `bgutils-js` npm dep in `bgutil-sidecar/` | — | PO token generation |
 
-The sidecar uses `bgutils-js` (the consumable npm package from LuanRT/BgUtils) running in Node.js. The `internal/bgutils/` goja implementation is the fallback. npm pin in `bgutil-sidecar/package.json`.
+The sidecar uses `bgutils-js` (the consumable npm package from LuanRT/BgUtils) running in Node.js. There is no goja fallback for it. npm pin in `bgutil-sidecar/package.json`.
 
 ## Analysis Workflow
 

@@ -775,6 +775,10 @@ type SegmentDownloader struct {
 	// single refused segment read as the whole stream's.
 	wholeStreamRefusedAt atomic.Int64
 
+	// lastRefused is whether this run's last answer to a playlist or a segment
+	// refused the link (StoppedOnRefusal).
+	lastRefused atomic.Bool
+
 	// lastCatchUpFailure timestamps the most recent catch-up failure episode.
 	// The batch ceiling is throttled relative to it so a 403 burst stops
 	// being answered with 48 simultaneous requests (moonarchive damps its
@@ -1189,6 +1193,7 @@ func (d *SegmentDownloader) Start(ctx context.Context) error {
 	}
 	d.running = true
 	d.mu.Unlock()
+	d.lastRefused.Store(false) // this run has asked for nothing yet
 
 	defer func() {
 		d.mu.Lock()
@@ -1880,6 +1885,16 @@ func (d *SegmentDownloader) WholeStreamRefused() bool {
 	at := d.wholeStreamRefusedAt.Load()
 	return at > 0 && at-1 == d.currentSeq.Load()
 }
+
+// StoppedOnRefusal reports whether the last answer that this run got to a
+// playlist or a segment refused its link: a 403, or for HLS a 410 as well. A 410
+// to a DASH segment is none, because it says that the segment is gone. Whoever
+// rebuilds the download after a refusal renews a refused link: the token maker
+// has to hear of it, and the token in that link must not be taken again
+// (renewRefusedLink in internal/worker). It holds for every way out of the loop,
+// because no error says it: ErrQualityLost stands for a quality that was taken
+// away as well. Valid once Start returned.
+func (d *SegmentDownloader) StoppedOnRefusal() bool { return d.lastRefused.Load() }
 
 // BytesWritten returns total bytes written (lock-free).
 func (d *SegmentDownloader) BytesWritten() int64 {

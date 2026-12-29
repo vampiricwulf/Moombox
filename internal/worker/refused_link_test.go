@@ -1,0 +1,524 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/vampiricwulf/Moombox/internal/bgutils"
+	"github.com/vampiricwulf/Moombox/internal/cookies"
+	"github.com/vampiricwulf/Moombox/internal/database"
+	"github.com/vampiricwulf/Moombox/internal/engine"
+	"github.com/vampiricwulf/Moombox/internal/youtube"
+)
+
+// recordingMaker is a token maker that records what it was told, in order. The tests
+// about refused links put it behind a real provider: the recovery reaches the caches
+// only through that (asPotProvider), never through a fake minter.
+type recordingMaker struct {
+	numbered bool // every token ends with its number among those for its binding
+
+	mu    sync.Mutex
+	calls []string
+}
+
+func (m *recordingMaker) note(call string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, call)
+}
+
+func (m *recordingMaker) told() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.calls)
+}
+
+func (m *recordingMaker) Mint(_ context.Context, binding string, fresh bool) (string, error) {
+	call := "mint " + binding
+	if fresh {
+		call += " fresh"
+	}
+	m.note(call)
+	if !m.numbered {
+		return "token-for-" + binding, nil
+	}
+	n := 0
+	for _, c := range m.told() {
+		if strings.HasPrefix(c, "mint "+binding) {
+			n++
+		}
+	}
+	return fmt.Sprintf("token-for-%s-%d", binding, n), nil
+}
+func (m *recordingMaker) LinkRefused()      { m.note("link refused") }
+func (m *recordingMaker) Drop()             { m.note("drop") }
+func (m *recordingMaker) HoldsMinter() bool { return false }
+func (m *recordingMaker) CanStart() bool    { return true }
+
+// refreshesMintNothing gives the whole-file refreshes of a test a minter that takes the
+// reports of refused links and must not be asked for a token: the streams under test
+// carry none.
+func refreshesMintNothing(t *testing.T) {
+	t.Helper()
+	orig := vodRefreshMinter
+	vodRefreshMinter = func(*bgutils.PotProvider) gvsTokenMinter {
+		return &fakePotProvider{generate: func(context.Context, string, bool) (string, error) {
+			t.Error("the refresh of a stream that carries no token asked for one")
+			return "", nil
+		}}
+	}
+	t.Cleanup(func() { vodRefreshMinter = orig })
+}
+
+// askForAnotherVideo asks for the token of a recording that is not the one refused.
+func askForAnotherVideo(t *testing.T, pot *bgutils.PotProvider) {
+	t.Helper()
+	if tok, err := pot.GeneratePoTokenString(context.Background(), "another-video", false); err != nil || tok != "token-for-another-video" {
+		t.Fatalf("the other video's token = %q, %v", tok, err)
+	}
+}
+
+// TestARefusedVideoLinkIsReported: the whole-file refresh answers a chunk that the
+// origin refused, so it says so to the token maker, and before it asks for a token: that
+// one is then made from scratch. It says so for every refused link, also for a stream
+// that carries no token, because what is used up is what every token is made from. And
+// the finished token of another video is still handed out afterwards.
+//
+// Mutants: the report dropped from refreshVodURL; made after the mint; made only for a
+// stream that mints; the refresh dropping the caches (the other video's token is made
+// again).
+func TestARefusedVideoLinkIsReported(t *testing.T) {
+	const player = "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js"
+	const old, renewed = "http://cdn.invalid/videoplayback?expire=1&id=o-A&itag=137&clen=1000",
+		"http://cdn.invalid/videoplayback?expire=2&id=o-B&itag=137&clen=1000"
+	for _, tc := range []struct {
+		name, source string
+		want         []string
+	}{
+		{"a stream that carries a token", "web_creator", []string{"mint another-video", "link refused", "mint vodpot fresh"}},
+		{"a stream that carries none", "tv_auth", []string{"mint another-video", "link refused"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubRefreshVideoInfo(t, func() *youtube.VideoInfo {
+				return &youtube.VideoInfo{PlayerURL: player,
+					Formats: []youtube.Format{{Itag: 137, URL: renewed, ContentLength: "1000", Source: tc.source}}}
+			})
+			maker := &recordingMaker{}
+			pot := bgutils.NewPotProvider(maker, discardLogger{})
+			askForAnotherVideo(t, pot)
+			job, _ := vodPotJob(t)
+			job.YT = youtube.NewService(nil, &discardLogger{})
+			st := newVodRefreshState(nil, youtube.Format{Itag: 137, URL: old, ContentLength: "1000", Source: tc.source}, old)
+
+			if got, _ := refreshVodURL(context.Background(), job, player, st, stubCipherSolver{}, pot, "vodpot", "VOD video"); got != renewed {
+				t.Errorf("refreshVodURL = %q, want the renewed URL", got)
+			}
+			askForAnotherVideo(t, pot)
+			if got := maker.told(); !slices.Equal(got, tc.want) {
+				t.Errorf("the maker was told %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestARoutineRenewalIsNot: a live capture renews its link before that expires. Nothing
+// was refused, so the maker is told nothing but to make the new token, and no finished
+// token goes. The recovery from a 403 runs the same code: it reports the refused link
+// first, and then has the provider let everything go.
+//
+// Mutants: renewGvsCredentials calling invalidate403Caches whatever recovering says (the
+// first row); invalidate403Caches not reporting the link, or reporting it after the
+// caches are gone (the second).
+func TestARoutineRenewalIsNot(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		recovering bool
+		want       []string
+	}{
+		{"a routine renewal", false, []string{"mint another-video", "mint vd-123 fresh"}},
+		{"the recovery from a 403", true, []string{"mint another-video", "link refused", "drop", "mint vd-123 fresh", "mint another-video"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			maker := &recordingMaker{}
+			pot := bgutils.NewPotProvider(maker, discardLogger{})
+			askForAnotherVideo(t, pot)
+			job := &JobContext{Job: &database.Job{ID: "test-job", VideoID: "vid1"}, YT: youtube.NewService(nil, &discardLogger{}), Logger: discardLogger{}}
+			info := &youtube.VideoInfo{Formats: []youtube.Format{{Itag: 140, URL: "https://setup.invalid/videoplayback?id=1", Source: "web_creator"}}}
+
+			if _, tok := renewGvsCredentials(context.Background(), job, info, 140, nil, nil, pot, "vd-123", "test", tc.recovering); tok != "token-for-vd-123" {
+				t.Errorf("token = %q, want the new one", tok)
+			}
+			askForAnotherVideo(t, pot)
+			if got := maker.told(); !slices.Equal(got, tc.want) {
+				t.Errorf("the maker was told %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// recordLive runs the live loop over a capture of the stream that info describes, with a
+// real token provider in front of maker. The stream's tokens are bound to ACCOUNT, and as
+// for a members-only stream, each read of the player response takes one of its own, for
+// VIDEO. begin sets up the first downloads, run runs them and whatever the loop sets up
+// after them, and the stream is over once the second ones have ended. The quality monitor
+// always finds seen; when that is nil, there is no monitor. It returns the staging
+// directory.
+func recordLive(t *testing.T, maker *recordingMaker, info *youtube.VideoInfo, seen *QualityInfo,
+	begin func(*DownloadOrchestrator, *JobContext) (*DownloadResult, error),
+	run func(*DownloadOrchestrator, context.Context, *DownloadResult) error) string {
+	t.Helper()
+	w, db := testWorkerSetup(t)
+	job := &database.Job{ID: "refused1", VideoID: "VIDEO", URL: "u", Platform: "youtube", Status: database.StatusDownloading}
+	if seen == nil {
+		pin := 299 // the loop has no monitor for a pinned quality
+		job.SelectedVideoItag = &pin
+	}
+	if _, err := db.AddJob(job); err != nil {
+		t.Fatal(err)
+	}
+	o := w.orchestrator
+	o.solver, o.potProvider = stubCipherSolver{}, bgutils.NewPotProvider(maker, discardLogger{})
+	o.SetFfmpegPath(filepath.Join(t.TempDir(), "no-ffmpeg"))
+	jobCtx := &JobContext{Job: job, DB: db, Config: &JobConfig{MaximumTimeout: 600}, YT: youtube.NewService(cookies.NewCookieJar(), discardLogger{}),
+		StagingDir: t.TempDir(), OutputDir: t.TempDir(), Filename: "refused1", Logger: discardLogger{},
+		Interruption: &interruptionSignal{}, Run: &runRecord{}}
+	info.StreamStatus, info.GvsBinding, info.GvsBindingKind = youtube.StreamLive, "ACCOUNT", youtube.BindingDataSyncID
+
+	var ended atomic.Int32
+	origInfo, origRun, origProbe := liveVideoInfo, runLiveDownloaders, liveQualityProbe
+	t.Cleanup(func() { liveVideoInfo, runLiveDownloaders, liveQualityProbe = origInfo, origRun, origProbe })
+	liveVideoInfo = func(_ *youtube.Service, ctx context.Context, videoID string) (*youtube.VideoInfo, error) {
+		if ended.Load() > 1 {
+			return &youtube.VideoInfo{StreamStatus: youtube.StreamPostLive}, nil
+		}
+		if _, err := o.potProvider.GeneratePoTokenString(ctx, videoID, false); err != nil {
+			t.Errorf("the token for the player response: %v", err)
+		}
+		fresh := *info
+		return &fresh, nil
+	}
+	liveQualityProbe = func(*DownloadOrchestrator, *JobContext, bool) func(context.Context) (*QualityInfo, error) {
+		return func(context.Context) (*QualityInfo, error) { return seen, nil }
+	}
+	runLiveDownloaders = func(o *DownloadOrchestrator, ctx context.Context, res *DownloadResult) error {
+		defer ended.Add(1)
+		return run(o, ctx, res)
+	}
+
+	first, err := begin(o, jobCtx)
+	if err != nil {
+		t.Fatalf("the first setup: %v", err)
+	}
+	tracker := NewProgressTracker(db, job.ID, discardLogger{}, 0)
+	defer tracker.Close()
+	var lastSeg atomicTimeValue
+	if _, _, err := o.runLiveStreamDownload(t.Context(), jobCtx, jobCtx, 0, false, info, first, tracker,
+		func() bool { return false }, &lastSeg); err != nil {
+		t.Fatalf("runLiveStreamDownload = %v", err)
+	}
+	if got := ended.Load(); got != 2 {
+		t.Fatalf("the loop ran %d downloads, want the refused one and the one after it", got)
+	}
+	return jobCtx.StagingDir
+}
+
+// refusingYouTube serves one live stream of nine segments as an HLS master or a DASH
+// manifest, and answers with status and body once the first link has got three of them. A
+// new link, which begins with another master or manifest, gets all.
+type refusingYouTube struct {
+	*httptest.Server
+	status int
+	body   string
+	over   atomic.Bool // the last segment was served
+
+	mu     sync.Mutex
+	links  int
+	lists  int
+	tokens []string // those in the links for playlists and segments, each once
+}
+
+const refusingYouTubeLast = 8
+
+func newRefusingYouTube(t *testing.T, status int, body string) *refusingYouTube {
+	t.Helper()
+	y := &refusingYouTube{status: status, body: body}
+	y.Server = httptest.NewServer(y)
+	t.Cleanup(y.Close)
+	return y
+}
+
+func (y *refusingYouTube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	y.mu.Lock()
+	defer y.mu.Unlock()
+	origin := "http://" + r.Host
+	if token := r.URL.Query().Get("pot"); token != "" && !slices.Contains(y.tokens, token) {
+		y.tokens = append(y.tokens, token)
+	}
+	switch p := r.URL.Path; {
+	case strings.HasPrefix(p, "/master"):
+		y.links++
+		fmt.Fprintf(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720,FRAME-RATE=30\n%s/variant/index.m3u8\n", origin)
+	case strings.HasPrefix(p, "/manifest"):
+		y.links++
+		_, _ = io.WriteString(w, strings.ReplaceAll(potTestMPD, "https://r4---sn.googlevideo.com", origin))
+	case strings.HasPrefix(p, "/variant"):
+		y.lists++
+		last, end := 2, ""
+		if y.lists > 1 {
+			if y.links == 1 {
+				y.refuse(w)
+				return
+			}
+			last, end = refusingYouTubeLast, "#EXT-X-ENDLIST\n"
+		}
+		_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n")
+		for seq := range last + 1 {
+			fmt.Fprintf(w, "#EXTINF:1.0,\n%s/segment/%d\n", origin, seq)
+		}
+		_, _ = io.WriteString(w, end)
+	default: // a segment; its number is the end of the path
+		seq, _ := strconv.Atoi(path.Base(p))
+		w.Header().Set("X-Head-Seqnum", strconv.Itoa(refusingYouTubeLast))
+		switch {
+		case seq > refusingYouTubeLast:
+			w.WriteHeader(http.StatusGone) // the stream is over
+		case seq > 2 && y.links == 1:
+			y.refuse(w)
+		default:
+			fmt.Fprintf(w, "[%d]", seq)
+			if seq == refusingYouTubeLast {
+				y.over.Store(true)
+			}
+		}
+	}
+}
+
+// seen are the tokens of the links, in the order in which they came.
+func (y *refusingYouTube) seen() []string {
+	y.mu.Lock()
+	defer y.mu.Unlock()
+	return slices.Clone(y.tokens)
+}
+
+func (y *refusingYouTube) refuse(w http.ResponseWriter) {
+	w.WriteHeader(y.status)
+	_, _ = io.WriteString(w, y.body)
+}
+
+// A live capture whose link is refused goes on with a new link, and that one gets a new
+// token: the finished one is in the refused link. The token maker hears of it before
+// anything else asks for a token, also before the player response is read again: a token
+// made for that in between would come from what is used up, and go with the others. In the
+// captures here nobody else tells the maker, because the hook that does is only for a
+// refused segment, and for DASH only if the answer does not name the token. The playlist
+// of a quality that was taken away is no refusal: nobody is told, and the new link takes
+// the finished token. Nor is the 410 past the last segment, with which the DASH stream
+// ends: there it is the segment that is missing.
+//
+// Mutants: renewRefusedLink not called after ErrQualityLost, or after the player response is
+// read; not telling the maker, or not dropping the finished tokens (the second link has
+// the first token); called for every rebuild (the last row).
+func TestARebuildAfterARefusalGetsANewToken(t *testing.T) {
+	const first, second = "token-for-ACCOUNT-1", "token-for-ACCOUNT-2"
+	anew := []string{"mint ACCOUNT", "link refused", "drop", "mint VIDEO", "mint ACCOUNT"}
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		hls    bool
+		told   []string
+		tokens []string
+	}{
+		{"HLS, the playlist refused", http.StatusForbidden, "", true, anew, []string{first, second}},
+		{"HLS, the playlist gone", http.StatusGone, "", true, anew, []string{first, second}},
+		{"DASH, refused for its token", http.StatusForbidden, "missing_pot", false, anew, []string{first, second}},
+		{"HLS, the quality taken away", http.StatusNotFound, "", true, []string{"mint ACCOUNT", "mint VIDEO"}, []string{first}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			yt := newRefusingYouTube(t, tc.status, tc.body)
+			prev := newSegmentDownloader
+			newSegmentDownloader = func(opts engine.DownloaderOptions) *engine.SegmentDownloader {
+				opts.CheckStreamStatus = func(context.Context) (bool, error) { return yt.over.Load(), nil }
+				d := engine.NewSegmentDownloader(opts)
+				d.SetFastDelaysForTests(100)
+				return d
+			}
+			t.Cleanup(func() { newSegmentDownloader = prev })
+
+			info := &youtube.VideoInfo{DashManifestURL: yt.URL + "/manifest", DashManifestSource: "web_safari"}
+			if tc.hls {
+				info = &youtube.VideoInfo{HlsManifestURL: yt.URL + "/master", HlsManifestSource: "web_safari"}
+			}
+			maker := &recordingMaker{numbered: true}
+			staging := recordLive(t, maker, info, nil, func(o *DownloadOrchestrator, job *JobContext) (*DownloadResult, error) {
+				return o.refreshDownload(t.Context(), job, info, tc.hls)
+			}, (*DownloadOrchestrator).runDownloaders)
+
+			if got := maker.told(); !slices.Equal(got, tc.told) {
+				t.Errorf("the maker was told %q, want %q", got, tc.told)
+			}
+			if got := yt.seen(); !slices.Equal(got, tc.tokens) {
+				t.Errorf("the links had the tokens %q, want %q", got, tc.tokens)
+			}
+			file := "video_stream"
+			if tc.hls {
+				file = "video.ts"
+			}
+			if got := readStaged(t, filepath.Join(staging, file)); got != "[0][1][2][3][4][5][6][7][8]" {
+				t.Errorf("%s = %q, want every segment once", file, got)
+			}
+		})
+	}
+}
+
+// A run can also just give up on a refused link, because nobody could tell whether the
+// stream was still live: a members-only stream is hidden from the check. The loop reads the
+// player response then to find out, and only if the stream is live does a new link follow,
+// with a new token. Two ends are no refusal of the link, although the last answer was one.
+// One segment stays refused while later ones are served: the recording goes on behind it.
+// And the monitor saw the quality change, which is why the old link has nothing more: the
+// downloads can still say that they lost it, because they end what they are doing first.
+//
+// Mutants: renewRefusedLink not called before the refresh of a stream that is still live
+// (the first two rows); looking at the video alone (the second); called for a refused
+// segment (the third), or for a change that the monitor saw (the last).
+func TestHowARunEndsDecidesWhetherItsLinkIsReported(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	gaveUp := errors.New("HLS playlist fetch failed after 6 consecutive errors: HTTP 403")
+	anew := []string{"mint ACCOUNT", "mint VIDEO", "link refused", "drop", "mint ACCOUNT"}
+	unchanged := []string{"mint ACCOUNT", "mint VIDEO"}
+	for _, tc := range []struct {
+		name  string
+		end   error        // of the first run
+		audio bool         // the sound's download was refused, not the video's
+		seen  *QualityInfo // by the monitor, while the first run is on
+		told  []string
+	}{
+		{"the link given up", gaveUp, false, nil, anew},
+		{"the link of the sound given up", gaveUp, true, nil, anew},
+		{"one segment refused", &engine.SegmentRefusedError{Seq: 42}, false, nil, unchanged},
+		{"the quality changed", engine.ErrQualityLost, false, &QualityInfo{Width: 640, Height: 360, Label: "360p"}, unchanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// It stops on a refusal, for real, before the bubble with its own clock begins.
+			refused := engine.NewSegmentDownloader(engine.DownloaderOptions{BaseURL: srv.URL + "/index.m3u8",
+				OutputFile: filepath.Join(t.TempDir(), "video_stream"), IsHls: true, StartSeq: -1})
+			refused.SetFastDelaysForTests(500)
+			if err := refused.Start(t.Context()); err == nil || !refused.StoppedOnRefusal() {
+				t.Fatalf("Start = %v, StoppedOnRefusal = %v; want a run that stopped on a refusal", err, refused.StoppedOnRefusal())
+			}
+			synctest.Test(t, func(t *testing.T) {
+				serveInBubble(t, &manifestHandler{body: potTestMPD})
+				maker := &recordingMaker{}
+				runs := 0
+				info := &youtube.VideoInfo{DashManifestURL: "http://m.invalid/manifest", DashManifestSource: "web_safari"}
+				recordLive(t, maker, info, tc.seen, func(o *DownloadOrchestrator, job *JobContext) (*DownloadResult, error) {
+					res, err := o.refreshDownload(t.Context(), job, info, false)
+					switch {
+					case err != nil:
+					case tc.audio:
+						res.AudioDownloader = refused
+					default:
+						res.VideoDownloader = refused
+					}
+					return res, err
+				}, func(*DownloadOrchestrator, context.Context, *DownloadResult) error {
+					if runs++; runs > 1 {
+						return nil
+					}
+					if tc.seen != nil {
+						time.Sleep(qualityMonitorInterval + 10*time.Second) // the monitor looks meanwhile
+					}
+					return tc.end
+				})
+				time.Sleep(2 * activityUpdateInterval) // the progress line's ticker ends
+				if got := maker.told(); !slices.Equal(got, tc.told) {
+					t.Errorf("the maker was told %q, want %q", got, tc.told)
+				}
+			})
+		})
+	}
+}
+
+// A setup can be refused itself, when it asks for its master playlist or its manifest. It
+// fails then, and whoever sets the capture up again some minutes later must not take the
+// same token: if this is the only recording, nothing else would let it go for hours. So
+// the setup reports the link, also one that carried no token, as every refused link is
+// reported. It asks only once itself. A manifest that is gone and a playlist that does
+// not exist are no refusals, and the next setup takes the finished token.
+//
+// Mutants: the report dropped from DownloadHls or from DownloadDash; the 410 left out for
+// HLS, or counted for DASH; every failure reported; only links with a token reported.
+func TestARefusedSetupReportsItsLink(t *testing.T) {
+	const first, second = "/pot/token-for-ACCOUNT-1", "/pot/token-for-ACCOUNT-2"
+	anew := []string{"mint ACCOUNT", "link refused", "drop", "mint ACCOUNT", "link refused", "drop"}
+	for _, tc := range []struct {
+		name   string
+		hls    bool
+		source string
+		status int
+		told   []string // by two setups
+		links  []string // what the two links end with
+	}{
+		{"HLS, refused", true, "web_safari", http.StatusForbidden, anew, []string{first, second}},
+		{"HLS, gone", true, "web_safari", http.StatusGone, anew, []string{first, second}},
+		{"HLS, refused without a token", true, "visionos", http.StatusForbidden,
+			[]string{"link refused", "drop", "link refused", "drop"}, []string{"", ""}},
+		{"HLS, not found", true, "web_safari", http.StatusNotFound, []string{"mint ACCOUNT"}, []string{first, first}},
+		{"DASH, refused", false, "web_safari", http.StatusForbidden, anew, []string{first, second}},
+		{"DASH, gone", false, "web_safari", http.StatusGone, []string{"mint ACCOUNT"}, []string{first, first}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var links []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				links = append(links, strings.TrimPrefix(r.URL.Path, "/m"))
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			maker := &recordingMaker{numbered: true}
+			pot := bgutils.NewPotProvider(maker, discardLogger{})
+			job, _ := vodPotJob(t)
+			info := &youtube.VideoInfo{StreamStatus: youtube.StreamLive, GvsBinding: "ACCOUNT", GvsBindingKind: youtube.BindingDataSyncID}
+			setup := DownloadDash
+			if tc.hls {
+				setup = DownloadHls
+				info.HlsManifestURL, info.HlsManifestSource = srv.URL+"/m", tc.source
+			} else {
+				info.DashManifestURL, info.DashManifestSource = srv.URL+"/m", tc.source
+			}
+			for range 2 {
+				if res, err := setup(t.Context(), job, info, nil, nil, pot, nil); err == nil {
+					t.Fatalf("the setup = %+v, want it to fail", res)
+				}
+			}
+			if got := maker.told(); !slices.Equal(got, tc.told) {
+				t.Errorf("the maker was told %q, want %q", got, tc.told)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(links, tc.links) {
+				t.Errorf("the links ended with %q, want %q: one request for each setup", links, tc.links)
+			}
+		})
+	}
+}

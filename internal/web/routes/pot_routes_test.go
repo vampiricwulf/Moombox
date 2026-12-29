@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -179,6 +181,38 @@ func TestPotGetReturnsErrorOnProviderFailure(t *testing.T) {
 	}
 }
 
+func TestPotGetLogsNoBindingAndNoToken(t *testing.T) {
+	// yt-dlp binds a signed-out session's token to its visitor data, so the
+	// binding must not reach the log, and neither must the token. The two
+	// lines that the plugin's guide tells operators to look for stay.
+	const visitor, token = "CgtWaXNpdG9yRGF0YSiAgICAgICAgAEyCgoCVVMSBBoAIDQ%3D", "a-token-that-no-line-may-hold"
+	rl := web.NewRateLimiter(100, time.Minute)
+	t.Cleanup(rl.Close)
+	logs := &recordingLogger{}
+	r := chi.NewRouter()
+	PotRoutes(r, &PotRoutesDeps{
+		PotProvider: &fakePotProvider{sessionToken: token, sessionBinding: visitor},
+		StartTime:   time.Now(),
+		RateLimit:   rl,
+		Logger:      logs,
+	})
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, loopbackPotRequest("POST", "/get_pot", map[string]any{"content_binding": visitor}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get_pot: want 200, got %d", rec.Code)
+	}
+
+	got := logs.all()
+	for _, line := range []string{"[PotProvider] POT requested", "[PotProvider] POT generated"} {
+		if !strings.Contains(got, line) {
+			t.Errorf("the log lacks %q:\n%s", line, got)
+		}
+	}
+	if strings.Contains(got, visitor[:20]) || strings.Contains(got, token) {
+		t.Errorf("the log holds the binding or the token:\n%s", got)
+	}
+}
+
 // --- /invalidate_caches ---
 
 func TestInvalidateCachesCallsProvider(t *testing.T) {
@@ -312,14 +346,11 @@ func TestMinterCacheRejectsNonLoopback(t *testing.T) {
 func TestPotStatsReturnsCounters(t *testing.T) {
 	f := newPotFixture(t)
 	f.prov.stats = bgutils.PotStats{
-		SessionHits:        12,
-		MinterHits:         3,
-		MintersCreated:     2,
-		MintersInvalidated: 1,
-		MintersEvicted:     1,
-		GenerateErrors:     4,
-		InflightWaits:      6,
-		CachedMinters:      1,
+		SessionHits:    12,
+		GenerateErrors: 4,
+		InflightWaits:  6,
+		MintsOK:        3,
+		MintsFailed:    2,
 	}
 
 	req := loopbackPotRequest("GET", "/pot_stats", nil)
@@ -329,12 +360,14 @@ func TestPotStatsReturnsCounters(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("pot_stats: want 200, got %d", rec.Code)
 	}
-	var got bgutils.PotStats
+	// Read by name: an operator's script samples the counters by theirs.
+	var got map[string]uint64
 	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
 		t.Fatalf("decode pot_stats response: %v", err)
 	}
-	if got != f.prov.stats {
-		t.Errorf("pot_stats: want %+v, got %+v", f.prov.stats, got)
+	want := map[string]uint64{"session_hits": 12, "generate_errors": 4, "inflight_waits": 6, "mints_ok": 3, "mints_failed": 2}
+	if !maps.Equal(got, want) {
+		t.Errorf("pot_stats: want %v, got %v", want, got)
 	}
 }
 

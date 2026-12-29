@@ -21,6 +21,7 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/cookies"
 	"github.com/vampiricwulf/Moombox/internal/database"
 	"github.com/vampiricwulf/Moombox/internal/engine"
+	"github.com/vampiricwulf/Moombox/internal/jshost"
 	"github.com/vampiricwulf/Moombox/internal/logger"
 	"github.com/vampiricwulf/Moombox/internal/monitor"
 	"github.com/vampiricwulf/Moombox/internal/notifications"
@@ -696,6 +697,18 @@ func (s *runState) initConfigAndLogger(logLevelOverride string) error {
 // start or exit by no more than this.
 const consoleBannerFlush = time.Second
 
+// noTokenMaker makes no tokens: every mint fails as if no script worker could be
+// started. The program's own maker (internal/potoken) takes its place.
+type noTokenMaker struct{}
+
+func (noTokenMaker) Mint(context.Context, string, bool) (string, error) {
+	return "", jshost.ErrUnavailable
+}
+func (noTokenMaker) LinkRefused()      {}
+func (noTokenMaker) Drop()             {}
+func (noTokenMaker) HoldsMinter() bool { return false }
+func (noTokenMaker) CanStart() bool    { return false }
+
 func (s *runState) initServices(logLevelOverride string) error {
 	if !s.useTUI {
 		fmt.Println("Loading configuration...")
@@ -857,27 +870,16 @@ func (s *runState) initServices(logLevelOverride string) error {
 	// =========================================================================
 	// 7. PO Token provider
 	// =========================================================================
-	// The interpreter-hash disk cache that previously lived in BgConfig
-	// was removed (test.41) -- it sent cached hashes back to YouTube but
-	// didn't actually cache the interpreter SCRIPT, so YouTube responded
-	// with BAD_CONFIG. Phase 1 of the sidecar arc deleted the dead code
-	// outright; the goja-fallback path now always fetches a fresh
-	// interpreter, and the sidecar path runs entirely inside Node.
-	potProvider := bgutils.NewPotProvider(&bgutils.BgConfig{}, log)
+	potProvider := bgutils.NewPotProvider(noTokenMaker{}, log)
 	s.potProvider = potProvider
 
 	// =========================================================================
 	// 7b. BotGuard sidecar (Node + JSDOM + bgutils-js subprocess)
 	// =========================================================================
-	// The sidecar produces real PO tokens, which the goja-only path can't:
-	// BotGuard's program aborts under goja's incomplete DOM stand-in and
-	// answers with the websafe fallback only, which webpo_client rejects as
-	// a token (see "Why a Sidecar" in docs/spec/platform-services.md). On a
-	// failure we log a warning; a configured sidecar that is down is not
-	// replaced by the goja path, so PO-token-gated formats wait for the
-	// supervisor below to bring the sidecar back. Downloads that need no PO
-	// token keep working, and signatures go to a learned sig spec and then
-	// to goja's port of ejs, asked last.
+	// The sidecar solves signatures and n, with ejs on V8. On a failure we log
+	// a warning; until the supervisor below brings the sidecar back,
+	// signatures go to a learned sig spec and then to goja's port of ejs,
+	// asked last.
 	//
 	// First launch extracts the embedded payload (roughly 115-150 MB,
 	// depending on platform) to %LOCALAPPDATA%/Moombox/sidecar
@@ -886,8 +888,7 @@ func (s *runState) initServices(logLevelOverride string) error {
 	//
 	// The sidecar is SUPERVISED. Started once and never restarted, a crashed
 	// or OOM-aborted child latched unhealthy for the rest of a 24/7 run,
-	// taking every signature-ciphered format (bar the learned sig specs) and every
-	// real PO token with it.
+	// taking every signature-ciphered format (bar the learned sig specs) with it.
 	var bgSupervisor *sidecar.Supervisor
 	const startSidecar = true // no setting turns it off
 	if startSidecar {
@@ -920,32 +921,26 @@ func (s *runState) initServices(logLevelOverride string) error {
 		// handle is a no-op, and main.go's memory log already gates on
 		// IsHealthy().
 		s.bgSidecar = bgSidecar
-		// Attached before the first start, for the same reason: it is what
-		// puts PotProvider in sidecar mode, where a mint during an outage
-		// fails at once instead of running the in-process BotGuard pass that
-		// mints nothing — and a failed first start is an outage like any
-		// other.
-		potProvider.SetSidecar(bgSidecar)
 
 		sCtx, sCancel := context.WithTimeout(s.ctx, 60*time.Second)
 		startErr := bgSidecar.Start(sCtx)
 		sCancel()
 		if startErr != nil {
-			log.Warn("BotGuard sidecar failed to start; no PO tokens will be minted until the supervisor gets it up (signatures and n are still solved, by the learned sig specs and the in-process goja solver)",
+			log.Warn("BotGuard sidecar failed to start; until the supervisor gets it up, signatures and n are solved by the learned sig specs and the in-process goja solver",
 				slog.String("error", startErr.Error()))
 			sidecar.PublishHealth(sidecar.Health{Healthy: false, Reason: startErr.Error(), Since: time.Now()})
 			// A first start that never succeeded cannot reach markUnhealthy
 			// (the CAS needs healthy==true), so the supervisor is told by
-			// hand. Same outcome for the operator either way: no PO tokens
-			// until a child comes up; signatures are still solved, from the
-			// learned sig specs and goja last, and n by goja.
+			// hand. Same outcome for the operator either way: until a child
+			// comes up, signatures are solved from the learned sig specs and
+			// goja last, and n by goja.
 			sup.Notify("initial start failed: " + startErr.Error())
 		} else {
 			sidecar.PublishHealth(sidecar.Health{Healthy: true, Since: time.Now()})
 			log.Info("BotGuard sidecar ready", slog.String("cacheDir", bgSidecar.CacheDir()))
 		}
 	} else {
-		log.Warn("BotGuard sidecar disabled in config; no PO tokens will be minted, and signatures are left to the in-process goja solver")
+		log.Warn("BotGuard sidecar disabled in config; signatures are left to the in-process goja solver")
 	}
 
 	// =========================================================================
@@ -992,16 +987,14 @@ func (s *runState) initServices(logLevelOverride string) error {
 	// Wire PO token provider into Innertube player requests (audit youtube.md C1).
 	ytService.PlayerAPI.SetPotProvider(potProvider)
 
-	// Re-wire both consumers every time the supervisor brings the child back.
-	// PotProvider holds the same handle, so SetSidecar is idempotent there —
-	// but it is also what installs it after a FAILED first start. The cipher
-	// sidecar solver is REBUILT rather than reused: its per-player "already
-	// sent" map describes the memory of the child that just died.
+	// Re-wire the cipher solver every time the supervisor brings the child
+	// back, after a FAILED first start too. The sidecar solver is REBUILT
+	// rather than reused: its per-player "already sent" map describes the
+	// memory of the child that just died.
 	if bgSupervisor != nil {
 		bgSup := bgSupervisor
 		sc := s.bgSidecar
 		bgSup.SetOnUp(func() {
-			potProvider.SetSidecar(sc)
 			cipherSolver.SetSidecar(cipher.NewSidecarSolver(sc, gojaSolver))
 		})
 		go func() {

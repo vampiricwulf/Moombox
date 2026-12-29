@@ -501,7 +501,7 @@ func TestDownloadManifestlessDashMissingPot(t *testing.T) {
 			built := recordDownloaders(t)
 			job, logs := vodPotJob(t)
 			job.Job.SelectedVideoItag = tc.pin
-			res, err := DownloadManifestlessDash(context.Background(), job, tc.info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
+			res, err := DownloadManifestlessDash(context.Background(), job, tc.info, stubCipherSolver{}, nil, bgutils.NewPotProvider(&recordingMaker{}, discardLogger{}), nil)
 			if n := int(calls.Load()); n != tc.wantMints {
 				t.Errorf("mint ran %d times, want %d", n, tc.wantMints)
 			}
@@ -984,7 +984,8 @@ func TestLiveGuessedDashManifestFallsToHls(t *testing.T) {
 				HlsManifestSource:  "web_safari",
 				GvsBindingGuessed:  tc.guessed,
 			}
-			res, err := setupWithFallback(context.Background(), job, DashStrategy, false, info, &StrategyDeps{PotProvider: &bgutils.PotProvider{}})
+			res, err := setupWithFallback(context.Background(), job, DashStrategy, false, info,
+				&StrategyDeps{PotProvider: bgutils.NewPotProvider(&recordingMaker{}, discardLogger{})})
 			ms.mu.Lock()
 			paths := append([]string(nil), ms.paths...)
 			ms.mu.Unlock()

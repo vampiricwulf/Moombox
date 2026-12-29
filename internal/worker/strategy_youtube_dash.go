@@ -114,13 +114,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 	// GVS PO token: bound per yt-dlp's get_webpo_content_binding rule —
 	// experiment flag → videoID, authenticated → datasyncID, otherwise
 	// visitorData — resolved once at extraction (withAttestation) and carried
-	// on videoInfo, so every strategy mints under the same identity. Minted
-	// via the cached /att/get minter, the same sourcing
-	// bgutil-ytdlp-pot-provider uses; the challenge-sourced fresh-per-mint
-	// minters exceed upstream and stay dormant (see GenerateGvsPoToken). If
-	// premieres 403 despite the yt-dlp-parity bindings, those minters are the
-	// next variable to trial, and the provenance log line should then also
-	// say whether a watch-page ytAtN challenge was present ("page"/"none").
+	// on videoInfo, so every strategy mints under the same identity.
 	// Activated 2026-08-16 after the 10c2efd revert's suspect — the bundled
 	// token-policy change — was exonerated (the stall reproduced on baseline;
 	// root cause was the ANDROID_VR client ranking, fixed in e9d1388).
@@ -181,6 +175,9 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 	manifestData, status, err := fetchURL(ctx, dashURL)
 	if err != nil {
 		return nil, fmt.Errorf("fetch DASH manifest: %w", err)
+	}
+	if status == http.StatusForbidden {
+		reportRefusedLink(job, potProvider, "the DASH manifest (HTTP 403)")
 	}
 	// A manifest refused (403) the token minted under a guessed binding was
 	// refused for that token, most likely: it is bound to an identity the
