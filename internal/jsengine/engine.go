@@ -1,0 +1,370 @@
+// Package jsengine runs scripts on QuickJS, which modernc.org/libquickjs
+// translates from C to Go. It is a thin layer: run text or compiled code, end
+// it at a time or memory limit, and lend it functions written in Go.
+//
+// How the engine is interrupted, how it calls Go, and how errors and strings
+// cross over follow modernc.org/quickjs v0.27.0 (Copyright 2024 The quickjs-go
+// Authors, BSD-3-Clause), the general wrapper around the same engine.
+//
+// Engines are independent of each other, with one exception: on Windows
+// modernc.org/libc converts local dates in one buffer for the whole process,
+// so two engines that do it at the same moment both get wrong ones.
+package jsengine
+
+import (
+	"errors"
+	"strings"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+	"unsafe"
+
+	"modernc.org/libc"
+	lib "modernc.org/libquickjs"
+)
+
+// Version names the engine. Compiled code is good for this engine only.
+const Version = "libquickjs v0.14.0"
+
+var (
+	// ErrStopped is how a call ends that ran into its time limit or that Stop
+	// ended.
+	ErrStopped = errors.New("the script was stopped at its time limit")
+	// ErrMemory is how a call ends that failed after the engine was refused
+	// memory. A script that did without it has not failed.
+	ErrMemory = errors.New("the script reached its memory limit")
+
+	errUnusable = errors.New("the script engine is closed or busy")
+)
+
+// What an engine is doing.
+const (
+	idle     int32 = iota
+	running        // a call is in progress
+	stopping       // and Stop was called since it began
+	closed
+)
+
+// Engine is one QuickJS engine with one global object. One goroutine may use
+// it at a time; only Stop may come from another. A function given to Define
+// runs in the middle of a call and may use nothing of the engine but Stop.
+type Engine struct {
+	tls     *libc.TLS
+	runtime uintptr // *lib.TJSRuntime
+	context uintptr // *lib.TJSContext
+
+	state     atomic.Int32
+	limit     time.Duration
+	callbacks []any // see callback
+
+	// Of the call in progress:
+	deadline time.Time // zero: no limit
+	cut      bool      // it has to end before its script does
+	refused  bool      // the engine was refused memory
+	panicked any       // what a host function panicked with
+}
+
+// New returns an engine whose scripts can hold up to memoryLimit bytes.
+func New(memoryLimit int) (*Engine, error) {
+	e := &Engine{tls: libc.NewTLS()}
+	if e.runtime = lib.XJS_NewRuntime(e.tls); e.runtime != 0 {
+		if e.context = lib.XJS_NewContext(e.tls, e.runtime); e.context == 0 {
+			lib.XJS_FreeRuntime(e.tls, e.runtime)
+		}
+	}
+	if e.context == 0 {
+		e.tls.Close()
+		return nil, errors.New("no memory for a script engine")
+	}
+	lib.XJS_SetInterruptHandler(e.tls, e.runtime, e.callback(e.poll), 0)
+	e.watchMemory()
+	lib.XJS_SetMemoryLimit(e.tls, e.runtime, lib.Tsize_t(memoryLimit))
+	return e, nil
+}
+
+// Close frees the engine's memory. Later calls fail.
+func (e *Engine) Close() {
+	if !e.state.CompareAndSwap(idle, closed) {
+		return // closed before, or lost: see run
+	}
+	lib.XJS_FreeContext(e.tls, e.context)
+	lib.XJS_FreeRuntime(e.tls, e.runtime)
+	e.tls.Close()
+	e.callbacks = nil
+}
+
+// SetLimit bounds the time of every later call. 0 means no limit.
+func (e *Engine) SetLimit(d time.Duration) { e.limit = d }
+
+// Stop ends the call in progress with ErrStopped. Between two calls it does
+// nothing: it never reaches the next one.
+func (e *Engine) Stop() { e.state.CompareAndSwap(running, stopping) }
+
+// Eval runs src as a script and returns String(result). When the script throws,
+// the error reads as String of what it threw.
+func (e *Engine) Eval(src string) (string, error) {
+	var out string
+	err := e.run(func() error {
+		result, err := e.script(src, lib.MJS_EVAL_TYPE_GLOBAL)
+		if err != nil {
+			return err
+		}
+		text, ok := e.text(result)
+		e.free(result)
+		if !ok {
+			return e.exception()
+		}
+		out = text
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return out, nil
+}
+
+// RunJobs runs the promise jobs that wait, and those that they add, until none
+// is left. A job that fails does not keep the others from running; the first
+// error is returned.
+func (e *Engine) RunJobs() error {
+	return e.run(func() (first error) {
+		for lib.XJS_IsJobPending(e.tls, e.runtime) != 0 && !e.mustEnd() {
+			if lib.XJS_ExecutePendingJob(e.tls, e.runtime, 0) < 0 {
+				if err := e.exception(); first == nil {
+					first = err
+				}
+			}
+		}
+		return first
+	})
+}
+
+// Define makes fn a global function. It is called with String(argument).
+func (e *Engine) Define(name string, fn func(arg string) string) error {
+	return e.run(func() error {
+		cname, err := libc.CString(name)
+		if err != nil {
+			return err
+		}
+		defer libc.Xfree(e.tls, cname)
+		host := e.callback(func(_ *libc.TLS, _ uintptr, _ lib.TJSValue, _ int32, args uintptr) lib.TJSValue {
+			return e.host(fn, *at[lib.TJSValue](args))
+		})
+		// The length of 1 makes the engine supply an argument that is missing.
+		function := lib.XJS_NewCFunction2(e.tls, e.context, host, cname, 1, lib.EJS_CFUNC_generic, 0)
+		if isException(function) {
+			return e.exception()
+		}
+		global := lib.XJS_GetGlobalObject(e.tls, e.context)
+		// This takes function over, even when it fails.
+		done := lib.XJS_DefinePropertyValueStr(e.tls, e.context, global, cname, function,
+			lib.MJS_PROP_WRITABLE|lib.MJS_PROP_CONFIGURABLE|lib.MJS_PROP_THROW)
+		e.free(global)
+		if done < 0 {
+			return e.exception()
+		}
+		return nil
+	})
+}
+
+// run makes one call into the engine, with a limit of its own, and says how it
+// ended. What ended a script does not always come out as its exception: a
+// promise takes any exception for a rejection, and the script goes on.
+func (e *Engine) run(call func() error) error {
+	if !e.state.CompareAndSwap(idle, running) {
+		return errUnusable
+	}
+	e.deadline, e.cut, e.refused, e.panicked = time.Time{}, false, false, nil
+	if e.limit != 0 {
+		e.deadline = time.Now().Add(e.limit)
+	}
+	// If call does not return, a panic or runtime.Goexit has come up through
+	// the engine and taken frames away that its memory still points to. Running
+	// it again, or freeing that memory, could write there. So it is lost.
+	after := closed
+	defer func() { e.state.Store(after) }()
+	err := call()
+	after = idle
+	if e.panicked != nil {
+		panic(e.panicked)
+	}
+	if e.cut || e.state.Load() == stopping {
+		return ErrStopped
+	}
+	return err
+}
+
+// mustEnd reports whether the call in progress has to end now. Once true, it
+// stays true until the call has ended.
+func (e *Engine) mustEnd() bool {
+	e.cut = e.cut || e.panicked != nil || e.state.Load() == stopping ||
+		!e.deadline.IsZero() && !time.Now().Before(e.deadline)
+	return e.cut
+}
+
+// poll is what the engine asks every 10,000 steps of a script: anything but 0
+// ends it, past every catch and finally.
+func (e *Engine) poll(*libc.TLS, uintptr, uintptr) int32 {
+	if e.mustEnd() {
+		return 1
+	}
+	return 0
+}
+
+// watchMemory notes when the engine is refused memory. The exception does not
+// tell: with no room for an error object the engine throws null, as a script
+// can too, and a script can catch the error and throw another.
+func (e *Engine) watchMemory() {
+	functions := &at[lib.TJSRuntime](e.runtime).Fmalloc_ctx.Fmf
+	malloc := *(*func(*libc.TLS, uintptr, lib.Tsize_t) uintptr)(unsafe.Pointer(&functions.Fjs_malloc))
+	realloc := *(*func(*libc.TLS, uintptr, uintptr, lib.Tsize_t) uintptr)(unsafe.Pointer(&functions.Fjs_realloc))
+	functions.Fjs_malloc = e.callback(func(tls *libc.TLS, state uintptr, size lib.Tsize_t) uintptr {
+		p := malloc(tls, state, size)
+		e.refused = e.refused || p == 0
+		return p
+	})
+	functions.Fjs_realloc = e.callback(func(tls *libc.TLS, state, old uintptr, size lib.Tsize_t) uintptr {
+		p := realloc(tls, state, old, size)
+		e.refused = e.refused || p == 0
+		return p
+	})
+}
+
+// host calls fn for the script that called it with arg.
+func (e *Engine) host(fn func(string) string, arg lib.TJSValue) lib.TJSValue {
+	s, ok := e.text(arg)
+	if !ok {
+		return lib.TJSValue{Ftag: lib.EJS_TAG_EXCEPTION}
+	}
+	s = e.contain(fn, s)
+	if e.mustEnd() {
+		// Until the next poll a script could call a slow function thousands of
+		// times. This is how the engine itself ends a script after a poll.
+		interrupted := lib.XJS_ThrowInternalError(e.tls, e.context, interruptedText, 0)
+		lib.XJS_SetUncatchableException(e.tls, e.context, 1)
+		return interrupted
+	}
+	return e.value(s)
+}
+
+// contain calls fn and keeps a panic from going up through the engine. run
+// lets it go on once the script has ended.
+func (e *Engine) contain(fn func(string) string, arg string) string {
+	defer func() {
+		if r := recover(); r != nil {
+			e.panicked = r
+		}
+	}()
+	return fn(arg)
+}
+
+// script hands src to the engine, which runs it, or compiles it when flags say
+// so.
+func (e *Engine) script(src string, flags int32) (lib.TJSValue, error) {
+	p, err := libc.CString(src)
+	if err != nil {
+		return lib.TJSValue{}, err
+	}
+	defer libc.Xfree(e.tls, p)
+	result := lib.XJS_Eval(e.tls, e.context, p, lib.Tsize_t(len(src)), scriptName, flags)
+	if isException(result) {
+		return result, e.exception()
+	}
+	return result, nil
+}
+
+// exception takes the exception that waits in the engine and returns it as an
+// error.
+func (e *Engine) exception() error {
+	thrown := lib.XJS_GetException(e.tls, e.context)
+	text, ok := e.text(thrown)
+	if !ok {
+		e.free(lib.XJS_GetException(e.tls, e.context)) // what reading the first one threw
+	}
+	e.free(thrown)
+	switch {
+	case e.refused:
+		return ErrMemory
+	case text == "":
+		return errors.New("the script threw something that has no text")
+	}
+	return errors.New(text)
+}
+
+// text returns String(v), or false with an exception waiting in the engine, as
+// for a symbol. Half a surrogate pair stays what the engine makes of it, the
+// three bytes of its code point (WTF-8).
+func (e *Engine) text(v lib.TJSValue) (string, bool) {
+	const size = int(unsafe.Sizeof(lib.Tsize_t(0)))
+	length := e.tls.Alloc(size) // a Go variable could move before the engine writes to it
+	defer e.tls.Free(size)
+	p := lib.XJS_ToCStringLen2(e.tls, e.context, length, v, 0)
+	if p == 0 {
+		return "", false
+	}
+	s := string(unsafe.Slice(at[byte](p), *at[lib.Tsize_t](length)))
+	lib.XJS_FreeCString(e.tls, e.context, p)
+	return s, true
+}
+
+// value returns s as a script's string, or the exception when there is no room
+// for it.
+func (e *Engine) value(s string) lib.TJSValue {
+	s = wtf8(s)
+	p, err := libc.CString(s)
+	if err != nil {
+		return lib.XJS_ThrowOutOfMemory(e.tls, e.context)
+	}
+	defer libc.Xfree(e.tls, p)
+	return lib.XJS_NewStringLen(e.tls, e.context, p, lib.Tsize_t(len(s)))
+}
+
+func (e *Engine) free(v lib.TJSValue) { lib.XFreeValue(e.tls, e.context, v) }
+
+// callback returns the address at which the engine can call f. It keeps the
+// address in memory that the garbage collector does not read, so the Engine
+// holds f. That also keeps f on the heap: a function on the stack would move
+// when the stack grows.
+func (e *Engine) callback(f any) uintptr {
+	e.callbacks = append(e.callbacks, f)
+	return (*[2]uintptr)(unsafe.Pointer(&f))[1]
+}
+
+func isException(v lib.TJSValue) bool { return v.Ftag == lib.EJS_TAG_EXCEPTION }
+
+// at turns an address in the engine's memory into a pointer.
+func at[T any](address uintptr) *T {
+	return (*T)(*(*unsafe.Pointer)(unsafe.Pointer(&address)))
+}
+
+// Text that the engine reads up to its NUL.
+var (
+	scriptName      = constant("<eval>\x00")
+	interruptedText = constant("interrupted\x00")
+)
+
+// constant returns the address of a string literal, which never moves.
+func constant(literal string) uintptr {
+	return uintptr(unsafe.Pointer(unsafe.StringData(literal)))
+}
+
+// wtf8 returns s with U+FFFD for every byte that belongs to no character. The
+// engine would drop such a byte together with the character after it. Half a
+// surrogate pair in the form that text gives it counts as a character.
+func wtf8(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	for len(s) > 0 {
+		if len(s) >= 3 && s[0] == 0xED && s[1]&0xE0 == 0xA0 && s[2]&0xC0 == 0x80 {
+			b.WriteString(s[:3])
+			s = s[3:]
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(s)
+		b.WriteRune(r)
+		s = s[n:]
+	}
+	return b.String()
+}
