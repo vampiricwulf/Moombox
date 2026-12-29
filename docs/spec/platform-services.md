@@ -1394,7 +1394,9 @@ YouTube can refuse a link (HTTP 403) for its token, and mostly does not say so. 
 - by a setup whose own master playlist or manifest is refused (`reportRefusedLink`, `internal/worker/strategies.go`);
 - by the whole-file refresh (`refreshVodURL`), except for a link that has merely expired (`refusedForAge`). A report would cost all other jobs their tokens, and nothing is wrong with those.
 
-A report does three things:
+A wrong signature or `n` is refused in the same way. So all of them also tell the player files which player had a part in the link (`Players.LinkRefused`, `internal/cipher/solver.go`). The player stays, and is looked at more closely (§ Is It Still the Current Script? and § The Second Opinion).
+
+What a report does to the tokens:
 
 1. **The minter goes, and the homepage data is used up.**
 2. **Every finished token goes, for all bindings.** Each can be refused for the same reason, and could wait for hours before it goes into a link. New ones cost little: the next one needs a new BotGuard run in any case, and those after it take milliseconds.
@@ -1631,7 +1633,7 @@ The player files hear of a new script as well, for example when an extraction ne
 
 The port is Moombox's own. An answer of its version of a player can be wrong and still look like one, and then YouTube refuses the link. So a minute after a refused link ejs is asked as well (`secondOpinion`, `internal/cipher/second_opinion.go`): it prepares the same script, and what comes of it answers the last four challenges that the port's version has answered. It runs in the background, one at a time for all players. The minute is for whoever renews the link.
 
-- **The same answers:** the port's version stays, and there is no other second opinion on this script. Signatures and `n` count apart.
+- **The same answers:** the port's version stays, and ejs is not asked about this script again. That is decided for signatures and for `n` apart.
 - **A different one:** ejs's version takes its place, on disk too.
 - **It came to nothing**, because there was no worker, the script could not be fetched, or ejs had no answer: this script gets none for an hour (`opinionRest`), and none any more if ejs itself has failed on it. A new script, or a new start of Moombox, begins anew.
 
@@ -1682,15 +1684,15 @@ Tokens and signatures can stop working at any time: YouTube changes its scripts,
 - an answer from a learned signature pattern, because it proves nothing about the player;
 - an answer to a signature while no `n` of that player is answered, or the other way round, because no download works then.
 
-**One bad moment alarms nobody.** A first failure only brings about a check 30 s later, and a second one a minute after that. When both have failed as well, the state fails. From then on there is a check every 5 minutes, and every 30 minutes after an hour. Further failures only change the reason. If they counted, ten formats of one video would raise the alarm. A check makes a real token, or has the player that failed answer one signature and one `n` (`WorkerSolver.Check`). It may take 5 minutes.
+**One bad moment alarms nobody.** A first failure only brings about a check 30 s later, and a second one a minute after that. When both have failed as well, the state fails. From then on there is a check every 5 minutes, and every 30 minutes after an hour. Further failures only change the reason. If they counted, ten formats of one video would raise the alarm. A reason that only says that there is no worker does not take the place of one that also says why. A check makes a real token, or has the player that failed answer one signature and one `n` (`WorkerSolver.Check`). It may take 5 minutes.
 
 **What ends a failure:**
 
 - For tokens, any token that is made.
 - For signatures, an answer of the player that failed. Another player that works says nothing about this one, unless YouTube has moved on: to a player that was first met later, or to an earlier one, and then nobody has asked for the one that failed for a day (`disproves`).
-- When no worker can be started, both have failed, whoever reports it, and any success ends that for both.
+- When no worker can be started, both have failed, whoever reports it, and any success ends that for both. There is one exception: when the check has just made a token and the player's check then ends for want of a worker, it is this player that ends each worker. That counts as its own failure (`conclude`). Otherwise the next token would end the alarm.
 
-**Moombox checks both a minute after every start,** with the player that YouTube's homepage names, in both of its families (regular and `tcl`). So trouble shows before the next stream begins, and today's player is prepared by then.
+**Moombox checks both a minute after every start** (`checkAfterStart`, `cmd/moombox/youtube_checks.go`), with the player that YouTube's homepage names, in both of its families (regular and `tcl`). So trouble shows before the next stream begins, and today's player is prepared by then. The check for a token goes to the token maker itself and not through `PotProvider`, which would report it once more.
 
 That a worker starts, works and leaves again changes no status, and nobody is told of it.
 

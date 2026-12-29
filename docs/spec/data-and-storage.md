@@ -1794,7 +1794,7 @@ The engine believes what it loads, and damaged code can crash it or make it read
 - Compiled players that nobody has asked for in 7 days (`CompiledStore.Sweep`), those of other versions among them, and what an interrupted write has left. Asking for one renews its date.
 - Scripts, records and patterns that YouTube has not confirmed for 24 hours (`PlayerCache.Evict`). Older ones count as missing anyway.
 
-**What older versions have left** goes once at every start, in the background (`cmd/moombox/node_leftovers.go`): the unpacked files of the Node helper in `Moombox/sidecar` in the same cache folder, 110 to 150 MB, and the scripts that used to be in the temporary folder. Nothing else in these places is touched, and a failure is no more than a Debug line.
+**What older versions have left** goes at every start, in the background (`cmd/moombox/node_leftovers.go`): the unpacked files of the Node helper in `Moombox/sidecar` in the same cache folder, 110 to 150 MB, and the scripts in the temporary folder, unless they are still kept there (above). Nothing else in these places is touched, and a failure is no more than a Debug line. An older version that comes back unpacks its files again.
 
 ---
 

@@ -986,7 +986,7 @@ On an ordinary day there is nothing above Debug about it, but for the Info line 
 | `cipher: a player is prepared` | Debug | `way` says by whom and from which script, `took` how long. |
 | `cipher: a way to solve this player failed` | Debug | The next way has its turn. |
 | `cipher: asked YouTube whether a player's script has changed` | Debug | `changed` |
-| `YouTube tokens checked`, `YouTube signatures checked` | Debug | One of Moombox's own checks, with its `result` |
+| `YouTube tokens checked`, `YouTube signatures checked`, and both with `after the start` | Debug | One of Moombox's own checks, with its `result` |
 | `YouTube tokens failing`, `YouTube signatures failing` | Warn | `reason` and `since`. Both interfaces show it, and a webhook can go out (§ Event Types). |
 | `YouTube tokens working again`, `YouTube signatures working again` | Info | `failed_since` |
 
