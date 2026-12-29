@@ -339,8 +339,6 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 		{name: "tokens", args: []string{"--video", "aqz-KE-bpKQ", "tokens"}, mode: "pass", calls: 1, cwd: ownTree, probe: true,
 			onlyPkg: "internal/potoken", run: "^(TestLiveTokensAreAccepted)$",
 			want: []string{"Cookie source: none", "PASS  internal/potoken"}},
-		{name: "tokens without a video", args: []string{"tokens"}, mode: "pass", calls: 0, probe: true,
-			want: []string{"Cookie source: none", "SKIP", "no video"}},
 		{name: "tokens beside another group", args: []string{"--video", "aqz-KE-bpKQ", "tokens", "youtube-auth"}, mode: "pass", calls: 2,
 			cookies: true, cwd: ownTree, want: []string{"PASS  internal/potoken", "PASS  internal/youtube"}},
 		{name: "cipher without its fixture", args: []string{"--worktree", "{tree}", "cipher"}, mode: "pass", calls: 1, cookies: true,
@@ -467,6 +465,17 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A run that has nothing to test is no PASS.
+func TestRunnerWantsAVideoForTheTokens(t *testing.T) {
+	r := newRunnerEnv(t, "pass")
+	cmd := exec.Command(bashPath(t), r.script, "tokens")
+	cmd.Env = r.env
+	out, err := cmd.CombinedOutput()
+	if cmd.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), "--video") {
+		t.Errorf("without a video the run ends with %v, want exit status 2 and what it needs:\n%s", err, out)
 	}
 }
 

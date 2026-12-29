@@ -49,9 +49,13 @@ import (
 // It prints counts, sizes, routes, times and fixed texts, and never what is on a page, a
 // token or an address.
 func TestLiveTokensAreAccepted(t *testing.T) {
-	id := utils.ExtractVideoID(os.Getenv("MOOMBOX_LIVE_TOKENS_VIDEO"))
-	if id == "" {
+	video := os.Getenv("MOOMBOX_LIVE_TOKENS_VIDEO")
+	if video == "" {
 		t.Skip("MOOMBOX_LIVE_TOKENS_VIDEO does not name a video that is live")
+	}
+	id := utils.ExtractVideoID(video)
+	if id == "" {
+		t.Fatal("there is no video ID in MOOMBOX_LIVE_TOKENS_VIDEO")
 	}
 	each := 1
 	if text := os.Getenv("MOOMBOX_LIVE_TOKENS"); text != "" {
@@ -60,8 +64,12 @@ func TestLiveTokensAreAccepted(t *testing.T) {
 			t.Fatal("MOOMBOX_LIVE_TOKENS is not the number of tokens for each route, 1 to 3")
 		}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 9*time.Minute) // go test ends it after ten, and does not say why
-	defer cancel()
+	ctx := t.Context()
+	if end, ok := t.Deadline(); ok { // when go test ends it, and does not say why
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end.Add(-10*time.Second))
+		defer cancel()
+	}
 
 	log := &liveLog{}
 	host := jshost.New(jshost.Options{Exe: jshost.SelfPath, Args: []string{wire.Arg, wire.Protocol}, Idle: 5 * time.Minute, Logger: log})
@@ -87,6 +95,9 @@ func TestLiveTokensAreAccepted(t *testing.T) {
 				t.Error(c.sayable(why))
 			}
 		})
+	}
+	if len(c.failed) > 0 { // go test can have been told to run one of the steps only
+		t.Fail()
 	}
 }
 
@@ -135,7 +146,12 @@ type liveTry struct {
 
 // run does the whole check. An error is for a step without which nothing can go on. Whatever
 // else fails is in c.failed afterwards.
-func (c *liveCheck) run(ctx context.Context) error {
+func (c *liveCheck) run(ctx context.Context) (err error) {
+	defer func() {
+		if _, ok := errors.AsType[tooMany](err); ok { // and whoever tries again makes it worse
+			err = fmt.Errorf("too many requests from this address. Wait some hours, and do not try again before that: %w", err)
+		}
+	}()
 	c.failed = map[string]string{}
 	link, err := c.video.watch(ctx)
 	if err != nil {
@@ -235,7 +251,11 @@ func (c *liveCheck) makeTokens(ctx context.Context, binding string) (tries []liv
 			}
 			c.secrets = append(c.secrets, token, mt.integrityToken)
 			if mt.route != r { // the maker has gone on by the other one
-				c.failed[step] = fmt.Sprintf("token %d of %d: %s", i+1, c.each, c.log.last("no integrity token by "+string(r)))
+				why := c.log.last("no integrity token by " + string(r))
+				if d.Challenge == "" { // so it has not even tried att/log
+					why = "the homepage has no challenge for att/log"
+				}
+				c.failed[step] = fmt.Sprintf("token %d of %d: %s", i+1, c.each, why)
 				break
 			}
 			name := fmt.Sprintf("token %d of %d by %s", i+1, c.each, r)
@@ -352,7 +372,7 @@ type realVideo struct {
 func (v *realVideo) watch(ctx context.Context) (link liveLink, err error) {
 	page, err := youtube.FetchWatchPage(ctx, v.id, constants.SignedOutYouTubePageCookie)
 	if err != nil {
-		return link, fmt.Errorf("the watch page did not come: %s", withoutAddress(err))
+		return link, fmt.Errorf("the watch page did not come: %w", withoutAddress(err))
 	}
 	answer := page.PlayerResponse
 	data, _ := answer["streamingData"].(map[string]any)
@@ -368,10 +388,15 @@ func (v *realVideo) watch(ctx context.Context) (link liveLink, err error) {
 	if v.link == nil {
 		playable, _ := answer["playabilityStatus"].(map[string]any)
 		switch playable["status"] {
+		case nil:
+			return link, errors.New("the watch page says nothing about the video")
 		case "OK":
-			return link, fmt.Errorf("the video has no link for itag 140 among its %d formats", len(formats))
+			return link, errors.New("there is no link for itag 140, so the broadcast is probably over")
 		case "LOGIN_REQUIRED":
-			return link, errors.New("YouTube wants a login, or takes us for a bot")
+			if reason, _ := playable["reason"].(string); strings.Contains(reason, "not a bot") {
+				return link, tooMany("YouTube takes us for a bot")
+			}
+			return link, errors.New("YouTube wants a login for it")
 		case "LIVE_STREAM_OFFLINE":
 			return link, errors.New("the video is not live")
 		default:
@@ -390,11 +415,15 @@ func (v *realVideo) watch(ctx context.Context) (link liveLink, err error) {
 }
 
 // withoutAddress says why a page did not come. The whole text has its address in it.
-func withoutAddress(err error) string {
-	if status := regexp.MustCompile(`HTTP \d{3}`).FindString(err.Error()); status != "" {
-		return status
+func withoutAddress(err error) error {
+	switch status := regexp.MustCompile(`HTTP \d{3}`).FindString(err.Error()); status {
+	case "":
+		return plain(err)
+	case "HTTP 429":
+		return tooMany(status)
+	default:
+		return errors.New(status)
 	}
-	return plain(err).Error()
 }
 
 func (v *realVideo) solve(ctx context.Context) error {
@@ -478,6 +507,11 @@ func TestTheLiveCheckSaysWhatIsWrong(t *testing.T) {
 		"nothing": {func(*world, *madeUpVideo) {}, "", nil},
 		"a route gives no integrity token": {func(w *world, _ *madeUpVideo) { w.web.instead["att/log"] = status(403) }, "",
 			map[string]string{"att-log": "token 1 of 1: no integrity token by att/log: status 403"}},
+		"a homepage without a challenge for att/log": {func(w *world, _ *madeUpVideo) {
+			w.web.homepage = func(n int) string { return strings.Replace(homepageWith(n, "a"), `"challenge":`, `"other":`, 1) }
+		}, "", map[string]string{"att-log": "token 1 of 1: the homepage has no challenge for att/log"}},
+		"too many requests": {func(w *world, _ *madeUpVideo) { w.web.instead["homepage"] = status(429) },
+			"too many requests from this address. Wait some hours, and do not try again before that: YouTube's homepage could not be read: ", nil},
 		"a token of another size": {func(_ *world, v *madeUpVideo) { v.longer = "att/log" }, "",
 			map[string]string{"att-log": "token 1 of 1 by att/log has the wrong size: "}},
 		"YouTube refuses a route": {func(_ *world, v *madeUpVideo) { v.refuses = "GenerateIT" }, "",

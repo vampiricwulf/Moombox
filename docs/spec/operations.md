@@ -298,17 +298,20 @@ A failure names the step, and the line in the runner's summary begins with it:
 
 | The line begins with | What has failed |
 |----------------------|-----------------|
+| `too many requests from this address` | YouTube has answered with status 429 or a captcha, or takes us for a bot. This says nothing about the tokens. Nobody asks YouTube from that address for some hours then, not even to see whether it is over. A Moombox that is running there meets the same limit. |
 | `no link that needs a token` | The watch page, its link or its player, or the link works without a token. On a slow machine also: YouTube served nothing at all, and the link was too old by then to see whether it works at first. This says nothing about the tokens. |
 | `no answer from YouTube` | The network. This says nothing about the tokens either. |
 | `YouTube's homepage could not be read` | The homepage, its challenge, or Google's script |
+| `token 1 of 1: the homepage has no challenge for att/log` | The homepage has changed: BotGuard's program is still found on it, and YouTube's own challenge is not |
+| `the script worker cannot be started`, `opening a page` | The script worker, before BotGuard comes into it |
 | `BotGuard` | BotGuard on the page of the script worker |
 | `no integrity token by <route>`, also after `token 1 of 1:` | The answer to BotGuard was not accepted by that route |
+| `making the token` | The function that BotGuard has left on the page |
 | `token 1 of 1 by <route> has the wrong size` | The page made something that is no token |
 | `YouTube does not accept token 1 of 1 by <route>` | YouTube refuses a token that looks right |
+| `the time for the whole check is over` | Something hangs, or the machine is too slow for the runner's `--timeout` |
 
 The test is signed out, because YouTube wants no token from an account with Premium. When `tokens` is the only group, the runner opens no cookie source and leaves out the session probe. It prints counts, sizes, routes and times only.
-
-**After a 429** nobody asks YouTube from that address for some hours, not even to see whether it is over. A Moombox that is running there meets the same limit.
 
 #### What a session costs
 

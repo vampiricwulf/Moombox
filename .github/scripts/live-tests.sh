@@ -55,8 +55,8 @@
 #                            scenario of a live check can be rerun alone
 #   --worktree <dir>         run the group tests in another Moombox tree (the
 #                            session probe always runs from this script's tree)
-#   --video <id|url>         the video for tokens and pot-accept (else
-#                            MOOMBOX_POT_ACCEPT_VIDEO)
+#   --video <id|url>         the video for tokens, which does not run without
+#                            it, and for pot-accept (else MOOMBOX_POT_ACCEPT_VIDEO)
 #   --twitch-channel <login> the live channel for the Twitch channel tests
 #   --timeout <dur>          per package (default 10m, or MOOMBOX_LIVE_TIMEOUT)
 #   --no-probe               skip the session probe that runs first
@@ -223,6 +223,10 @@ for g in "${groups[@]}"; do [ "$g" = tokens ] || signed_out=0; done
 if [ "$signed_out" = 1 ]; then
 	use_cookies=0
 	probe=0
+fi
+if [[ " ${groups[*]} " == *" tokens "* ]] && [ -z "$video" ]; then
+	echo "live-tests: the group tokens needs --video <ID of a video that is live now>" >&2
+	exit 2
 fi
 
 # ---- where things live ----------------------------------------------------
@@ -593,7 +597,7 @@ fi
 
 # A log a killed run left (no summary) is checked now, with today's copy.
 for l in "$state"/live-logs/*.log; do
-	[ -f "$l" ] || continue
+	[ -f "$l" ] && [ -n "$pristine" ] || continue # there is nothing to compare it with otherwise
 	grep -q '^==== summary' "$l" && continue
 	echo "live-tests: checking $(basename "$l"), which a stopped run left without a summary"
 	check_log "$l" "$redact_base" || true
@@ -721,10 +725,6 @@ fi
 for g in "${groups[@]}"; do
 	if [ "$g" = pot-accept ] && [ -z "$video" ]; then
 		echo "### live-tests skip group=pot-accept reason=no video: pass --video or set MOOMBOX_POT_ACCEPT_VIDEO" | tee -a "$log"
-		continue
-	fi
-	if [ "$g" = tokens ] && [ -z "$video" ]; then
-		echo "### live-tests skip group=tokens reason=no video: pass --video <ID of a video that is live now>" | tee -a "$log"
 		continue
 	fi
 	while IFS=$'\t' read -r p t; do
