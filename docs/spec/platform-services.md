@@ -1396,7 +1396,7 @@ YouTube can refuse a link for the token in it, or for a wrong signature or `n`, 
 - **The token provider** (`PotProvider.LinkRefused`, `internal/bgutils/pot_provider.go`): which token the link carried, since when, and since when the link exists. A link without a token says nothing about tokens, and the provider does not hear of it.
 - **The player files** (`Players.LinkRefused`, `internal/cipher/players.go`): which player had a part in the link. The player stays, and is looked at more closely (§ Is It Still the Current Script? and § The Second Opinion).
 
-**What counts as a refusal** is HTTP 403, and for a playlist or a whole file 410 as well. To a DASH segment a 410 only says that the segment is gone. These see one:
+**What counts as a refusal** is HTTP 403, and for HLS (playlists and segments) and for a whole file 410 as well. To a DASH segment a 410 only says that the segment is gone. These see one:
 
 - the 403 hooks of a capture (`invalidate403Caches`). `OnCipherFailure` fires once for each downloader. `OnCredentialRefresh`, which among the live captures only the manifest-free one has, reports each time that it runs, every 5 s at most (`credentialRefreshCooldown`);
 - the live loop, before it rebuilds a capture whose downloads ended on a refusal (`renewRefusedLink`, `internal/worker/orchestrator_youtube.go`). That covers what the hooks miss: a refused HLS playlist, a second refusal, and an answer that names the token;
