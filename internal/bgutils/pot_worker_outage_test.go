@@ -25,16 +25,18 @@ func within(t *testing.T, d time.Duration) context.Context {
 	return ctx
 }
 
-// Behind a mint that waits for a worker, a caller with less than a minute gives up as
-// soon as none can be started, so that the work it has after the token — the new
+// Behind a mint that waits for a worker, a caller with less than a minute left gives up
+// as soon as none can be started, so that the work it has after the token — the new
 // address of a refused link — keeps nearly all of its time. One that arrives then does
-// not wait at all. A caller with a minute or more waits on, and that is decided once,
-// when it arrives: the one with exactly a minute still waits with half of it left.
+// not wait at all. What counts is the time left when the caller meets the outage, not
+// when it arrived; and one that has a minute then waits on, although less is left to it
+// while it does. The host has the same rule for whoever asks it.
 //
 // Mutants: no second look at CanStart (the short ones wait until their deadlines); no
 // look at it on arrival (the late one waits for the next look, and counts as a
-// waiter); every caller held to it (the patient ones give up too); the time asked
-// again at every look (the one with a minute gives up).
+// waiter); every caller held to it (the patient ones give up too); the time asked on
+// arrival alone (the one with 90 s waits on); the time asked again at every look (the
+// one with a minute gives up).
 func TestACallerShortOfTimeDoesNotWaitOutAnothersMint(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		back := make(chan struct{})
@@ -47,33 +49,35 @@ func TestACallerShortOfTimeDoesNotWaitOutAnothersMint(t *testing.T) {
 		synctest.Wait()
 
 		short := map[string]<-chan reply{
-			"45 s":                    ask(within(t, 45*time.Second), t, pp, "VIDEOID", false),
-			"a moment under a minute": ask(within(t, time.Minute-time.Millisecond), t, pp, "VIDEOID", false),
+			"45 s":                         ask(within(t, 45*time.Second), t, pp, "VIDEOID", false),
+			"90 s, 55 of them left":        ask(within(t, 90*time.Second), t, pp, "VIDEOID", false),
+			"a moment under a minute left": ask(within(t, 95*time.Second-time.Millisecond), t, pp, "VIDEOID", false),
 		}
 		patient := map[string]<-chan reply{
-			"a minute":    ask(within(t, time.Minute), t, pp, "VIDEOID", false),
 			"5 min":       ask(within(t, 5*time.Minute), t, pp, "VIDEOID", false),
 			"no deadline": ask(context.Background(), t, pp, "VIDEOID", false),
 		}
-		time.Sleep(10 * time.Second) // while a worker can be started, everybody waits
+		time.Sleep(35 * time.Second) // while a worker can be started, everybody waits
 		maker.down.Store(true)
 		for name, c := range short {
 			r := <-c
 			if !errors.Is(r.err, jshost.ErrUnavailable) {
 				t.Errorf("the caller with %s = %q, %v; want ErrUnavailable", name, r.token, r.err)
 			}
-			if r.took < 10*time.Second || r.took > 11*time.Second {
-				t.Errorf("the caller with %s gave up after %v, want within a second of the outage at 10 s", name, r.took)
+			if r.took < 35*time.Second || r.took > 36*time.Second {
+				t.Errorf("the caller with %s gave up after %v, want within a second of the outage at 35 s", name, r.took)
 			}
 		}
+		patient["a minute, arriving now"] = ask(within(t, time.Minute), t, pp, "VIDEOID", false)
 		if r := <-ask(within(t, 45*time.Second), t, pp, "VIDEOID", false); !errors.Is(r.err, jshost.ErrUnavailable) || r.took != 0 {
 			t.Errorf("a short caller that arrives during the outage = %q, %v after %v; want ErrUnavailable at once", r.token, r.err, r.took)
 		}
-		if got := pp.Stats(); got.InflightWaits != 5 || got.GenerateErrors != 3 {
-			t.Errorf("after the outage began: %+v; want 5 waits, since the late one did not wait, and 3 errors", got)
+		synctest.Wait()
+		if got := pp.Stats(); got.InflightWaits != 6 || got.GenerateErrors != 4 {
+			t.Errorf("after the outage began: %+v; want 6 waits, since the late one did not wait, and 4 errors", got)
 		}
 
-		time.Sleep(20 * time.Second)
+		time.Sleep(30 * time.Second)
 		maker.down.Store(false)
 		close(back)
 		if r := <-leader; r.err != nil {
@@ -87,6 +91,36 @@ func TestACallerShortOfTimeDoesNotWaitOutAnothersMint(t *testing.T) {
 		if got := maker.told(); len(got) != 1 {
 			t.Errorf("the maker was told %q, want the leader's mint alone", got)
 		}
+	})
+}
+
+// When a worker is back and gone again, that is another outage: whether a caller has the
+// time is asked anew, and what it had in the first one does not count.
+//
+// Mutant: the first answer kept (the caller waits until its deadline).
+func TestASecondOutageIsDecidedAnew(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		back := make(chan struct{})
+		maker := &fakeMaker{mint: func(context.Context, string, bool) (string, error) {
+			<-back
+			return "token", nil
+		}}
+		pp := NewPotProvider(maker, &testLogger{})
+		leader := ask(context.Background(), t, pp, "VIDEOID", false)
+		synctest.Wait()
+
+		maker.down.Store(true)
+		waiter := ask(within(t, 90*time.Second), t, pp, "VIDEOID", false)
+		time.Sleep(20 * time.Second)
+		maker.down.Store(false)
+		time.Sleep(20 * time.Second)
+		maker.down.Store(true) // the waiter has 50 s left
+		r := <-waiter
+		if !errors.Is(r.err, jshost.ErrUnavailable) || r.took < 40*time.Second || r.took > 41*time.Second {
+			t.Errorf("the waiter = %q, %v after %v; want ErrUnavailable within a second of the second outage at 40 s", r.token, r.err, r.took)
+		}
+		close(back)
+		<-leader
 	})
 }
 

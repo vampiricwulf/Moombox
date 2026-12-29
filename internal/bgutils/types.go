@@ -16,6 +16,10 @@ type SessionData struct {
 }
 
 // TokenMaker makes tokens. *potoken.Maker is the one of the program.
+//
+// Mint alone may take its time. The others return at once, also while a mint is
+// under way: the recovery from a 403 calls them within its own time limit, and a
+// caller that waits for another's mint asks CanStart again and again.
 type TokenMaker interface {
 	// Mint makes a token that is good for binding. fresh asks for one from a new
 	// BotGuard run.

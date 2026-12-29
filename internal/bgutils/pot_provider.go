@@ -44,8 +44,8 @@ const bypassInflightSuffix = "\x00bypass"
 // is good for every content binding.
 const defaultMinterKey = "default"
 
-// canStartPoll is how often a caller that is short of time and waits for
-// another's mint asks whether a script worker can still be started.
+// canStartPoll is how often a caller with a deadline that waits for another's
+// mint asks whether a script worker can still be started.
 const canStartPoll = 250 * time.Millisecond
 
 // PotProvider hands out PO tokens. A TokenMaker makes them; the provider keeps
@@ -248,24 +248,32 @@ func (pp *PotProvider) mint(ctx context.Context, contentBinding string, fresh bo
 // While no script worker can be started, a mint may wait up to a minute for one.
 // The host tells its own callers whether they have the time for that (owner
 // ruling R-F1: do not wait when time is short). It never sees the deadlines of
-// those who wait here, so they are held to the same rule here. It is decided
-// once, on arrival: a deadline a minute away or more counts as none. A caller
-// without the time is told as soon as no worker can be started, because it has
-// work to do after the mint: the 403 recovery still has to fetch the player
-// response and resolve the URL, all within 10 to 45 s. The host tries to start a
-// worker only when it is asked, and turning a caller away does not ask it; the
-// mint that the caller leaves behind does.
+// those who wait here, so they are held to the same rule here, and in the same
+// way: what counts is the time left when a caller meets such an outage, and one
+// that has the time then waits on. One that does not is turned away at once,
+// because it has work to do after the mint: the 403 recovery still has to fetch
+// the player response and resolve the URL, all within 10 to 45 s. The host tries
+// to start a worker only when it is asked, and turning a caller away does not ask
+// it; the mint that the caller leaves behind does.
 func (pp *PotProvider) awaitMint(ctx context.Context, entry *inflightEntry) (session *SessionData, askAgain bool, err error) {
-	mayWait := jshost.MayWait(ctx)
-	if !mayWait && !pp.maker.CanStart() {
+	hadTime := false // when this caller met the outage that is on
+	turnedAway := func() bool {
+		if pp.maker.CanStart() {
+			hadTime = false // the next outage is another wait
+			return false
+		}
+		hadTime = hadTime || jshost.MayWait(ctx)
+		return !hadTime
+	}
+	if turnedAway() {
 		pp.generateErrors.Add(1)
 		return nil, false, jshost.ErrUnavailable
 	}
 	pp.inflightWaits.Add(1)
 	pp.logger.Debug("[PotProvider] waiting for inflight request")
 
-	var lookAgain <-chan time.Time // never for a caller that may wait
-	if !mayWait {
+	var lookAgain <-chan time.Time // never without a deadline: such a caller has the time
+	if _, limited := ctx.Deadline(); limited {
 		poll := time.NewTicker(canStartPoll)
 		defer poll.Stop()
 		lookAgain = poll.C
@@ -277,16 +285,17 @@ func (pp *PotProvider) awaitMint(ctx context.Context, entry *inflightEntry) (ses
 			// whose context is live: a cancelled monitor probe must not hand
 			// "context canceled" to a job's mint for the same video, which would
 			// go on without a token and 403. Nor is ErrUnavailable for one that
-			// may wait, because it can be the leader's alone, whose time was
-			// short. Any other failure, a time limit inside the mint included, is
-			// the answer (see leaderGone).
+			// has the time to wait, because it can be the leader's alone, whose
+			// time was short; one that has not would be told the same. Any other
+			// failure, a time limit inside the mint included, is the answer (see
+			// leaderGone).
 			leaderLeft := entry.leaderGone && isContextErr(entry.err)
-			leaderHurried := mayWait && errors.Is(entry.err, jshost.ErrUnavailable)
+			leaderHurried := errors.Is(entry.err, jshost.ErrUnavailable) && jshost.MayWait(ctx)
 			return entry.session, (leaderLeft || leaderHurried) && ctx.Err() == nil, entry.err
 		case <-ctx.Done():
 			return nil, false, ctx.Err()
 		case <-lookAgain:
-			if !pp.maker.CanStart() {
+			if turnedAway() {
 				pp.generateErrors.Add(1)
 				return nil, false, jshost.ErrUnavailable
 			}
