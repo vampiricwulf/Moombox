@@ -22,7 +22,7 @@ const (
 // revalidation with 304, so compileSolver runs code without a download.
 // gets counts the CDN requests, one per compile that got past the refusal
 // list. The compile bound is bound and the refusal clock is *now.
-func compileFixture(t *testing.T, playerURL, code string, bound time.Duration) (s *GojaResolver, gets *atomic.Int32, now *time.Time) {
+func compileFixture(t *testing.T, playerURL, code string, bound time.Duration) (s *Players, gets *atomic.Int32, now *time.Time) {
 	t.Helper()
 	gets = new(atomic.Int32)
 	origClient, origBound, origNow := playerHTTPClient, compileTimeout, resolverNow
@@ -36,7 +36,7 @@ func compileFixture(t *testing.T, playerURL, code string, bound time.Duration) (
 	resolverNow = func() time.Time { return *now }
 	t.Cleanup(func() { playerHTTPClient, compileTimeout, resolverNow = origClient, origBound, origNow })
 
-	s, err := NewGojaResolver(t.TempDir(), &testLogger{})
+	s, err := NewPlayers(t.TempDir(), &testLogger{})
 	if err != nil {
 		t.Fatalf("NewGojaResolver: %v", err)
 	}
@@ -47,7 +47,7 @@ func compileFixture(t *testing.T, playerURL, code string, bound time.Duration) (
 	return s, gets, now
 }
 
-func setPreprocessed(t *testing.T, s *GojaResolver, playerURL, code string) {
+func setPreprocessed(t *testing.T, s *Players, playerURL, code string) {
 	t.Helper()
 	if err := s.playerCache.PutPreprocessed(playerURL, code); err != nil {
 		t.Fatalf("PutPreprocessed: %v", err)
@@ -56,7 +56,7 @@ func setPreprocessed(t *testing.T, s *GojaResolver, playerURL, code string) {
 
 // getSolvers runs GetSolvers with a 30 s backstop, so a compile left
 // unbounded fails the test instead of hanging it.
-func getSolvers(t *testing.T, s *GojaResolver, ctx context.Context, playerURL string) (*Solvers, error) {
+func getSolvers(t *testing.T, s *Players, ctx context.Context, playerURL string) (*Solvers, error) {
 	t.Helper()
 	type answer struct {
 		solvers *Solvers
@@ -197,7 +197,7 @@ func TestRefusalListIsBounded(t *testing.T) {
 	clock := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	resolverNow = func() time.Time { return clock }
 	t.Cleanup(func() { resolverNow = origNow })
-	s := &GojaResolver{}
+	s := &Players{}
 
 	for i := 0; i <= maxTimedOutPlayers; i++ {
 		s.refuse(string(rune('a'+i)), mbgoja.ErrExecutionTimeout)
@@ -248,7 +248,7 @@ func TestGetSolversRefusesAPlayerThePortCannotPrepare(t *testing.T) {
 	resolverNow = func() time.Time { return clock }
 	t.Cleanup(func() { playerHTTPClient, resolverNow = origClient, origNow })
 
-	s, err := NewGojaResolver(t.TempDir(), &testLogger{})
+	s, err := NewPlayers(t.TempDir(), &testLogger{})
 	if err != nil {
 		t.Fatalf("NewGojaResolver: %v", err)
 	}
@@ -300,7 +300,7 @@ func TestRefusalOutlivesAColdRefetchOfTheSameBody(t *testing.T) {
 	resolverNow = func() time.Time { return clock }
 	t.Cleanup(func() { playerHTTPClient, resolverNow = origClient, origNow })
 
-	s, err := NewGojaResolver(t.TempDir(), &testLogger{})
+	s, err := NewPlayers(t.TempDir(), &testLogger{})
 	if err != nil {
 		t.Fatalf("NewGojaResolver: %v", err)
 	}

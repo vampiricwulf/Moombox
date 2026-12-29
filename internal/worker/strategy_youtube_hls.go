@@ -37,7 +37,7 @@ import (
 // (cipher.ErrNUnsolved) only when there is none. It used to be fetched
 // anyway, behind a Warn that downloads "may be throttled" (audit G9). An
 // extraction that carries no master at all asks the same chain.
-func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, solver cipher.Solver, players *cipher.GojaResolver, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
+func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, solver cipher.Solver, players *cipher.Players, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
 	// The extraction's segment cadence, read before a cookieless chain's
 	// extraction may replace it below: that one can carry no adaptive
 	// formats (an HLS-only client), where this one does.

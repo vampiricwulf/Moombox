@@ -102,7 +102,7 @@ func TestEachFamilyFetchesItsOwnBodies(t *testing.T) {
 	}))
 	t.Cleanup(func() { playerHTTPClient = orig })
 
-	g, err := NewGojaResolver(t.TempDir(), &testLogger{})
+	g, err := NewPlayers(t.TempDir(), &testLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -111,7 +111,7 @@ func (testLogger) Error(string, ...any) {}
 func TestInvalidateSolver(t *testing.T) {
 	dir := t.TempDir()
 	logger := &testLogger{}
-	s, err := NewGojaResolver(dir, logger)
+	s, err := NewPlayers(dir, logger)
 	if err != nil {
 		t.Fatalf("NewGojaResolver: %v", err)
 	}

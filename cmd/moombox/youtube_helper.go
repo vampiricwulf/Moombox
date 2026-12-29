@@ -20,7 +20,7 @@ const helperIdle = 30 * time.Second
 type youtubeHelper struct {
 	host    *jshost.Host          // starts a script worker when something has to run, and lets it go
 	maker   *potoken.Maker        // makes PO tokens in it
-	players *cipher.GojaResolver  // YouTube's players as it sends them, and what is read from them
+	players *cipher.Players       // YouTube's players as it sends them, and what is read from them
 	store   *cipher.CompiledStore // the same players, as the worker loads them
 	solver  *cipher.WorkerSolver  // has them answer signatures and n
 }
@@ -35,7 +35,7 @@ func newYouTubeHelper(dir string, log interface {
 	Warn(msg string, args ...any)
 	Error(msg string, args ...any)
 }) (*youtubeHelper, error) {
-	players, err := cipher.NewGojaResolver(dir, log)
+	players, err := cipher.NewPlayers(dir, log)
 	if err != nil {
 		return nil, err
 	}

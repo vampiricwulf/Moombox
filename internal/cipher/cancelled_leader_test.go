@@ -111,7 +111,7 @@ func TestGetSolversAQueuedCallerLeavesOnItsOwnContext(t *testing.T) {
 	orig := playerHTTPClient
 	playerHTTPClient = &http.Client{Transport: ht}
 	defer func() { playerHTTPClient = orig }()
-	s, err := NewGojaResolver(t.TempDir(), &testLogger{})
+	s, err := NewPlayers(t.TempDir(), &testLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}

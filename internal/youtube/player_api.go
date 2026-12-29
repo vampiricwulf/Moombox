@@ -43,7 +43,7 @@ type PlayerAPI struct {
 	// players serves GetSts (the signature timestamp a player request
 	// carries). Sig and n are not solved here: the worker resolves the
 	// chosen format's URL after selection (cipher.ResolveFormatURL).
-	players     *cipher.GojaResolver
+	players     *cipher.Players
 	potProvider PotTokenProvider
 	// OnVisitorData is called when visitor data is extracted from a watch page.
 	OnVisitorData func(visitorData string)
@@ -148,7 +148,7 @@ func NewPlayerAPI(auth *Auth, logger interface {
 
 // SetPlayers sets the players that a player request's signature timestamp is
 // read from (extractSTS).
-func (p *PlayerAPI) SetPlayers(players *cipher.GojaResolver) {
+func (p *PlayerAPI) SetPlayers(players *cipher.Players) {
 	p.players = players
 }
 

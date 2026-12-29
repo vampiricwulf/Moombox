@@ -27,7 +27,7 @@ type StrategyDeps struct {
 	// Players keeps the files of YouTube's players, and what was made from
 	// them. A strategy needs it for one thing: to drop those of the player
 	// whose URLs are refused (invalidate403Caches).
-	Players *cipher.GojaResolver
+	Players *cipher.Players
 
 	// PotProvider mints PO tokens for GVS (Google Video Server) requests.
 	// All YouTube strategies use it when non-nil.
@@ -312,7 +312,7 @@ type DownloadResult struct {
 // surface as 403 from segment fetches; without distinguishing signal, invalidate
 // everything that could be stale and let the next manifest refresh repopulate.
 //
-// The player's script stays (cipher.GojaResolver.LinkRefused). The solver hears
+// The player's script stays (cipher.Players.LinkRefused). The solver hears
 // of the link, and asks YouTube whether the script is still the current one
 // before it uses it again. That is one small request, while downloading and
 // preparing the player anew would take a good part of the 10 to 45 s that a
@@ -332,7 +332,7 @@ type DownloadResult struct {
 //
 // `tag` is a short label included in the log line for triage (e.g. "DASH
 // video", "DASH audio", "HLS").
-func invalidate403Caches(job *JobContext, playerURL string, players *cipher.GojaResolver, potProvider *bgutils.PotProvider, tag string) {
+func invalidate403Caches(job *JobContext, playerURL string, players *cipher.Players, potProvider *bgutils.PotProvider, tag string) {
 	job.Logger.Warn("[Cipher] "+tag+" 403 signal — dropping tokens, visitor data and what was learned from the player",
 		"jobID", job.Job.ID, "playerID", cipher.PlayerIDOf(playerURL))
 	if players != nil {
@@ -350,11 +350,11 @@ func invalidate403Caches(job *JobContext, playerURL string, players *cipher.Goja
 // reportRefusedLink tells the token maker that YouTube refused a link of this
 // job, and then has the finished tokens go: one of them is in that link, and the
 // next setup would take it again, for hours if nobody else clears it. The players
-// hear of it as well (cipher.GojaResolver.LinkRefused): playerURLs are those that
+// hear of it as well (cipher.Players.LinkRefused): playerURLs are those that
 // had a part in the link. what says which link it was. This is for the refusals
 // that no 403 hook answers: those that end a run of downloads (renewRefusedLink),
 // and those of a setup's own master playlist or manifest.
-func reportRefusedLink(job *JobContext, playerURLs []string, players *cipher.GojaResolver, potProvider *bgutils.PotProvider, what string) {
+func reportRefusedLink(job *JobContext, playerURLs []string, players *cipher.Players, potProvider *bgutils.PotProvider, what string) {
 	if players != nil {
 		for _, playerURL := range playerURLs {
 			players.LinkRefused(playerURL)
@@ -556,7 +556,7 @@ func refreshGvsCredentials(
 	videoInfo *youtube.VideoInfo,
 	itag int,
 	solver cipher.Solver,
-	players *cipher.GojaResolver,
+	players *cipher.Players,
 	potProvider gvsTokenMinter,
 	binding string,
 	tag string,
@@ -582,7 +582,7 @@ func renewGvsCredentials(
 	videoInfo *youtube.VideoInfo,
 	itag int,
 	solver cipher.Solver,
-	players *cipher.GojaResolver,
+	players *cipher.Players,
 	potProvider gvsTokenMinter,
 	binding string,
 	tag string,

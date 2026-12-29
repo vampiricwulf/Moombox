@@ -132,9 +132,9 @@ const (
 	sigB       = "AOq0QJ8wRgIhAPq-9876543210_jihgfedcba" // same length, other content
 )
 
-func newSpecResolver(t *testing.T, dir string) *GojaResolver {
+func newSpecResolver(t *testing.T, dir string) *Players {
 	t.Helper()
-	g, err := NewGojaResolver(dir, &testLogger{})
+	g, err := NewPlayers(dir, &testLogger{})
 	if err != nil {
 		t.Fatalf("NewGojaResolver: %v", err)
 	}
@@ -190,10 +190,10 @@ func TestASigSpecAnswersSignaturesWhileTheSidecarIsDown(t *testing.T) {
 	if err != nil || got != scramble(sigB) {
 		t.Fatalf("Sig(sigB) with no sidecar = %q, %v; want %q from the spec", got, err, scramble(sigB))
 	}
-	if _, err := c.Sig(ctx, specPlayer, sigB+"x"); !errors.Is(err, ErrSidecarUnavailable) {
+	if _, err := c.Sig(ctx, specPlayer, sigB+"x"); !errors.Is(err, ErrSolverUnavailable) {
 		t.Fatalf("Sig of an unlearned length with no sidecar: err = %v, want ErrSidecarUnavailable", err)
 	}
-	if _, err := c.Sig(ctx, "other999", sigB); !errors.Is(err, ErrSidecarUnavailable) {
+	if _, err := c.Sig(ctx, "other999", sigB); !errors.Is(err, ErrSolverUnavailable) {
 		t.Fatalf("Sig for another player with no sidecar: err = %v, want ErrSidecarUnavailable", err)
 	}
 }
@@ -243,10 +243,10 @@ func TestASigSpecSurvivesARestart(t *testing.T) {
 func TestInvalidatingAPlayerDropsItsSigSpecs(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		drop func(g *GojaResolver)
+		drop func(g *Players)
 	}{
-		{"InvalidateSolver", func(g *GojaResolver) { g.InvalidateSolver(playerURLForID(specPlayer)) }},
-		{"RemovePlayerJS", func(g *GojaResolver) { _ = g.RemovePlayerJS(specPlayer) }},
+		{"InvalidateSolver", func(g *Players) { g.InvalidateSolver(playerURLForID(specPlayer)) }},
+		{"RemovePlayerJS", func(g *Players) { _ = g.RemovePlayerJS(specPlayer) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newSpecResolver(t, t.TempDir())
@@ -259,7 +259,7 @@ func TestInvalidatingAPlayerDropsItsSigSpecs(t *testing.T) {
 			}
 			tc.drop(g)
 			c.SetSidecar(nil)
-			if _, err := c.Sig(context.Background(), specPlayer, sigB); !errors.Is(err, ErrSidecarUnavailable) {
+			if _, err := c.Sig(context.Background(), specPlayer, sigB); !errors.Is(err, ErrSolverUnavailable) {
 				t.Fatalf("Sig after %s with no sidecar: err = %v, want ErrSidecarUnavailable", tc.name, err)
 			}
 		})
@@ -294,7 +294,7 @@ func TestASigSpecThatDoesNotReproduceTheSidecarIsNotKept(t *testing.T) {
 		t.Errorf("synthetic challenges asked = %d, want 1 (a refused length is not asked again)", synth)
 	}
 	c.SetSidecar(nil)
-	if out, err := c.Sig(ctx, specPlayer, sigB); !errors.Is(err, ErrSidecarUnavailable) {
+	if out, err := c.Sig(ctx, specPlayer, sigB); !errors.Is(err, ErrSolverUnavailable) {
 		t.Fatalf("Sig with no sidecar = %q, %v; want ErrSidecarUnavailable (no spec kept)", out, err)
 	}
 }
@@ -379,7 +379,7 @@ func TestBatchAnswersSigsFromSpecsWhileTheSidecarIsDown(t *testing.T) {
 	if err != nil || sr[sigB] != scramble(sigB) {
 		t.Fatalf("Batch with no sidecar = %v, %v; want sig from the spec", sr, err)
 	}
-	if _, _, err := c.Batch(ctx, specPlayer, []string{sigB + "x"}, nil); !errors.Is(err, ErrSidecarUnavailable) {
+	if _, _, err := c.Batch(ctx, specPlayer, []string{sigB + "x"}, nil); !errors.Is(err, ErrSolverUnavailable) {
 		t.Fatalf("Batch of an unlearned length with no sidecar: err = %v, want ErrSidecarUnavailable", err)
 	}
 }
@@ -580,7 +580,7 @@ func TestASigSpecPastTheTTLIsNotAnswered(t *testing.T) {
 		t.Fatalf("Chtimes: %v", err)
 	}
 	c.SetSidecar(nil)
-	if out, err := c.Sig(context.Background(), specPlayer, sigB); !errors.Is(err, ErrSidecarUnavailable) {
+	if out, err := c.Sig(context.Background(), specPlayer, sigB); !errors.Is(err, ErrSolverUnavailable) {
 		t.Fatalf("Sig from an expired spec = %q, %v; want ErrSidecarUnavailable", out, err)
 	}
 }
@@ -665,10 +665,10 @@ func TestALearnedSigSpecAnswersForASidecarThatReportsItselfDown(t *testing.T) {
 		if err != nil || sr[sigB] != scramble(sigB) {
 			t.Fatalf("Batch(sigB) with the sidecar reporting down = %v, %v; want the spec's answer", sr, err)
 		}
-		if _, err := c.Sig(ctx, specPlayer, sigB+"x"); !errors.Is(err, ErrSidecarUnavailable) {
+		if _, err := c.Sig(ctx, specPlayer, sigB+"x"); !errors.Is(err, ErrSolverUnavailable) {
 			t.Errorf("Sig of an unlearned length with the sidecar down: err = %v, want ErrSidecarUnavailable", err)
 		}
-		if _, _, err := c.Batch(ctx, specPlayer, []string{sigB + "x"}, nil); !errors.Is(err, ErrSidecarUnavailable) {
+		if _, _, err := c.Batch(ctx, specPlayer, []string{sigB + "x"}, nil); !errors.Is(err, ErrSolverUnavailable) {
 			t.Errorf("Batch of an unlearned length with the sidecar down: err = %v, want ErrSidecarUnavailable", err)
 		}
 		if batches, _ := side.counts(); batches != batchesBefore {

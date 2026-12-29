@@ -32,7 +32,7 @@ func TestChallengesSolvable(t *testing.T) {
 	resolverNow = func() time.Time { return clock }
 	t.Cleanup(func() { resolverNow = origNow })
 
-	g, err := NewGojaResolver(t.TempDir(), &testLogger{})
+	g, err := NewPlayers(t.TempDir(), &testLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestChallengesSolvableSeesARefusalGojaMadeItself(t *testing.T) {
 	resolverNow = func() time.Time { return clock }
 	t.Cleanup(func() { playerHTTPClient, resolverNow = origClient, origNow })
 
-	g, err := NewGojaResolver(t.TempDir(), &testLogger{})
+	g, err := NewPlayers(t.TempDir(), &testLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestChallengesSolvableSeesARefusalGojaMadeItself(t *testing.T) {
 // non-nil); a good n not clearing it.
 func TestChallengesSolvableSeesGojaAnsweringNoN(t *testing.T) {
 	const bad, good = "ffff6666", "abcd7777"
-	g, err := NewGojaResolver(t.TempDir(), &testLogger{})
+	g, err := NewPlayers(t.TempDir(), &testLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}

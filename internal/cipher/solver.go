@@ -18,9 +18,9 @@ import (
 // probed. 10 leaves comfortable headroom while still bounding memory.
 const solverCacheSize = 10
 
-// GojaResolver manages 2-tier caching (disk -> solver) for cipher decryption.
+// Players manages 2-tier caching (disk -> solver) for cipher decryption.
 // It implements the Solver interface using in-process Goja VMs.
-type GojaResolver struct {
+type Players struct {
 	playerCache *PlayerCache
 	stsCache    *StsCache
 	solverMu    sync.RWMutex
@@ -111,13 +111,13 @@ var ErrCompileRefused = errors.New("cipher: player compile timed out recently; n
 
 // refusedUntil returns when the player under key may be compiled again, or
 // the zero time when it is not refused. An expired entry is dropped.
-func (s *GojaResolver) refusedUntil(key string) time.Time {
+func (s *Players) refusedUntil(key string) time.Time {
 	return s.refusalOf(key).until
 }
 
 // refusalOf returns the player's refusal, the zero one when it is not
 // refused. An expired entry is dropped.
-func (s *GojaResolver) refusalOf(key string) refusal {
+func (s *Players) refusalOf(key string) refusal {
 	s.timedOutMu.Lock()
 	defer s.timedOutMu.Unlock()
 	r, ok := s.timedOut[key]
@@ -133,7 +133,7 @@ func (s *GojaResolver) refusalOf(key string) refusal {
 
 // refuses reports whether the player at playerURL is on the refusal list now
 // (the composite's ChallengesSolvable, owner ruling RV-16).
-func (s *GojaResolver) refuses(playerURL string) bool {
+func (s *Players) refuses(playerURL string) bool {
 	key := CacheKey(playerURL)
 	if !s.refusedUntil(key).IsZero() {
 		return true
@@ -149,7 +149,7 @@ func (s *GojaResolver) refuses(playerURL string) bool {
 // InvalidateSolver does not call it: a per-job 403 invalidates a player whose
 // body may well be the same, and a timed-out compile lifted that way costs the
 // slot up to compileTimeout again (owner ruling R3-9).
-func (s *GojaResolver) unrefuse(key string) {
+func (s *Players) unrefuse(key string) {
 	s.timedOutMu.Lock()
 	defer s.timedOutMu.Unlock()
 	delete(s.timedOut, key)
@@ -158,7 +158,7 @@ func (s *GojaResolver) unrefuse(key string) {
 
 // refuse records that the player under key failed with cause: its compile
 // timed out, or the port could not prepare its body.
-func (s *GojaResolver) refuse(key string, cause error) {
+func (s *Players) refuse(key string, cause error) {
 	s.timedOutMu.Lock()
 	defer s.timedOutMu.Unlock()
 	now := resolverNow()
@@ -185,7 +185,7 @@ func (s *GojaResolver) refuse(key string, cause error) {
 // refusedErr is the error for a refused player, or nil when it is not. A
 // player the port could not prepare is refused with that failure, so the
 // error still wraps ErrExtractorMismatch.
-func (s *GojaResolver) refusedErr(key, playerID string) error {
+func (s *Players) refusedErr(key, playerID string) error {
 	r := s.refusalOf(key)
 	if r.until.IsZero() {
 		return nil
@@ -199,19 +199,19 @@ func (s *GojaResolver) refusedErr(key, playerID string) error {
 	return fmt.Errorf("%w (player %s, until %s)", ErrCompileRefused, playerID, until)
 }
 
-// NewGojaResolver creates a new GojaResolver with the given cache directory.
-func NewGojaResolver(cacheDir string, logger interface {
+// NewPlayers creates a new Players with the given cache directory.
+func NewPlayers(cacheDir string, logger interface {
 	Debug(msg string, args ...any)
 	Info(msg string, args ...any)
 	Warn(msg string, args ...any)
 	Error(msg string, args ...any)
-}) (*GojaResolver, error) {
+}) (*Players, error) {
 	pc, err := NewPlayerCache(cacheDir, logger)
 	if err != nil {
 		return nil, fmt.Errorf("create player cache: %w", err)
 	}
 
-	s := &GojaResolver{
+	s := &Players{
 		playerCache: pc,
 		stsCache:    NewStsCache(),
 		solverData:  make(map[string]*Solvers),
@@ -223,7 +223,7 @@ func NewGojaResolver(cacheDir string, logger interface {
 
 // Sweep deletes the scripts that nobody has asked for in a day, with everything that is
 // kept beside them.
-func (s *GojaResolver) Sweep() {
+func (s *Players) Sweep() {
 	if err := s.playerCache.Evict(); err != nil {
 		s.logger.Debug("cipher: the old player scripts were not deleted", "err", err)
 	}
@@ -231,7 +231,7 @@ func (s *GojaResolver) Sweep() {
 
 // OnLinkRefused sets who hears of every refused link (LinkRefused). It has to be set
 // before the first of them.
-func (s *GojaResolver) OnLinkRefused(fn func(playerURL string)) { s.onLinkRefused = fn }
+func (s *Players) OnLinkRefused(fn func(playerURL string)) { s.onLinkRefused = fn }
 
 // OnScriptChanged sets who hears of the main script that a player has now, by its digest:
 // of each one that is another than the last, and of the first after a start. It has to be
@@ -239,7 +239,7 @@ func (s *GojaResolver) OnLinkRefused(fn func(playerURL string)) { s.onLinkRefuse
 //
 // fn is called in the middle of the fetch that has found the script, and everybody else
 // who waits for that fetch waits for fn too. So it only takes note.
-func (s *GojaResolver) OnScriptChanged(fn func(playerID, sha256 string)) { s.onScriptChanged = fn }
+func (s *Players) OnScriptChanged(fn func(playerID, sha256 string)) { s.onScriptChanged = fn }
 
 // LinkRefused notes that YouTube has refused a link that was made with a player (a 403).
 // What was learned from the player goes, because it can be what was wrong. The script
@@ -248,7 +248,7 @@ func (s *GojaResolver) OnScriptChanged(fn func(playerID, sha256 string)) { s.onS
 //
 // The solver hears of the link first. From then on it learns no pattern from an answer
 // that is in question. The other way round it could learn one again in between.
-func (s *GojaResolver) LinkRefused(playerURL string) {
+func (s *Players) LinkRefused(playerURL string) {
 	if PlayerIDOf(playerURL) == "" {
 		return // no player had a part in that link
 	}
@@ -263,7 +263,7 @@ func (s *GojaResolver) LinkRefused(playerURL string) {
 // GetSolvers returns the sig/n solver functions for a player URL.
 // Uses 2-tier caching: solver cache (compiled Goja VMs) -> disk cache (raw JS).
 // Serializes compilation so only one goroutine compiles per player URL.
-func (s *GojaResolver) GetSolvers(ctx context.Context, playerURL string) (*Solvers, error) {
+func (s *Players) GetSolvers(ctx context.Context, playerURL string) (*Solvers, error) {
 	key := CacheKey(playerURL)
 	playerID := PlayerIDFromURL(playerURL)
 
@@ -342,7 +342,7 @@ func (s *GojaResolver) GetSolvers(ctx context.Context, playerURL string) (*Solve
 	return solvers, nil
 }
 
-func (s *GojaResolver) compileSolver(ctx context.Context, playerURL, playerID string) (*Solvers, error) {
+func (s *Players) compileSolver(ctx context.Context, playerURL, playerID string) (*Solvers, error) {
 	s.logger.Debug("cipher: fetching player JS", "playerID", playerID)
 	fr, err := s.playerCache.FetchDetail(ctx, playerURL)
 	if err != nil {
@@ -403,7 +403,7 @@ func (s *GojaResolver) compileSolver(ctx context.Context, playerURL, playerID st
 // player's sig specs go with its disk entry (PlayerCache.Remove): a spec the
 // sidecar's stale-JS recovery has just called into question must not answer
 // the next signature in its place.
-func (s *GojaResolver) InvalidateSolver(playerURL string) {
+func (s *Players) InvalidateSolver(playerURL string) {
 	key := CacheKey(playerURL)
 
 	s.solverMu.Lock()
@@ -430,7 +430,7 @@ func (s *GojaResolver) InvalidateSolver(playerURL string) {
 	s.logger.Info("cipher: invalidated solver", "playerID", PlayerIDFromURL(playerURL))
 }
 
-func (s *GojaResolver) cacheSolvers(key string, solvers *Solvers) {
+func (s *Players) cacheSolvers(key string, solvers *Solvers) {
 	s.solverMu.Lock()
 	defer s.solverMu.Unlock()
 
@@ -454,7 +454,7 @@ func (s *GojaResolver) cacheSolvers(key string, solvers *Solvers) {
 // touchLRU moves key to the end of solverOrder so the LRU window reflects
 // the most-recently-USED entries, not the most-recently-INSERTED ones.
 // Caller must hold s.solverMu.Lock() (not RLock — this mutates).
-func (s *GojaResolver) touchLRU(key string) {
+func (s *Players) touchLRU(key string) {
 	for i, k := range s.solverOrder {
 		if k == key {
 			s.solverOrder = append(append(s.solverOrder[:i], s.solverOrder[i+1:]...), key)
@@ -559,7 +559,7 @@ func getFromPrepared(code string) (solvers *Solvers, err error) {
 // 11-character playerID. The URL shape is stable across the player
 // versions Moombox supports; the cipher.Solver interface speaks in
 // playerIDs (matching how the JS sidecar identifies players) while
-// the in-process GojaResolver internals key on URLs (matching how
+// the in-process Players internals key on URLs (matching how
 // they appear in YouTube responses). Reconstructing here keeps the
 // internals untouched.
 //
@@ -581,7 +581,7 @@ func playerURLForID(playerID string) string {
 // has one (it sets _result.n and _result.sig together), so for a real player
 // this is effectively unreachable: a player the port cannot match fails
 // earlier, in GetSolvers, with ErrExtractorMismatch.
-func (s *GojaResolver) Sig(ctx context.Context, playerID, encryptedSig string) (string, error) {
+func (s *Players) Sig(ctx context.Context, playerID, encryptedSig string) (string, error) {
 	solvers, err := s.GetSolvers(ctx, playerURLForID(playerID))
 	if err != nil {
 		return "", err
@@ -597,7 +597,7 @@ func (s *GojaResolver) Sig(ctx context.Context, playerID, encryptedSig string) (
 // preprocessPlayer never does: a player the port cannot match fails earlier,
 // in GetSolvers, with ErrExtractorMismatch. Callers should treat either as a
 // hard failure rather than substituting a fallback.
-func (s *GojaResolver) N(ctx context.Context, playerID, encryptedN string) (string, error) {
+func (s *Players) N(ctx context.Context, playerID, encryptedN string) (string, error) {
 	solvers, err := s.GetSolvers(ctx, playerURLForID(playerID))
 	if err != nil {
 		return "", err
@@ -622,7 +622,7 @@ func (s *GojaResolver) N(ctx context.Context, playerID, encryptedN string) (stri
 // goja branch, ResolveURL); a run that errored (CipherTimeout, a panic,
 // ErrSolverDead) says nothing certain about the player and marks nothing.
 // It returns checkNResult's verdict.
-func (s *GojaResolver) noteNAnswer(playerURL, challenge, out string) error {
+func (s *Players) noteNAnswer(playerURL, challenge, out string) error {
 	key := CacheKey(playerURL)
 	cerr := checkNResult(challenge, out)
 	s.timedOutMu.Lock()
@@ -666,10 +666,10 @@ func (s *GojaResolver) noteNAnswer(playerURL, challenge, out string) error {
 // missing key in the result map signals "unavailable for this
 // player" to callers that handle that case (today: the composite
 // solver routes around an unavailable sig). Direct callers of
-// GojaResolver.Batch (rare; composite is the typical entry point)
+// Players.Batch (rare; composite is the typical entry point)
 // must not assume every input has an output entry; check len(sigs)
 // vs len(sigResults) if a fully-populated map is required.
-func (s *GojaResolver) Batch(ctx context.Context, playerID string, sigs, ns []string) (map[string]string, map[string]string, error) {
+func (s *Players) Batch(ctx context.Context, playerID string, sigs, ns []string) (map[string]string, map[string]string, error) {
 	sigResults := make(map[string]string, len(sigs))
 	for _, sig := range sigs {
 		out, err := s.Sig(ctx, playerID, sig)
@@ -703,7 +703,7 @@ func (s *GojaResolver) Batch(ctx context.Context, playerID string, sigs, ns []st
 // the in-memory compiled solver for this player is dropped too (bodyChanged) —
 // without that, the goja fallback path would happily keep serving the old
 // solver against fresh JS from YouTube and produce 403s at the CDN.
-func (s *GojaResolver) PlayerJS(playerID string) (string, error) {
+func (s *Players) PlayerJS(playerID string) (string, error) {
 	body, err := s.PlayerBody(context.Background(), playerID, VariantMain)
 	return body.JS, err
 }
@@ -712,7 +712,7 @@ func (s *GojaResolver) PlayerJS(playerID string) (string, error) {
 // tells the solver. One that is there is from another body, and that is not used in any
 // case (StsCache). But one can just be read from an older body, by somebody who still
 // waits for a fetch that nobody joins any more, and would be kept.
-func (s *GojaResolver) bodyChanged(now PlayerBody) {
+func (s *Players) bodyChanged(now PlayerBody) {
 	key := CacheKey(now.URL)
 	s.dropSolverData(key)
 	s.unrefuse(key)
@@ -727,7 +727,7 @@ func (s *GojaResolver) bodyChanged(now PlayerBody) {
 // compiled solver, STS entry — so the next solver request re-fetches
 // from YouTube. Equivalent to InvalidateSolver but expressed in
 // playerID terms (matching the sidecar's identity model).
-func (s *GojaResolver) RemovePlayerJS(playerID string) error {
+func (s *Players) RemovePlayerJS(playerID string) error {
 	s.InvalidateSolver(playerURLForID(playerID))
 	return nil
 }
@@ -739,7 +739,7 @@ func (s *GojaResolver) RemovePlayerJS(playerID string) error {
 // disk-side Remove (which Fetch has already handled
 // surgically: only the preprocessed sidecar, not the freshly-written
 // raw JS we still want).
-func (s *GojaResolver) dropSolverData(key string) {
+func (s *Players) dropSolverData(key string) {
 	s.solverMu.Lock()
 	defer s.solverMu.Unlock()
 	if _, ok := s.solverData[key]; !ok {
@@ -759,26 +759,26 @@ func (s *GojaResolver) dropSolverData(key string) {
 
 // sigSpec satisfies sigSpecStore: the spec learned for signatures of this
 // length on this player, from its player cache entry.
-func (s *GojaResolver) sigSpec(playerID string, length int) ([]int, bool) {
+func (s *Players) sigSpec(playerID string, length int) ([]int, bool) {
 	return s.playerCache.GetSigSpec(playerURLForID(playerID), length)
 }
 
 // putSigSpec satisfies sigSpecStore. A failed write only costs the spec: the
 // next signature of this length learns it again.
-func (s *GojaResolver) putSigSpec(playerID string, length int, spec []int) {
+func (s *Players) putSigSpec(playerID string, length int, spec []int) {
 	if err := s.playerCache.PutSigSpec(playerURLForID(playerID), length, spec); err != nil {
 		s.logger.Debug("cipher: sig spec write failed", "playerID", playerID, "err", err)
 	}
 }
 
-// Compile-time check: GojaResolver satisfies the cipher.Solver interface.
-var _ Solver = (*GojaResolver)(nil)
+// Compile-time check: Players satisfies the cipher.Solver interface.
+var _ Solver = (*Players)(nil)
 
-// Compile-time check: GojaResolver satisfies cipher.PlayerSource.
-var _ PlayerSource = (*GojaResolver)(nil)
+// Compile-time check: Players satisfies cipher.PlayerSource.
+var _ PlayerSource = (*Players)(nil)
 
-// Compile-time check: GojaResolver is the composite solver's sig spec store.
-var _ sigSpecStore = (*GojaResolver)(nil)
+// Compile-time check: Players is the composite solver's sig spec store.
+var _ sigSpecStore = (*Players)(nil)
 
 // callTimeout is the bound callWithTimeout puts on a call: CipherTimeout, a
 // variable so a test can interrupt a hung call without waiting it out.

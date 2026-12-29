@@ -335,7 +335,7 @@ func TestTVFetchNeverTouchesThePlayerCache(t *testing.T) {
 	defer func() { playerHTTPClient = orig }()
 
 	dir := t.TempDir()
-	g, err := NewGojaResolver(dir, &testLogger{})
+	g, err := NewPlayers(dir, &testLogger{})
 	if err != nil {
 		t.Fatalf("NewGojaResolver: %v", err)
 	}
@@ -408,7 +408,7 @@ func TestTVFetchRefusesANonPlayerID(t *testing.T) {
 // Mutant: a signature that only goja answered sending the URL's n to goja too
 // (the URL carries goja's n).
 func TestGojaAnswersTheSigAloneTheNStaysRouted(t *testing.T) {
-	g, err := NewGojaResolver(t.TempDir(), &testLogger{})
+	g, err := NewPlayers(t.TempDir(), &testLogger{})
 	if err != nil {
 		t.Fatalf("NewGojaResolver: %v", err)
 	}

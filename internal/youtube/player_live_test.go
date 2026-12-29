@@ -23,12 +23,12 @@ import (
 // liveSolvers starts a real sidecar and the goja resolver and returns them
 // with the production routing over both (cipher.NewCompositeSolver over
 // NewSidecarSolver, as cmd/moombox wires it).
-func liveSolvers(t *testing.T, ctx context.Context) (*sidecar.Sidecar, *cipher.GojaResolver, cipher.Solver, cipher.Solver) {
+func liveSolvers(t *testing.T, ctx context.Context) (*sidecar.Sidecar, *cipher.Players, cipher.Solver, cipher.Solver) {
 	t.Helper()
 	if len(bgembed.EmbeddedNode) == 0 || len(bgembed.SidecarTarGz) == 0 {
 		t.Skip("sidecar embed blobs missing; run `go run ./tools/fetch-node` and `node bgutil-sidecar/build.mjs` first")
 	}
-	goja, err := cipher.NewGojaResolver(t.TempDir(), noopLogger{})
+	goja, err := cipher.NewPlayers(t.TempDir(), noopLogger{})
 	if err != nil {
 		t.Fatalf("goja resolver: %v", err)
 	}

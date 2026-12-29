@@ -623,7 +623,7 @@ func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (Fet
 }
 
 // keepBody puts a body that YouTube has just sent into the cache, for a Fetch
-// and for GojaResolver.Recheck. old is the digest of the body that the caller
+// and for Players.Recheck. old is the digest of the body that the caller
 // had until now, "" for none.
 //
 // When it is another one, what was made from the old one goes: the prepared

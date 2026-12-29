@@ -141,7 +141,7 @@ func TestLivePortEndToEnd(t *testing.T) {
 		cfg.Paths.StagingDirectory = filepath.Join(dir, "staging")
 		cfg.Downloader.KeepAwake = false
 
-		goja, err := cipher.NewGojaResolver(t.TempDir(), log)
+		goja, err := cipher.NewPlayers(t.TempDir(), log)
 		if err != nil {
 			t.Fatalf("goja resolver: %v", err)
 		}

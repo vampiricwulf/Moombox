@@ -23,7 +23,7 @@ type PlayerRunner interface {
 	CanStart() bool // false while no worker can be started
 }
 
-// playerFiles is what the solver needs of *GojaResolver: the scripts as YouTube sends
+// playerFiles is what the solver needs of *Players: the scripts as YouTube sends
 // them, and the learned signature patterns.
 type playerFiles interface {
 	PlayerBody(ctx context.Context, playerID, variant string) (PlayerBody, error)
@@ -143,7 +143,7 @@ func (s *WorkerSolver) Sig(ctx context.Context, playerID, encryptedSig string) (
 //
 //   - ErrPlayerJSStale: no way leads to an answer
 //   - ErrPlayerJSFetch: the player's script could not be fetched
-//   - ErrSidecarUnavailable, with jshost.ErrUnavailable: no worker can be started
+//   - ErrSolverUnavailable, with jshost.ErrUnavailable: no worker can be started
 //
 // or it is, as it came, the error of ctx or jshost.ErrClosed. Only when ctx has ended
 // does errors.Is find context.DeadlineExceeded or context.Canceled in it. No error holds
@@ -282,7 +282,7 @@ func (s *WorkerSolver) solve(ctx context.Context, playerID string, one *oneSolve
 		return one.known, nil
 	}
 	if errors.Is(err, jshost.ErrUnavailable) {
-		err = fmt.Errorf("%w: %w", ErrSidecarUnavailable, err)
+		err = fmt.Errorf("%w: %w", ErrSolverUnavailable, err)
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		err = notTheCallers{err}

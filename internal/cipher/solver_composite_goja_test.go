@@ -19,9 +19,9 @@ import (
 // sigCountingGoja is a GojaResolver whose compiled player for id counts the
 // real signatures it is asked (not the synthetic challenge sig-spec learning
 // sends) and answers every signature with answer.
-func sigCountingGoja(t *testing.T, id string, answer func(string) (string, error)) (*GojaResolver, *atomic.Int32) {
+func sigCountingGoja(t *testing.T, id string, answer func(string) (string, error)) (*Players, *atomic.Int32) {
 	t.Helper()
-	g, err := NewGojaResolver(t.TempDir(), &testLogger{})
+	g, err := NewPlayers(t.TempDir(), &testLogger{})
 	if err != nil {
 		t.Fatalf("NewGojaResolver: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestGojaAnswerLearnsTheSigSpec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getFromPrepared: %v", err)
 	}
-	g, err := NewGojaResolver(t.TempDir(), &testLogger{})
+	g, err := NewPlayers(t.TempDir(), &testLogger{})
 	if err != nil {
 		t.Fatalf("NewGojaResolver: %v", err)
 	}

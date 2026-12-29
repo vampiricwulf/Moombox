@@ -321,7 +321,7 @@ func TestCompositeSetSidecarSwapsTheSigPath(t *testing.T) {
 	goja := &staticSolver{sigErr: errors.New("goja: no solutions")}
 	c := NewCompositeSolver(nil, goja)
 
-	if _, err := c.Sig(context.Background(), "p1", "x"); !errors.Is(err, ErrSidecarUnavailable) {
+	if _, err := c.Sig(context.Background(), "p1", "x"); !errors.Is(err, ErrSolverUnavailable) {
 		t.Fatalf("Sig with no sidecar: err = %v, want ErrSidecarUnavailable", err)
 	}
 
@@ -332,7 +332,7 @@ func TestCompositeSetSidecarSwapsTheSigPath(t *testing.T) {
 	}
 
 	c.SetSidecar(nil)
-	if _, err := c.Sig(context.Background(), "p1", "x"); !errors.Is(err, ErrSidecarUnavailable) {
+	if _, err := c.Sig(context.Background(), "p1", "x"); !errors.Is(err, ErrSolverUnavailable) {
 		t.Fatalf("Sig after SetSidecar(nil): err = %v, want ErrSidecarUnavailable", err)
 	}
 }

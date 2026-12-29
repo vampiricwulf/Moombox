@@ -75,7 +75,7 @@ type DownloadOrchestrator struct {
 	db          *database.Database
 	queue       *JobQueue
 	solver      cipher.Solver
-	players     *cipher.GojaResolver
+	players     *cipher.Players
 	potProvider *bgutils.PotProvider
 	notifier    notifications.Sender
 	// gapFillKick wakes the worker's gap-fill sweep (runTwitchGapFills) when
@@ -152,7 +152,7 @@ type DownloadOrchestrator struct {
 
 // NewDownloadOrchestrator creates a new orchestrator. players, solver and pp
 // are what it hands the download strategies (StrategyDeps).
-func NewDownloadOrchestrator(db *database.Database, queue *JobQueue, ffmpegPath string, logger logger, players *cipher.GojaResolver, solver cipher.Solver, pp *bgutils.PotProvider, nm notifications.Sender, conn Connectivity) *DownloadOrchestrator {
+func NewDownloadOrchestrator(db *database.Database, queue *JobQueue, ffmpegPath string, logger logger, players *cipher.Players, solver cipher.Solver, pp *bgutils.PotProvider, nm notifications.Sender, conn Connectivity) *DownloadOrchestrator {
 	muxRootCtx, muxRootCancel := context.WithCancel(context.Background())
 	return &DownloadOrchestrator{
 		muxer:         engine.NewMuxer(ffmpegPath, logger),

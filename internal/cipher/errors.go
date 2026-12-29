@@ -29,7 +29,7 @@ var (
 // ErrSigUnavailable indicates the underlying solver could not extract or
 // run a sig algorithm for the requested player. Returned by solvers that
 // support the cipher.Solver interface but cannot fulfil sig specifically
-// (GojaResolver.Sig, for a compiled player with no sig function; the Go port
+// (Players.Sig, for a compiled player with no sig function; the Go port
 // of ejs prepares one with both or refuses the player). Composite solvers
 // may surface this verbatim or substitute a higher-quality alternative.
 var ErrSigUnavailable = errors.New("cipher: sig unavailable for this player")

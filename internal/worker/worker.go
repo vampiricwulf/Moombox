@@ -500,7 +500,7 @@ type DownloadWorkerDeps struct {
 	// Solver and Players are what the download strategies get under the same
 	// names (StrategyDeps).
 	Solver  cipher.Solver
-	Players *cipher.GojaResolver
+	Players *cipher.Players
 
 	PotProvider   *bgutils.PotProvider
 	TwitchService *twitch.Service
@@ -526,7 +526,7 @@ func NewDownloadWorker(
 	queue.SetLogger(logger)
 
 	var solver cipher.Solver
-	var players *cipher.GojaResolver
+	var players *cipher.Players
 	var pp *bgutils.PotProvider
 	var tw *twitch.Service
 	var nm notifications.Sender

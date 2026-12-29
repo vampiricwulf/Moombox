@@ -111,7 +111,7 @@ func RoutedResolveURL(ctx context.Context, solver Solver, req ResolveURLRequest)
 // checkNResult says is no answer counts as solver failing. It is checked here
 // for a solver that hands on whatever the player's n function returned. The
 // solver's own cause stays the wrapped one (ErrPlayerJSStale,
-// ErrSidecarUnavailable).
+// ErrSolverUnavailable).
 func solveN(ctx context.Context, solver Solver, playerID, challenge string) (string, error) {
 	dec, err := solver.N(ctx, playerID, challenge)
 	if err == nil {
@@ -277,7 +277,7 @@ func ResolveFormatURL(ctx context.Context, solver Solver, playerURL string, req 
 }
 
 // GetSts returns the signatureTimestamp for a player URL.
-func (s *GojaResolver) GetSts(ctx context.Context, playerURL string) (string, error) {
+func (s *Players) GetSts(ctx context.Context, playerURL string) (string, error) {
 	if s.stsCache == nil {
 		s.stsCache = NewStsCache()
 	}

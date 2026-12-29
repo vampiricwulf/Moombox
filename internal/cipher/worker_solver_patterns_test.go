@@ -25,11 +25,11 @@ func runInPatternWorld(t *testing.T, name string, test func(t *testing.T, w *sol
 }
 
 // keptPatterns are the patterns where Moombox keeps them.
-type keptPatterns struct{ *GojaResolver }
+type keptPatterns struct{ *Players }
 
 func newKeptPatterns(t *testing.T, dir string) keptPatterns {
 	t.Helper()
-	patterns, err := NewGojaResolver(dir, &solverLog{})
+	patterns, err := NewPlayers(dir, &solverLog{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,8 +47,8 @@ func (w *solverWorld) wantPattern(t *testing.T, when, sig string, want bool) {
 	if want && (err != nil || got != solverTurned(sig)) {
 		t.Errorf("%s: without a worker Sig = %q, %v, want %q", when, got, err, solverTurned(sig))
 	}
-	if !want && !errors.Is(err, ErrSidecarUnavailable) {
-		t.Errorf("%s: without a worker Sig = %q, %v, want ErrSidecarUnavailable", when, got, err)
+	if !want && !errors.Is(err, ErrSolverUnavailable) {
+		t.Errorf("%s: without a worker Sig = %q, %v, want ErrSolverUnavailable", when, got, err)
 	}
 }
 

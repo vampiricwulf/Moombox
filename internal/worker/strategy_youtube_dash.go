@@ -70,7 +70,7 @@ func resolveFreshDashURL(ctx context.Context, jobID string, solver cipher.Solver
 // block below), which a live capture answers from its HLS manifest
 // (missingPotFallback) and a VOD or post-live stream from its other formats
 // (vodMissingPotFallback).
-func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, solver cipher.Solver, players *cipher.GojaResolver, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
+func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, solver cipher.Solver, players *cipher.Players, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
 	if videoInfo.DashManifestURL == "" {
 		return nil, fmt.Errorf("no DASH manifest URL available")
 	}

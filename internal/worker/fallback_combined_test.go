@@ -58,7 +58,7 @@ func (c *cancelOnSetup) Download(context.Context, *JobContext, *youtube.VideoInf
 // the [Cipher] Warn).
 func TestExecuteWithChatSetsTheDashCaptureAsideForEitherHlsFallback(t *testing.T) {
 	missingPot := fmt.Errorf("manifestless DASH: %w: no video adaptive format usable without a GVS PO token, and none could be minted: %w", errMissingPot, errors.New("sidecar down"))
-	challenges := fmt.Errorf("manifestless DASH: resolve video URL: itag 137: %w: %w", errChallengesUnsolvable, cipher.ErrSidecarUnavailable)
+	challenges := fmt.Errorf("manifestless DASH: resolve video URL: itag 137: %w: %w", errChallengesUnsolvable, cipher.ErrSolverUnavailable)
 	const potWarn = "[POT] missing_pot: no GVS token for the manifestless_dash streams — recording the live HLS playlist instead"
 	const cipherWarn = "[Cipher] live: recording from the start cannot run"
 	for _, tc := range []struct {
@@ -191,7 +191,7 @@ func TestDownloadVodComposesTheMissingPotAndChallengeFreeDegrades(t *testing.T) 
 	rx := fakeCookieless(t, []youtube.Format{visionos(info.Formats[1]), visionos(info.Formats[2])}, nil)
 	built := recordDownloaders(t)
 	job, logs := reextractJob(t)
-	solver := &challengeSolver{sigErr: fmt.Errorf("%w: the sidecar is not running", cipher.ErrSidecarUnavailable)}
+	solver := &challengeSolver{sigErr: fmt.Errorf("%w: the sidecar is not running", cipher.ErrSolverUnavailable)}
 
 	res, err := DownloadVod(context.Background(), job, info, solver, &bgutils.PotProvider{}, nil)
 	if err != nil {

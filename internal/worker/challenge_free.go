@@ -23,7 +23,7 @@ var errChallengesUnsolvable = errors.New("the player's JS challenges cannot be s
 // under playerURL, is one every format needing the player JS shares — the
 // failure audit G10 found Moombox answering one itag at a time:
 //
-//   - cipher.ErrSidecarUnavailable: no sidecar configured, or the one
+//   - cipher.ErrSolverUnavailable: no sidecar configured, or the one
 //     configured is down, and neither a learned sig spec nor goja, asked
 //     last (owner ruling RV-12), answered the signature, so no
 //     signatureCipher format of the player resolves until it is back. A
@@ -63,7 +63,7 @@ func systemicResolveFailure(err error, f *youtube.Format, playerURL string) bool
 		return false
 	}
 	return f.SolverPlayerURL(playerURL) == "" ||
-		errors.Is(err, cipher.ErrSidecarUnavailable) ||
+		errors.Is(err, cipher.ErrSolverUnavailable) ||
 		errors.Is(err, cipher.ErrPlayerJSStale) ||
 		errors.Is(err, cipher.ErrPlayerJSFetch) ||
 		errors.Is(err, cipher.ErrNUnsolved)
@@ -89,7 +89,7 @@ func markChallengeFailure(err error, f *youtube.Format, playerURL string) error 
 func setupFailedOnChallenges(err error) bool {
 	return errors.Is(err, errChallengesUnsolvable) ||
 		errors.Is(err, cipher.ErrNUnsolved) ||
-		errors.Is(err, cipher.ErrSidecarUnavailable) ||
+		errors.Is(err, cipher.ErrSolverUnavailable) ||
 		errors.Is(err, cipher.ErrPlayerJSStale) ||
 		errors.Is(err, cipher.ErrPlayerJSFetch)
 }

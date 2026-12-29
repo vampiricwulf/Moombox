@@ -33,7 +33,7 @@ func TestBrokenPlayerIsEvictedOncePerWindow(t *testing.T) {
 	sc := newVariantSidecar()
 	sc.tvErr = errors.New("sidecar: ejs preprocess: tv broke too")
 	src := &tvFakeSource{fakePlayerSource: &fakePlayerSource{playerID: "cb017549", js: "main-js"}, tvJS: "tv-js"}
-	goja, err := NewGojaResolver(t.TempDir(), &testLogger{})
+	goja, err := NewPlayers(t.TempDir(), &testLogger{})
 	if err != nil {
 		t.Fatalf("NewGojaResolver: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestTVFetchVerdict(t *testing.T) {
 // the player's line (no Warn for the real failure); the signature path not
 // noting the fall.
 func TestGojaFallWarnsOnlyWhenTheSidecarWasAsked(t *testing.T) {
-	goja, err := NewGojaResolver(t.TempDir(), &testLogger{})
+	goja, err := NewPlayers(t.TempDir(), &testLogger{})
 	if err != nil {
 		t.Fatalf("NewGojaResolver: %v", err)
 	}
@@ -798,7 +798,7 @@ func TestGojaFallNotThePlayersSpendsNoWarn(t *testing.T) {
 		ctx  context.Context
 	}{
 		{"the caller's context ended", &staticSolver{nErr: stale}, cancelled},
-		{"the child died under the request and is back", &staticSolver{nErr: fmt.Errorf("%w: the sidecar is not running: %w", ErrSidecarUnavailable, stale)}, context.Background()},
+		{"the child died under the request and is back", &staticSolver{nErr: fmt.Errorf("%w: the sidecar is not running: %w", ErrSolverUnavailable, stale)}, context.Background()},
 		{"the child is down", &halfDown{staticSolver{nErr: stale}}, context.Background()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

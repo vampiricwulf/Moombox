@@ -21,9 +21,9 @@ import (
 
 // playersThatHear returns players with an empty folder. heard gives the refused links that
 // the solver has heard of since the last call, by the address of their player.
-func playersThatHear(t *testing.T) (players *cipher.GojaResolver, heard func() []string) {
+func playersThatHear(t *testing.T) (players *cipher.Players, heard func() []string) {
 	t.Helper()
-	players, err := cipher.NewGojaResolver(t.TempDir(), discardLogger{})
+	players, err := cipher.NewPlayers(t.TempDir(), discardLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestARefusedLinkKeepsTheRawPlayer(t *testing.T) {
 	defer yt.Close()
 	playerURL := yt.URL + "/s/player/cafef00d/player_ias.vflset/en_US/base.js"
 	dir := t.TempDir()
-	players, err := cipher.NewGojaResolver(dir, discardLogger{})
+	players, err := cipher.NewPlayers(dir, discardLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}

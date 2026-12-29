@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// ErrSidecarUnavailable is returned by the composite solver when sig is
+// ErrSolverUnavailable is returned by the composite solver when sig is
 // requested but no sidecar solver can answer it: none is configured
 // (`[bgutils] use_sidecar = false`, or a first start that never came up), or
 // the one installed reports its child down — crashed, or between a crash and
@@ -25,7 +25,7 @@ import (
 // URL needs a signature fails alike while it holds, so the VOD and live
 // strategies drop to formats that need no player JS rather than re-select
 // one itag at a time. A signature goja answers is no failure at all.
-var ErrSidecarUnavailable = errors.New("cipher: sidecar solver unavailable")
+var ErrSolverUnavailable = errors.New("cipher: sidecar solver unavailable")
 
 // SidecarSwappable is the composite solver's own interface: a Solver whose
 // sidecar half can be replaced while the process runs. The BotGuard sidecar
@@ -350,9 +350,9 @@ func sidecarDown(sc Solver, err error) error {
 		return err
 	}
 	if err == nil {
-		return fmt.Errorf("%w: the sidecar is not running", ErrSidecarUnavailable)
+		return fmt.Errorf("%w: the sidecar is not running", ErrSolverUnavailable)
 	}
-	return fmt.Errorf("%w: the sidecar is not running: %w", ErrSidecarUnavailable, err)
+	return fmt.Errorf("%w: the sidecar is not running: %w", ErrSolverUnavailable, err)
 }
 
 // Sig asks the sidecar, answers from the player's sig spec when the sidecar
@@ -387,7 +387,7 @@ func (c *compositeSolver) sidecarSig(ctx context.Context, playerID, encryptedSig
 		if out, ok := c.sigFromSpec(playerID, encryptedSig); ok {
 			return out, nil
 		}
-		return "", ErrSidecarUnavailable
+		return "", ErrSolverUnavailable
 	}
 	if !solverReady(sc) {
 		if out, ok := c.sigFromSpec(playerID, encryptedSig); ok {
@@ -497,7 +497,7 @@ func (c *compositeSolver) N(ctx context.Context, playerID, encryptedN string) (s
 //     child that is already back): the tv ask may be what the death cut
 //     short, and the supervisor logs the outage for itself.
 func (c *compositeSolver) noteGojaFall(ctx context.Context, playerID, op string, err error) {
-	if !solverReady(c.sidecar()) || errors.Is(err, ErrSidecarUnavailable) || ctx.Err() != nil {
+	if !solverReady(c.sidecar()) || errors.Is(err, ErrSolverUnavailable) || ctx.Err() != nil {
 		return
 	}
 	if !playerFailure(err) || errors.Is(err, errTVNotAnswered) {
@@ -624,7 +624,7 @@ func (c *compositeSolver) Batch(ctx context.Context, playerID string, sigs, ns [
 		if res, ok := c.sigsFromSpecs(playerID, sigs); ok {
 			sigResults, sigsAnswered = res, true
 		} else {
-			sigErr = ErrSidecarUnavailable
+			sigErr = ErrSolverUnavailable
 		}
 	}
 

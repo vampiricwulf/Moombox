@@ -71,7 +71,7 @@ func resolveFormatURLByItag(
 				warnLog(logger, "[Cipher] format requires sig decryption but no cipher solver is wired",
 					"playerURL", playerURL, "itag", itag)
 			}
-			return "", fmt.Errorf("cipher: format %d requires sig but no solver wired: %w", itag, cipher.ErrSidecarUnavailable)
+			return "", fmt.Errorf("cipher: format %d requires sig but no solver wired: %w", itag, cipher.ErrSolverUnavailable)
 		}
 		// Solved by the player the format's own client was asked on.
 		return cipher.ResolveFormatURL(ctx, solver, f.SolverPlayerURL(playerURL), cipher.ResolveFormatRequest{
@@ -182,7 +182,7 @@ func resolveFormatURL(
 			warnLog(logger, "[Cipher] format requires sig decryption but no cipher solver is wired",
 				"playerURL", playerURL, "itag", f.Itag)
 		}
-		return "", fmt.Errorf("cipher: format %d requires sig but no solver wired: %w", f.Itag, cipher.ErrSidecarUnavailable)
+		return "", fmt.Errorf("cipher: format %d requires sig but no solver wired: %w", f.Itag, cipher.ErrSolverUnavailable)
 	}
 	return cipher.ResolveFormatURL(ctx, solver, f.SolverPlayerURL(playerURL), cipher.ResolveFormatRequest{
 		URL:          f.URL,

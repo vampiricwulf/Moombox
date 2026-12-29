@@ -77,13 +77,13 @@ func TestCompositeSidecarReadyAndItsTypedSigFailure(t *testing.T) {
 		if c.SidecarReady() {
 			t.Error("SidecarReady with the sidecar down = true, want false")
 		}
-		if _, err := c.Sig(ctx, "p1", "x"); !errors.Is(err, ErrSidecarUnavailable) {
+		if _, err := c.Sig(ctx, "p1", "x"); !errors.Is(err, ErrSolverUnavailable) {
 			t.Errorf("Sig with the sidecar down = %v, want ErrSidecarUnavailable", err)
 		}
 		if len(up.calls) != asked {
 			t.Errorf("Sig with the sidecar down asked it %d time(s), want none", len(up.calls)-asked)
 		}
-		if _, _, err := c.Batch(ctx, "p1", []string{"x"}, nil); !errors.Is(err, ErrSidecarUnavailable) {
+		if _, _, err := c.Batch(ctx, "p1", []string{"x"}, nil); !errors.Is(err, ErrSolverUnavailable) {
 			t.Errorf("Batch of a sig with the sidecar down = %v, want ErrSidecarUnavailable", err)
 		}
 
@@ -92,12 +92,12 @@ func TestCompositeSidecarReadyAndItsTypedSigFailure(t *testing.T) {
 		dying.healthy.Store(true)
 		c = NewCompositeSolver(NewSidecarSolver(dying, src), nil)
 		_, err := c.Sig(ctx, "p1", "x")
-		if !errors.Is(err, ErrSidecarUnavailable) || !strings.Contains(err.Error(), "stdout EOF") {
+		if !errors.Is(err, ErrSolverUnavailable) || !strings.Contains(err.Error(), "stdout EOF") {
 			t.Errorf("Sig whose sidecar died in flight = %v, want ErrSidecarUnavailable wrapping the child's error", err)
 		}
 		dying.healthy.Store(true)
 		c = NewCompositeSolver(NewSidecarSolver(dying, src), nil)
-		if _, _, err := c.Batch(ctx, "p1", []string{"x"}, nil); !errors.Is(err, ErrSidecarUnavailable) || !strings.Contains(err.Error(), "stdout EOF") {
+		if _, _, err := c.Batch(ctx, "p1", []string{"x"}, nil); !errors.Is(err, ErrSolverUnavailable) || !strings.Contains(err.Error(), "stdout EOF") {
 			t.Errorf("Batch of a sig whose sidecar died in flight = %v, want ErrSidecarUnavailable wrapping the child's error", err)
 		}
 
@@ -107,7 +107,7 @@ func TestCompositeSidecarReadyAndItsTypedSigFailure(t *testing.T) {
 		}}}
 		flaky.healthy.Store(true)
 		c = NewCompositeSolver(NewSidecarSolver(flaky, src), nil)
-		if _, err := c.Sig(ctx, "p1", "x"); err == nil || errors.Is(err, ErrSidecarUnavailable) {
+		if _, err := c.Sig(ctx, "p1", "x"); err == nil || errors.Is(err, ErrSolverUnavailable) {
 			t.Errorf("Sig failing with the sidecar up = %v, want its own error, not ErrSidecarUnavailable", err)
 		}
 	})

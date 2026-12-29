@@ -9,14 +9,14 @@ import (
 // the tv body of a player (tvVariantPath, or tvTCLVariantPath for a `tcl`
 // player), for the sidecar solver's retry
 // when ejs cannot solve with the main one. A source without it gets no tv
-// retry. *GojaResolver is the production one.
+// retry. *Players is the production one.
 type TVPlayerSource interface {
 	TVPlayerJS(ctx context.Context, playerID string) (string, error)
 }
 
 // TVPlayerJS satisfies TVPlayerSource. It does not go through the resolver's
 // player cache: see fetchTVPlayerJS.
-func (s *GojaResolver) TVPlayerJS(ctx context.Context, playerID string) (string, error) {
+func (s *Players) TVPlayerJS(ctx context.Context, playerID string) (string, error) {
 	body, err := fetchTVPlayerJS(ctx, playerID)
 	return body.JS, err
 }
@@ -42,5 +42,5 @@ func fetchTVPlayerJS(ctx context.Context, playerID string) (PlayerBody, error) {
 	return fetchPlayerBody(ctx, tvURL, "")
 }
 
-// Compile-time check: GojaResolver can yield the tv body.
-var _ TVPlayerSource = (*GojaResolver)(nil)
+// Compile-time check: Players can yield the tv body.
+var _ TVPlayerSource = (*Players)(nil)

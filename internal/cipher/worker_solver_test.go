@@ -1597,8 +1597,8 @@ func TestNoWorker(t *testing.T) {
 		start := time.Now()
 		_, err := w.n(t)
 		wantTook(t, "waiting for a worker", start, time.Minute)
-		if !errors.Is(err, ErrSidecarUnavailable) || !errors.Is(err, jshost.ErrUnavailable) || !strings.Contains(err.Error(), "exit code 3") {
-			t.Errorf("N = %v, want ErrSidecarUnavailable and what the host said", err)
+		if !errors.Is(err, ErrSolverUnavailable) || !errors.Is(err, jshost.ErrUnavailable) || !strings.Contains(err.Error(), "exit code 3") {
+			t.Errorf("N = %v, want ErrSolverUnavailable and what the host said", err)
 		}
 		w.outageEnds()
 		w.wantN(t, "with a worker again", "port main#1") // so nobody is refused
@@ -1613,8 +1613,8 @@ func TestNoWorker(t *testing.T) {
 		w.wantSig(t, "without a worker", solverSigA)
 		wantTook(t, "an answer that is at hand", start, 0)
 		w.wantDid(t, "without a worker", "fetch")
-		if _, err := w.solver.Sig(t.Context(), solverPlayerID, solverSigA+"x"); !errors.Is(err, ErrSidecarUnavailable) {
-			t.Errorf("a signature without a pattern gives %v, want ErrSidecarUnavailable", err)
+		if _, err := w.solver.Sig(t.Context(), solverPlayerID, solverSigA+"x"); !errors.Is(err, ErrSolverUnavailable) {
+			t.Errorf("a signature without a pattern gives %v, want ErrSolverUnavailable", err)
 		}
 	})
 	runInSolverWorld(t, "a signature that finds out too late", func(t *testing.T, w *solverWorld) {
@@ -1684,8 +1684,8 @@ func TestAHurriedCaller(t *testing.T) {
 	}
 	wantNoWorker := func(t *testing.T, err error) {
 		t.Helper()
-		if !errors.Is(err, ErrSidecarUnavailable) || !errors.Is(err, jshost.ErrUnavailable) {
-			t.Errorf("a caller without time gets %v, want ErrSidecarUnavailable", err)
+		if !errors.Is(err, ErrSolverUnavailable) || !errors.Is(err, jshost.ErrUnavailable) {
+			t.Errorf("a caller without time gets %v, want ErrSolverUnavailable", err)
 		}
 	}
 	slowly := func(n solverNote) error {
@@ -1851,7 +1851,7 @@ func TestSomebodyElsesDeadline(t *testing.T) {
 	}{
 		{"fetch", ErrPlayerJSFetch, []error{ErrPlayerJSFetch}},
 		{"prepare", errors.New("no answer from the worker"), []error{ErrPlayerJSStale}},
-		{"prepare", jshost.ErrUnavailable, []error{ErrSidecarUnavailable, jshost.ErrUnavailable}},
+		{"prepare", jshost.ErrUnavailable, []error{ErrSolverUnavailable, jshost.ErrUnavailable}},
 		{"solve", errors.New("no answer from the worker"), []error{ErrPlayerJSStale}},
 	} {
 		for _, limit := range []error{context.DeadlineExceeded, context.Canceled} {
@@ -2050,8 +2050,8 @@ func TestAPassingTrouble(t *testing.T) {
 		w.solver.OnResult(func(_ string, err error) { reported = append(reported, err) })
 		trouble(w, 35*time.Second)
 		_, err := w.n(t)
-		if !errors.Is(err, ErrSidecarUnavailable) || !errors.Is(err, jshost.ErrUnavailable) || errors.Is(err, ErrPlayerJSStale) || !strings.Contains(err.Error(), "exit code 3") {
-			t.Errorf("N = %v, want ErrSidecarUnavailable and what the host said", err)
+		if !errors.Is(err, ErrSolverUnavailable) || !errors.Is(err, jshost.ErrUnavailable) || errors.Is(err, ErrPlayerJSStale) || !strings.Contains(err.Error(), "exit code 3") {
+			t.Errorf("N = %v, want ErrSolverUnavailable and what the host said", err)
 		}
 		if len(reported) != 1 || !errors.Is(reported[0], jshost.ErrUnavailable) {
 			t.Errorf("reported %v, want ErrUnavailable", reported)
@@ -2516,8 +2516,8 @@ func TestADamagedFile(t *testing.T) {
 			}
 			return nil
 		})
-		if _, err := w.n(t); !errors.Is(err, ErrSidecarUnavailable) {
-			t.Errorf("N = %v, want ErrSidecarUnavailable", err)
+		if _, err := w.n(t); !errors.Is(err, ErrSolverUnavailable) {
+			t.Errorf("N = %v, want ErrSolverUnavailable", err)
 		}
 		w.failing(nil)
 		w.forget()

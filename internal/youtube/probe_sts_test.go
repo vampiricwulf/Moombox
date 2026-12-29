@@ -29,9 +29,9 @@ func TestProbesStateTheRememberedPlayersSTS(t *testing.T) {
 		_, _ = io.WriteString(w, `var a={signatureTimestamp:20798,b:1};`)
 	}))
 	defer srv.Close()
-	players, err := cipher.NewGojaResolver(t.TempDir(), noopLogger{})
+	players, err := cipher.NewPlayers(t.TempDir(), noopLogger{})
 	if err != nil {
-		t.Fatalf("NewGojaResolver: %v", err)
+		t.Fatalf("NewPlayers: %v", err)
 	}
 
 	tr := serveBodies(t, nil)

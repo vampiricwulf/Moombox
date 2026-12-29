@@ -19,13 +19,13 @@ const (
 	nAnswer    = "SOLVEDvalue"
 )
 
-// gojaWithN is a GojaResolver whose compile of nTestPlayerURL is solvers: n
+// gojaWithN is a Players whose compile of nTestPlayerURL is solvers: n
 // the player's n function, or nil for a player the extractor found none in.
-func gojaWithN(t *testing.T, n func(string) (string, error)) *GojaResolver {
+func gojaWithN(t *testing.T, n func(string) (string, error)) *Players {
 	t.Helper()
-	g, err := NewGojaResolver(t.TempDir(), &testLogger{})
+	g, err := NewPlayers(t.TempDir(), &testLogger{})
 	if err != nil {
-		t.Fatalf("NewGojaResolver: %v", err)
+		t.Fatalf("NewPlayers: %v", err)
 	}
 	g.cacheSolvers(CacheKey(nTestPlayerURL), &Solvers{N: n})
 	return g

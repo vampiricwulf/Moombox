@@ -225,7 +225,7 @@ func TestDownloadVodHonoursADamagedPin(t *testing.T) {
 			f.EncryptedSig, f.TokenAlternate = "SIG", &c
 		}
 	}
-	sidecarDown := &challengeSolver{sigErr: fmt.Errorf("%w: the sidecar is not running", cipher.ErrSidecarUnavailable)}
+	sidecarDown := &challengeSolver{sigErr: fmt.Errorf("%w: the sidecar is not running", cipher.ErrSolverUnavailable)}
 	const (
 		videoLine = "[FormatSelector] Manual video itag 137 is possibly damaged (shorter than the video); recording it as pinned"
 		audioLine = "[FormatSelector] Manual audio itag 140 is possibly damaged (shorter than the video); recording it as pinned"

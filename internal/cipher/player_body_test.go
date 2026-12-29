@@ -143,9 +143,9 @@ func bodyOf(url, js, date string) PlayerBody {
 }
 
 // newRawPlayers returns a resolver that has nothing on disk.
-func newRawPlayers(t *testing.T) *GojaResolver {
+func newRawPlayers(t *testing.T) *Players {
 	t.Helper()
-	s, err := NewGojaResolver(t.TempDir(), testLogger{})
+	s, err := NewPlayers(t.TempDir(), testLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,9 +153,9 @@ func newRawPlayers(t *testing.T) *GojaResolver {
 }
 
 // sameFolder is another Moombox with the folder of s, or s after a new start.
-func sameFolder(t *testing.T, s *GojaResolver) *GojaResolver {
+func sameFolder(t *testing.T, s *Players) *Players {
 	t.Helper()
-	other, err := NewGojaResolver(filepath.Dir(s.playerCache.cacheDir), testLogger{})
+	other, err := NewPlayers(filepath.Dir(s.playerCache.cacheDir), testLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func sameFolder(t *testing.T, s *GojaResolver) *GojaResolver {
 }
 
 // wantBody checks what PlayerBody returns.
-func wantBody(t *testing.T, s *GojaResolver, playerID, variant string, want PlayerBody) {
+func wantBody(t *testing.T, s *Players, playerID, variant string, want PlayerBody) {
 	t.Helper()
 	if got, err := s.PlayerBody(context.Background(), playerID, variant); err != nil || got != want {
 		t.Errorf("%s, %s gave %+v, %v, want %+v", playerID, variant, got, err, want)
@@ -227,7 +227,7 @@ func TestPlayerBody(t *testing.T) {
 func TestACutRawPlayerIsFetchedAgain(t *testing.T) {
 	whole := bodyOf(mainURL, "var whole = 'player';", monday)
 	// damage changes the file of the raw player.
-	damage := func(t *testing.T, s *GojaResolver, how func(js []byte) []byte) {
+	damage := func(t *testing.T, s *Players, how func(js []byte) []byte) {
 		t.Helper()
 		path := s.playerCache.FilePath(mainURL)
 		mustWrite(t, path, how(mustRead(t, path)))
@@ -392,25 +392,25 @@ func TestTheOldGoesBeforeTheNewCounts(t *testing.T) {
 func TestATimestampDoesNotOutliveItsBody(t *testing.T) {
 	old := bodyOf(mainURL, "var player = {signatureTimestamp:20001};", monday)
 	now := bodyOf(mainURL, "var player = {signatureTimestamp:20002};", tuesday)
-	wantTimestamp := func(t *testing.T, s *GojaResolver, want string) {
+	wantTimestamp := func(t *testing.T, s *Players, want string) {
 		t.Helper()
 		if got, err := s.GetSts(context.Background(), mainURL); err != nil || got != want {
 			t.Errorf("the timestamp is %q, %v, want %s", got, err, want)
 		}
 	}
-	getSts := func(s *GojaResolver) func() {
+	getSts := func(s *Players) func() {
 		return func() { _, _ = s.GetSts(context.Background(), mainURL) }
 	}
-	playerBody := func(s *GojaResolver) func() {
+	playerBody := func(s *Players) func() {
 		return func() { _, _ = s.PlayerBody(context.Background(), bodyID, VariantMain) }
 	}
 
 	t.Run("another Moombox was faster", func(t *testing.T) { // the raw players are in a common folder
 		yt := serveScripts(t, old)
 		dir := t.TempDir()
-		var both [2]*GojaResolver
+		var both [2]*Players
 		for i := range both {
-			s, err := NewGojaResolver(dir, testLogger{})
+			s, err := NewPlayers(dir, testLogger{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -724,7 +724,7 @@ func TestWhatWasMadeFromAnOldBody(t *testing.T) {
 	inMemory, notTimestamp, none := all[2:], all[:4], []string{}
 
 	// makeAll makes all of it from the script that YouTube has now.
-	makeAll := func(t *testing.T, s *GojaResolver) {
+	makeAll := func(t *testing.T, s *Players) {
 		t.Helper()
 		for range 2 { // the first time the script is a new one, and nothing that comes with that is kept
 			if _, err := s.GetSts(t.Context(), mainURL); err != nil {
@@ -739,7 +739,7 @@ func TestWhatWasMadeFromAnOldBody(t *testing.T) {
 		s.refuse(CacheKey(mainURL), mbgoja.ErrExecutionTimeout)
 	}
 	// left names what is still there of it.
-	left := func(yt *scriptServer, s *GojaResolver) []string {
+	left := func(yt *scriptServer, s *Players) []string {
 		prepared, _ := s.playerCache.GetPreprocessed(mainURL)
 		_, pattern := s.sigSpec(bodyID, 3)
 		solver, refusal := s.solverData[CacheKey(mainURL)] != nil, s.refuses(mainURL)
@@ -750,23 +750,23 @@ func TestWhatWasMadeFromAnOldBody(t *testing.T) {
 		return slices.DeleteFunc(slices.Clone(all), func(name string) bool { return !there[slices.Index(all, name)] })
 	}
 
-	playerBody := func(s *GojaResolver) error {
+	playerBody := func(s *Players) error {
 		_, err := s.PlayerBody(context.Background(), bodyID, VariantMain)
 		return err
 	}
-	fetchForTimestamp := func(s *GojaResolver) error {
+	fetchForTimestamp := func(s *Players) error {
 		s.stsCache.InvalidateKey(CacheKey(mainURL))
 		_, err := s.GetSts(context.Background(), mainURL)
 		return err
 	}
-	recheck := func(variant string, b PlayerBody) func(s *GojaResolver) error {
-		return func(s *GojaResolver) error {
+	recheck := func(variant string, b PlayerBody) func(s *Players) error {
+		return func(s *Players) error {
 			_, err := s.Recheck(context.Background(), bodyID, variant, b)
 			return err
 		}
 	}
 	// evict takes the raw player off the disk, as after a day.
-	evict := func(t *testing.T, s *GojaResolver) {
+	evict := func(t *testing.T, s *Players) {
 		t.Helper()
 		then := time.Now().Add(-25 * time.Hour)
 		for _, path := range []string{s.playerCache.FilePath(mainURL), s.playerCache.FilePathMeta(mainURL)} {
@@ -779,19 +779,19 @@ func TestWhatWasMadeFromAnOldBody(t *testing.T) {
 		}
 	}
 	// otherMoombox has another Moombox with the same folder fetch the player.
-	otherMoombox := func(t *testing.T, s *GojaResolver) {
+	otherMoombox := func(t *testing.T, s *Players) {
 		t.Helper()
 		if err := playerBody(sameFolder(t, s)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	nothing := func(*testing.T, *GojaResolver) {}
+	nothing := func(*testing.T, *Players) {}
 
 	for _, c := range []struct {
 		name   string
 		url    string // of the script that changes or does not
-		before func(t *testing.T, s *GojaResolver)
-		ask    func(s *GojaResolver) error
+		before func(t *testing.T, s *Players)
+		ask    func(s *Players) error
 		// What is still there after YouTube has said that nothing has changed, after the same
 		// body with another date, and after another body.
 		current, same, other []string
@@ -912,8 +912,8 @@ func TestWhoHearsOfANewBody(t *testing.T) {
 	yt := serveScripts(t, old, tcl)
 	dir := t.TempDir()
 	var heard []string
-	start := func() *GojaResolver {
-		s, err := NewGojaResolver(dir, testLogger{})
+	start := func() *Players {
+		s, err := NewPlayers(dir, testLogger{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -970,7 +970,7 @@ func TestWhoHearsOfANewBodyGetsIt(t *testing.T) {
 	old, now := bodyOf(mainURL, "var player = 1;", monday), bodyOf(mainURL, "var player = 2;", tuesday)
 	// askAtOnce has the one who hears of a body ask for it while YouTube cannot be reached,
 	// so that only the disk can have it. It returns how often that was.
-	askAtOnce := func(t *testing.T, yt *scriptServer, s *GojaResolver) *int {
+	askAtOnce := func(t *testing.T, yt *scriptServer, s *Players) *int {
 		heard := new(int)
 		s.OnScriptChanged(func(string, string) {
 			*heard++

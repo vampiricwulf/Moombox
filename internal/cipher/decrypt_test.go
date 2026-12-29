@@ -217,7 +217,7 @@ func (w waitingSolver) Batch(ctx context.Context, _ string, _, _ []string) (map[
 
 // TestACallerOutOfTimeGetsItsOwnError: a signature or an n that is not answered
 // because the caller's own context has ended fails the URL with that context's
-// error. The callers read ErrNUnsolved, ErrSidecarUnavailable, ErrPlayerJSStale
+// error. The callers read ErrNUnsolved, ErrSolverUnavailable, ErrPlayerJSStale
 // and ErrPlayerJSFetch as a player nobody can solve, and a live capture leaves
 // its path on them, while a caller that ran out of its own time has learned
 // nothing about the player. That holds whatever the solver says at that point:
@@ -269,10 +269,10 @@ func TestACallerOutOfTimeGetsItsOwnError(t *testing.T) {
 			return RoutedDecryptNInURL(ctx, s, nTestPlayerURL, pathN)
 		}},
 	}
-	unsolvable := []error{ErrNUnsolved, ErrSidecarUnavailable, ErrPlayerJSStale, ErrPlayerJSFetch}
+	unsolvable := []error{ErrNUnsolved, ErrSolverUnavailable, ErrPlayerJSStale, ErrPlayerJSFetch}
 
 	for _, entry := range entries {
-		for _, said := range []error{context.DeadlineExceeded, ErrSidecarUnavailable, ErrPlayerJSStale, ErrPlayerJSFetch} {
+		for _, said := range []error{context.DeadlineExceeded, ErrSolverUnavailable, ErrPlayerJSStale, ErrPlayerJSFetch} {
 			t.Run(entry.name+"/"+said.Error(), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)

@@ -90,14 +90,14 @@ func TestTheReadinessGraceIsTheOutages(t *testing.T) {
 		ctx := context.Background()
 
 		start := time.Now()
-		if _, err := c.Sig(ctx, specPlayer, sigA); !errors.Is(err, ErrSidecarUnavailable) {
+		if _, err := c.Sig(ctx, specPlayer, sigA); !errors.Is(err, ErrSolverUnavailable) {
 			t.Fatalf("Sig with the child down past the grace = %v, want ErrSidecarUnavailable", err)
 		}
 		if waited := time.Since(start); waited != sidecarReadyGrace {
 			t.Errorf("the first request waited %v, want the grace (%v)", waited, sidecarReadyGrace)
 		}
 		start = time.Now()
-		if _, err := c.Sig(ctx, specPlayer, sigB); !errors.Is(err, ErrSidecarUnavailable) {
+		if _, err := c.Sig(ctx, specPlayer, sigB); !errors.Is(err, ErrSolverUnavailable) {
 			t.Fatalf("Sig after the grace = %v, want ErrSidecarUnavailable", err)
 		}
 		if waited := time.Since(start); waited != 0 {
@@ -130,7 +130,7 @@ func TestNoSidecarIsNotWaitedFor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newCompositeSolverWith(nil, &specGoja{specs: map[string][]int{}})
 		start := time.Now()
-		if _, err := c.Sig(context.Background(), specPlayer, sigA); !errors.Is(err, ErrSidecarUnavailable) {
+		if _, err := c.Sig(context.Background(), specPlayer, sigA); !errors.Is(err, ErrSolverUnavailable) {
 			t.Fatalf("Sig with no sidecar = %v, want ErrSidecarUnavailable", err)
 		}
 		if waited := time.Since(start); waited != 0 {
@@ -151,7 +151,7 @@ func TestBatchEndsTheOutageItFindsOver(t *testing.T) {
 		c := newCompositeSolverWith(side, &specGoja{specs: map[string][]int{}})
 		ctx := context.Background()
 
-		if _, _, err := c.Batch(ctx, specPlayer, []string{sigA}, nil); !errors.Is(err, ErrSidecarUnavailable) {
+		if _, _, err := c.Batch(ctx, specPlayer, []string{sigA}, nil); !errors.Is(err, ErrSolverUnavailable) {
 			t.Fatalf("Batch with the child down past the grace = %v, want ErrSidecarUnavailable", err)
 		}
 		side.up.Store(true)
@@ -205,7 +205,7 @@ func TestAnOutageEndsWhenTheChildIsSeenUp(t *testing.T) {
 				c := newCompositeSolverWith(side, &specGoja{specs: map[string][]int{}})
 				ctx := context.Background()
 
-				if _, err := c.Sig(ctx, specPlayer, sigA); !errors.Is(err, ErrSidecarUnavailable) {
+				if _, err := c.Sig(ctx, specPlayer, sigA); !errors.Is(err, ErrSolverUnavailable) {
 					t.Fatalf("Sig with the child down past the grace = %v, want ErrSidecarUnavailable", err)
 				}
 				tc.seen(c, side)

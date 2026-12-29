@@ -140,7 +140,7 @@ func DownloadManifestlessDash(
 	job *JobContext,
 	videoInfo *youtube.VideoInfo,
 	solver cipher.Solver,
-	players *cipher.GojaResolver,
+	players *cipher.Players,
 	potProvider *bgutils.PotProvider,
 	isOnline func() bool,
 ) (*DownloadResult, error) {
