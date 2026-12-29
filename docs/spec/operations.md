@@ -998,6 +998,36 @@ A backlog VOD admitted below the threshold can still fill what is left. One whos
 
 These endpoints are used by both the Web UI (via fetch) and the TUI (via internal HTTP client with `X-Internal-Token` authentication).
 
+### What the Log Says of the Script Worker
+
+On an ordinary day there is nothing above Debug about it, but for the Info line `[POT] mint` for each token (platform-services.md § Mint provenance logging). That a worker starts, works and leaves again is no event. At Debug its work can be followed:
+
+| Line | Level | Meaning |
+|---|---|---|
+| `[YouTubeHelper] the script worker is ready` | Debug | One has started. `version` is its release. |
+| `[YouTubeHelper] the script worker says` | Debug | A line that it has written to stderr |
+| `[YouTubeHelper] the script worker ended` | Debug | It was idle, or Moombox ends. |
+| The same line | Warn | It ended although it was needed. `reason` says why. |
+| `[YouTubeHelper] the script worker cannot be started` | Warn | There was not even a process. |
+| `[YouTubeHelper] the script worker is still there 5s after it was killed` | Warn | The system has not ended it. No other one is started before that. |
+| `[YouTubeHelper] the program file belongs to another release, so Moombox has to be restarted` | Info | An update has replaced the file (platform-services.md § After an Update). |
+| `[POT] YouTube's homepage loaded`, `[POT] YouTube's homepage could not be read` | Debug | `took`, and why not |
+| `[POT] new integrity token` | Debug | `route`, `lifetime`, the age of the homepage data (`dataAge`), and how long the page, BotGuard and the exchange took |
+| `[POT] the page that was held is of no use any more`, `[POT] starting over on a new page` | Debug | `err` says why. The first is ordinary: the worker had left. |
+| `[PotProvider] mint failed` | Warn | A token could not be made. |
+| `cipher: a player is prepared` | Debug | `way` says by whom and from which script, `took` how long. |
+| `cipher: a way to solve this player failed` | Debug | The next way has its turn. |
+| `cipher: asked YouTube whether a player's script has changed` | Debug | `changed` |
+| `YouTube tokens checked`, `YouTube signatures checked` | Debug | One of Moombox's own checks, with its `result` |
+| `YouTube tokens failing`, `YouTube signatures failing` | Warn | `reason` and `since`. Both interfaces show it, and a webhook can go out (§ Event Types). |
+| `YouTube tokens working again`, `YouTube signatures working again` | Info | `failed_since` |
+
+The solver has four more warnings, in whole sentences that also say whether there is anything to do (platform-services.md § Cipher Solver).
+
+**The `reason`** of a worker's end is the best that is known, in this order: what the host itself has found ("no answer to player.solve in 25s"), the line with which Go ends a program (`panic:`, `fatal error:`, `runtime:`), a signal, the first line on stderr, the exit status (`run`, `internal/jshost/start.go`).
+
+No line holds a token, an integrity token, a challenge, visitor data or an address, and what a worker says is cleaned before it is logged (security.md § Script from the Network).
+
 ---
 
 ## Reference Repositories
