@@ -358,6 +358,14 @@ func TestTheStartCheck(t *testing.T) {
 			x.want(t, "the checks", append(slices.Clone(bothFamilies[:6]), "1m35s "+checkedTCL, "2m37s "+checkedTCL)...)
 			x.wantFailing(t, "", errCheckPlayer.Error())
 		},
+		// It looks like an outage, but tokens can be made.
+		"a player that ends the worker": func(t *testing.T, x *checksTrial) {
+			x.set(func() { x.fails[checkedTCL] = errCheckWorker })
+			synctest.Sleep(3 * time.Minute)
+			x.want(t, "the checks", append(slices.Clone(bothFamilies[:6]),
+				"1m35s token", "1m36s tokens work", "1m36s "+checkedTCL, "2m38s "+checkedTCL)...)
+			x.wantFailing(t, "", errCheckWorker.Error())
+		},
 		"a computer on which no worker starts": func(t *testing.T, x *checksTrial) {
 			x.set(func() {
 				x.token = func(context.Context) error { return errCheckWorker }

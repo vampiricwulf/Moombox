@@ -104,6 +104,11 @@ type cycle struct {
 	// own is what fails for a reason of its own, and would do so with a worker. If
 	// nothing does, the cycle ends as soon as there is a worker again.
 	own *failure
+
+	// suspect is the first player whose solve found no worker. It can be what ends them
+	// all, so the checks ask for it. If it fails although there is a worker, it becomes
+	// own. One whose solve was turned away is no suspect: it has asked no worker.
+	suspect *failure
 }
 
 // failure is a reason that only the right success removes (Watch.disproves).
@@ -308,7 +313,10 @@ func (w *Watch) learn(c Capability, key string, err error, now time.Time) {
 	case errors.Is(err, jshost.ErrUnavailable):
 		w.noWorker = true
 		w.fail(Tokens, err, now)
-		w.fail(Signatures, err, now)
+		cy := w.fail(Signatures, err, now)
+		if cy.suspect == nil && key != "" && saysWhy(reasonOf(err)) {
+			cy.suspect = &failure{player: key, at: w.reports}
+		}
 	default:
 		w.failAlone(c, key, err, now)
 	}
@@ -319,6 +327,9 @@ func (w *Watch) failAlone(c Capability, key string, err error, now time.Time) {
 	cy := w.fail(c, err, now)
 	if cy.own == nil || cy.own.player == "" && key != "" {
 		cy.own = &failure{player: key, at: w.reports}
+		if cy.suspect != nil && cy.suspect.player == key {
+			cy.own = cy.suspect
+		}
 	}
 	cy.own.reason = cy.reason
 }
@@ -437,8 +448,11 @@ func (w *Watch) start(ctx context.Context, due []check) <-chan []check {
 func (w *Watch) stillNeeded(c *check) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if c.cycle.own != nil {
-		c.key = c.cycle.own.player
+	switch cy := c.cycle; {
+	case cy.own != nil && cy.own.player != "":
+		c.key = cy.own.player
+	case cy.suspect != nil:
+		c.key = cy.suspect.player
 	}
 	return w.cycles[c.of] == c.cycle
 }

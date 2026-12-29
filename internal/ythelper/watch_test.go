@@ -513,6 +513,10 @@ func TestNoWorkerMeansBoth(t *testing.T) {
 		"signatures": func(x *trial, err error) { x.Report(Signatures, "B", err) },
 	}
 	for who, begins := range report {
+		signatures := "signatures"
+		if who == signatures {
+			signatures = "signatures B"
+		}
 		for whose, ends := range report {
 			t.Run("found by "+who+", ended by "+whose, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
@@ -522,10 +526,11 @@ func TestNoWorkerMeansBoth(t *testing.T) {
 					x.finds(Signatures, errNoWorker, 0)
 					begins(x, errNoWorker)
 					synctest.Sleep(2 * time.Minute)
-					x.wantChecks("30s tokens", "30s signatures", "1m30s tokens", "1m30s signatures")
+					checks := []string{"30s tokens", "30s " + signatures, "1m30s tokens", "1m30s " + signatures}
+					x.wantChecks(checks...)
 					ends(x, nil)
 					synctest.Sleep(24 * time.Hour)
-					x.wantChecks("30s tokens", "30s signatures", "1m30s tokens", "1m30s signatures")
+					x.wantChecks(checks...)
 					x.wantTold("1m30s "+bothFail("6m30s"), "2m0s all is well")
 				})
 			})
@@ -547,7 +552,7 @@ func TestAFailureOfItsOwnOutlivesTheOutage(t *testing.T) {
 			x.finds(Signatures, errUnsolved, 0)
 			x.Report(Signatures, "B", nil)
 			synctest.Sleep(5 * time.Minute)
-			x.wantChecks("30s tokens", "30s signatures", "1m30s tokens", "1m30s signatures", "6m30s signatures A")
+			x.wantChecks("30s tokens", "30s signatures B", "1m30s tokens", "1m30s signatures B", "6m30s signatures A")
 			x.wantTold(
 				"1m30s "+bothFail("6m30s"),
 				"2m0s tokens since 0s, next 6m30s: "+noWorker+"; signatures since 0s, next 6m30s: "+errUnsolved.Error(),
@@ -633,37 +638,79 @@ func TestAReasonThatSaysLess(t *testing.T) {
 }
 
 // A player that ends every worker looks like an outage: nobody finds a worker that could
-// solve it. But if a token was made just before, it is the player, and then no token ends
-// the failure.
+// solve it. But if a token was made just before, it is the player. Then it is like any other
+// that fails: no token ends that, nor a player from before it.
 func TestAPlayerThatEndsTheWorker(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		x := newTrial(t).run()
-		x.finds(Tokens, nil, time.Second)
-		x.finds(Signatures, errNoWorker, 0)
-		x.Report(Signatures, "B", errNoWorker)
-		synctest.Sleep(80 * time.Second)
-		x.wantChecks("30s tokens", "31s signatures") // nothing is wrong with tokens
-		x.Report(Tokens, "", nil)
-		synctest.Sleep(50 * time.Second)
-		// No token was made just before the last check of signatures. So it can be the
-		// worker that is missing, and tokens are checked once more.
-		x.wantChecks("30s tokens", "31s signatures", "1m31s signatures", "2m1s tokens")
-		failing := "signatures since 0s, next 6m31s: " + noWorker
-		x.wantTold("1m31s " + failing)
-		x.Report(Tokens, "", nil)
-		synctest.Wait()
-		x.wantStatus(failing)
-		x.Report(Signatures, "C", nil)
-		synctest.Wait()
-		x.wantStatus("all is well")
-	})
+	for name, proof := range map[string]string{"works again": "B", "is out of date": "C"} {
+		t.Run("until it "+name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				x := newTrial(t).run()
+				x.finds(Tokens, nil, time.Second)
+				x.finds(Signatures, errNoWorker, 0)
+				x.Report(Signatures, "A", nil)
+				x.Report(Signatures, "B", errNoWorker)
+				synctest.Sleep(10 * time.Second)
+				x.Report(Signatures, "C", jshost.ErrUnavailable) // a new one, which has asked no worker
+				synctest.Sleep(70 * time.Second)
+				x.wantChecks("30s tokens", "31s signatures B") // nothing is wrong with tokens
+				x.Report(Tokens, "", nil)
+				synctest.Sleep(50 * time.Second)
+				// No token was made just before the last check of signatures. So it can be
+				// the worker that is missing, and tokens are checked once more.
+				x.wantChecks("30s tokens", "31s signatures B", "1m31s signatures B", "2m1s tokens")
+				failing := "signatures since 0s, next 6m31s: " + noWorker
+				x.wantTold("1m31s " + failing)
+				x.Report(Tokens, "", nil)
+				x.Report(Signatures, "A", nil)
+				synctest.Wait()
+				x.wantStatus(failing)
+				x.Report(Signatures, proof, nil)
+				synctest.Wait()
+				x.wantStatus("all is well")
+			})
+		})
+	}
 }
 
-// During an outage the check chooses the player, and then nobody can say which one
-// fails. It can be any, so the next one that works ends the failure.
+// While no worker can be started, the checks ask for the player that can be to blame. That
+// is none whose solve was only turned away, because it has asked no worker.
+func TestWhomTheChecksOfAnOutageAskFor(t *testing.T) {
+	tokens := func(err error) func(x *trial) { return func(x *trial) { x.Report(Tokens, "", err) } }
+	signatures := func(key string, err error) func(x *trial) {
+		return func(x *trial) { x.Report(Signatures, key, err) }
+	}
+	for name, c := range map[string]struct {
+		reports []func(x *trial)
+		asked   string
+	}{
+		"the player that found it":        {[]func(x *trial){signatures("B", errNoWorker)}, "signatures B"},
+		"the first of two":                {[]func(x *trial){signatures("B", errNoWorker), signatures("A", errNoWorker)}, "signatures B"},
+		"not one that was turned away":    {[]func(x *trial){signatures("A", jshost.ErrUnavailable), signatures("B", errNoWorker)}, "signatures B"},
+		"any, if all were turned away":    {[]func(x *trial){signatures("A", jshost.ErrUnavailable)}, "signatures"},
+		"any, if only tokens found it":    {[]func(x *trial){tokens(errNoWorker)}, "signatures"},
+		"a player that comes after them":  {[]func(x *trial){tokens(errNoWorker), signatures("B", errNoWorker)}, "signatures B"},
+		"one that fails by itself first":  {[]func(x *trial){signatures("B", errNoWorker), signatures("A", errNoAnswer)}, "signatures A"},
+		"before a failure without a name": {[]func(x *trial){signatures("", errNoAnswer), signatures("B", errNoWorker)}, "signatures B"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				x := newTrial(t).run()
+				x.finds(Tokens, errNoWorker, 0)
+				for _, report := range c.reports {
+					report(x)
+				}
+				synctest.Sleep(time.Minute)
+				x.wantChecks("30s tokens", "30s "+c.asked)
+			})
+		})
+	}
+}
+
+// When only tokens have found that there is no worker, the check chooses the player, and
+// nobody can say which one fails. It can be any, so the next one that works ends the failure.
 func TestAFailureThatNamesNoPlayer(t *testing.T) {
 	for name, begin := range map[string]func(x *trial){
-		"found by the check": func(x *trial) { x.Report(Signatures, "B", errNoWorker) },
+		"found by the check": func(x *trial) { x.Report(Tokens, "", errNoWorker) },
 		"reported":           func(x *trial) { x.Report(Signatures, "", errNoAnswer) },
 	} {
 		t.Run(name, func(t *testing.T) {
