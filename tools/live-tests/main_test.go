@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -203,8 +205,9 @@ const fakeGo = `#!/usr/bin/env bash
 pkg=${!#}
 p=${MOOMBOX_LIVE_YT_COOKIES:-${MOOMBOX_LIVE_TWITCH_COOKIES:-${MOOMBOX_POT_ACCEPT_COOKIES:-}}}
 stdin=$(head -c 200 || true)
-run=-; prev=; for a in "$@"; do [ "$prev" = -run ] && run=$a; prev=$a; done
-echo "call run=$run pkg=${pkg#./} cwd=$(basename "$PWD") yt=${MOOMBOX_LIVE_YT_COOKIES:--} twitch=${MOOMBOX_LIVE_TWITCH_COOKIES:--} pot=${MOOMBOX_POT_ACCEPT_COOKIES:--} video=${MOOMBOX_POT_ACCEPT_VIDEO:--} live=${MOOMBOX_LIVE_TOKENS_VIDEO:--} private=${MOOMBOX_LIVE_COOKIES_PRIVATE:--} godebug=${GODEBUG:--} tmp=${TMP:--} channel=${MOOMBOX_LIVE_TWITCH_CHANNEL:--} stdin=${#stdin}" >>"$FAKE_RECORD"
+run=-; limit=-; prev=; for a in "$@"; do [ "$prev" = -run ] && run=$a; [ "$prev" = -timeout ] && limit=$a; prev=$a; done
+left=$(($(cut -d' ' -f2 "$MOOMBOX_LIVE_STATE_DIR/live-tmp/lock/owner") - $(date +%s)))
+echo "call run=$run pkg=${pkg#./} cwd=$(basename "$PWD") yt=${MOOMBOX_LIVE_YT_COOKIES:--} twitch=${MOOMBOX_LIVE_TWITCH_COOKIES:--} pot=${MOOMBOX_POT_ACCEPT_COOKIES:--} video=${MOOMBOX_POT_ACCEPT_VIDEO:--} live=${MOOMBOX_LIVE_TOKENS_VIDEO:--} ages=${MOOMBOX_LIVE_TOKENS_AGE:--} limit=$limit left=$left private=${MOOMBOX_LIVE_COOKIES_PRIVATE:--} godebug=${GODEBUG:--} tmp=${TMP:--} channel=${MOOMBOX_LIVE_TWITCH_CHANNEL:--} stdin=${#stdin}" >>"$FAKE_RECORD"
 echo "=== RUN   TestFake"
 if [ "$FAKE_MODE" = sleep ]; then
 	echo "    fake_test.go:1: sleeping"
@@ -295,7 +298,8 @@ func (r *runnerEnv) leftovers() []string {
 // two-package group, no cookies, pot-accept in another tree, with and
 // without a video, and tokens, which is signed out: alone it opens no cookie
 // source and runs without the session probe, and beside other groups it gets
-// no copy.
+// no copy. When it waits for a homepage to grow old, that comes on top of the
+// time limit, and the run is not taken for a dead one meanwhile.
 func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 	bash := bashPath(t)
 	abs, err := filepath.Abs(filepath.Join("..", ".."))
@@ -317,6 +321,8 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 		onlyPkg  string // when set, the one package that may run
 		run      string // when set, the -run pattern go test must get
 		probe    bool   // without --no-probe
+		ages     string // MOOMBOX_LIVE_TOKENS_AGE
+		limit    string // when set, the -timeout that internal/potoken must get
 	}{
 		{name: "pass", args: []string{"youtube-auth"}, mode: "pass", calls: 1, cookies: true, cwd: ownTree,
 			want: []string{"PASS  internal/youtube", "RESULT: PASS"}},
@@ -337,8 +343,14 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 		{name: "pot-accept without a video", args: []string{"pot-accept"}, mode: "pass", calls: 0,
 			want: []string{"SKIP", "no video"}},
 		{name: "tokens", args: []string{"--video", "aqz-KE-bpKQ", "tokens"}, mode: "pass", calls: 1, cwd: ownTree, probe: true,
-			onlyPkg: "internal/potoken", run: "^(TestLiveTokensAreAccepted)$",
+			onlyPkg: "internal/potoken", run: "^(TestLiveTokensAreAccepted)$", limit: "10m",
 			want: []string{"Cookie source: none", "PASS  internal/potoken"}},
+		{name: "tokens from an old homepage", args: []string{"--video", "aqz-KE-bpKQ", "tokens", "youtube-auth"}, mode: "pass", calls: 2,
+			cookies: true, cwd: ownTree, ages: "60,115", limit: "7500s", want: []string{"PASS  internal/potoken"}},
+		{name: "tokens from an old homepage, with a limit", args: []string{"--video", "aqz-KE-bpKQ", "--timeout", "20m", "tokens"}, mode: "pass", calls: 1,
+			cwd: ownTree, ages: "008", limit: "1680s"},
+		{name: "tokens with an age that is none", args: []string{"--video", "aqz-KE-bpKQ", "tokens"}, mode: "pass", calls: 1,
+			cwd: ownTree, ages: "old", limit: "10m"},
 		{name: "tokens without a video", args: []string{"tokens"}, mode: "pass", calls: 0, probe: true,
 			want: []string{"Cookie source: none", "SKIP", "no video"}},
 		{name: "tokens beside another group", args: []string{"--video", "aqz-KE-bpKQ", "tokens", "youtube-auth"}, mode: "pass", calls: 2,
@@ -365,7 +377,7 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 				args = append(args, strings.ReplaceAll(a, "{tree}", filepath.ToSlash(r.other)))
 			}
 			cmd := exec.Command(bash, args...)
-			cmd.Env = r.env
+			cmd.Env = append(r.env, "MOOMBOX_LIVE_TOKENS_AGE="+tc.ages)
 			out, err := cmd.CombinedOutput()
 			console := string(out)
 			if tc.wantFail != (err != nil) {
@@ -443,6 +455,20 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 				}
 				if c["live"] != live {
 					t.Errorf("%s got the live video %q, want %q", c["pkg"], c["live"], live)
+				}
+				limit := "10m" // the ages are for the tokens alone
+				if c["pkg"] == "internal/potoken" {
+					limit = cmp.Or(tc.limit, limit)
+				}
+				if c["limit"] != limit {
+					t.Errorf("go test got -timeout %s for %s, want %s", c["limit"], c["pkg"], limit)
+				}
+				allowed, _ := time.ParseDuration(limit)
+				if left, _ := strconv.Atoi(c["left"]); time.Duration(left)*time.Second < allowed {
+					t.Errorf("the run counts as dead after %d s, and %s can take %v", left, c["pkg"], allowed)
+				}
+				if want := cmp.Or(tc.ages, "-"); c["ages"] != want {
+					t.Errorf("%s got the ages %q, want %q", c["pkg"], c["ages"], want)
 				}
 			}
 			if left := r.leftovers(); len(left) != 0 {

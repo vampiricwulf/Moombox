@@ -29,7 +29,11 @@
 #                 MOOMBOX_LIVE_TOKENS=<n> makes n tokens by each route
 #                 (default 2). It is signed out: alone it opens no cookie
 #                 source and runs without the session probe. About 22
-#                 requests; leave ten minutes between two runs
+#                 requests; leave ten minutes between two runs.
+#                 MOOMBOX_LIVE_TOKENS_AGE=60,115 makes as many tokens again
+#                 when the homepage is 60 and 115 minutes old (less than 120).
+#                 That time comes on top of --timeout, and no other live run
+#                 can go meanwhile
 #   all           youtube twitch bgutils cipher
 #   goja          opt-in, NOT in all: the goja BotGuard check, expected to FAIL
 #                 while BotGuard rejects goja
@@ -341,7 +345,13 @@ duration_s() {
 }
 n_pkgs=2
 for g in "${groups[@]}"; do n_pkgs=$((n_pkgs + $(group_entries "$g" | wc -l))); done
-deadline=$(($(date +%s) + n_pkgs * $(duration_s "$timeout") + 1800))
+# tokens can wait for a homepage to grow old: until the last age of the list.
+# Whether the list is right, the test itself says.
+aging_s=0
+if [[ ${MOOMBOX_LIVE_TOKENS_AGE:-} =~ ([0-9]+)[[:space:]]*$ ]]; then
+	aging_s=$((10#${BASH_REMATCH[1]} * 60))
+fi
+deadline=$(($(date +%s) + n_pkgs * $(duration_s "$timeout") + aging_s + 1800))
 echo "$$ $deadline" >"$lock/owner"
 
 # ---- the private run directory and its trap -------------------------------
@@ -612,7 +622,7 @@ done
 
 # run_pkg <group> <tree> <package> <comma-separated tests>
 run_pkg() {
-	local group=$1 dir=$2 pkg=$3 tests=$4 names=() t pattern work="" rc rrc tmp_bs
+	local group=$1 dir=$2 pkg=$3 tests=$4 names=() t pattern work="" rc rrc tmp_bs limit=$timeout
 	tmp_bs=$(native_bs "$run_dir/tmp")
 	local -a envs=(
 		-u MOOMBOX_LIVE_BROWSER_REFRESH -u MOOMBOX_LIVE_BROWSER_PATH -u MOOMBOX_LIVE_PGROUP
@@ -662,7 +672,10 @@ run_pkg() {
 	[ -n "$twitch_offline" ] && envs+=(MOOMBOX_LIVE_TWITCH_PROBE=1 MOOMBOX_LIVE_TWITCH_OFFLINE_CHANNEL="$twitch_offline")
 	[ "$group" = goja ] && envs+=(MOOMBOX_LIVE_GOJA_TEST=1)
 	[ "$group" = port-verify ] && envs+=(MOOMBOX_LIVE_YT_PORT=1)
-	[ "$group" = tokens ] && envs+=(MOOMBOX_LIVE_TOKENS_VIDEO="$video")
+	if [ "$group" = tokens ]; then
+		envs+=(MOOMBOX_LIVE_TOKENS_VIDEO="$video")
+		[ "$aging_s" -gt 0 ] && limit=$(($(duration_s "$timeout") + aging_s))s
+	fi
 	if [ "$group" = pot-accept ]; then
 		envs+=(MOOMBOX_POT_ACCEPT=1 MOOMBOX_POT_ACCEPT_VIDEO="$video")
 		[ -n "$pot_clients" ] && envs+=(MOOMBOX_POT_ACCEPT_CLIENTS="$pot_clients")
@@ -679,7 +692,7 @@ run_pkg() {
 	# through a file, and the job's pid goes to one the watchdog reads.
 	rm -f "$run_dir/status"
 	{
-		(cd "$dir" && env "${envs[@]}" "$go_test" test -count=1 -v -timeout "$timeout" -run "$pattern" "./$pkg" </dev/null) 2>&1 |
+		(cd "$dir" && env "${envs[@]}" "$go_test" test -count=1 -v -timeout "$limit" -run "$pattern" "./$pkg" </dev/null) 2>&1 |
 			"$helper" redact "${redact[@]}" | tee -a "$log"
 		echo "${PIPESTATUS[0]} ${PIPESTATUS[1]}" >"$run_dir/status"
 	} </dev/null &
