@@ -43,8 +43,8 @@ const vodRefusalExpiryMargin = 30 * time.Minute
 const vodRefusalExpiryAge = vodInfoMaxAge
 
 // vodRefreshNow is the whole-file refresh's clock — when a URL is handed out
-// and when its refusal lands, which the token fallback's expiry rule reads
-// (vodRefreshState.fallbackStep). A package var so the tests can land a
+// and when its refusal lands, which the rule on a URL's age reads
+// (vodRefreshState.refusedForAge). A package var so the tests can land a
 // refusal hours before an expiry, or an hour after a hand-out, without
 // waiting for either. Production never writes it.
 var vodRefreshNow = time.Now
@@ -158,14 +158,24 @@ func adWindowEnd(info *youtube.VideoInfo, f *youtube.Format) time.Time {
 	return f.AvailableAt
 }
 
+// refusedForAge reports whether the refusal of the URL st last handed out,
+// landing at now, is its expiry: it lands within vodRefusalExpiryMargin of the
+// expiry that the URL states, or past it, or — the URL stating none —
+// vodRefusalExpiryAge or more after it was handed out. Such a refusal says
+// nothing about a token.
+func (st *vodRefreshState) refusedForAge(now time.Time) bool {
+	if exp, ok := formatURLExpiry(st.url); ok {
+		return exp.Sub(now) <= vodRefusalExpiryMargin
+	}
+	return now.Sub(st.issued) >= vodRefusalExpiryAge
+}
+
 // fallbackStep reads the refusal of the URL st last handed out, landing at
 // now, and returns the token-fallback step it calls for — 0 for none —
 // logging the verdict unless it is the expiry. Only a token-free stream asks.
 //
-// The expiry: a URL refused within vodRefusalExpiryMargin of the expiry it
-// states, or past it, or — stating none — refused vodRefusalExpiryAge or more
-// after it was handed out. That is the refusal this refresh was built for,
-// and it runs as it always did.
+// The expiry (refusedForAge) is the refusal this refresh was built for, and it
+// runs as it always did.
 //
 // The ad: a URL refused before its own pre-roll ad was over (st.adEnd) was
 // refused for the ad, not for a token, and the answer is a fresh URL, which
@@ -186,18 +196,16 @@ func (st *vodRefreshState) fallbackStep(job *JobContext, tag string, now time.Ti
 			"jobID", job.Job.ID, "tag", tag, "source", st.urlSource, "adLeft", st.adEnd.Sub(now).Round(time.Second).String())
 		return 0
 	}
-	evidence := []any{"age", now.Sub(st.issued).Round(time.Second).String()}
-	if exp, ok := formatURLExpiry(st.url); ok {
-		if exp.Sub(now) <= vodRefusalExpiryMargin {
-			return 0
-		}
-		evidence = []any{"expiresIn", exp.Sub(now).Round(time.Second).String()}
-	} else if now.Sub(st.issued) >= vodRefusalExpiryAge {
+	if st.refusedForAge(now) {
 		return 0
 	}
 	step := min(st.step+1, 2)
 	if takesNoWebPo(st.urlSource) {
 		step = 2
+	}
+	evidence := []any{"age", now.Sub(st.issued).Round(time.Second).String()}
+	if exp, ok := formatURLExpiry(st.url); ok {
+		evidence = []any{"expiresIn", exp.Sub(now).Round(time.Second).String()}
 	}
 	job.Logger.Info("[POT] VOD URL refresh: a token-free URL was refused long before its expiry — falling back to a GVS token",
 		append([]any{"jobID", job.Job.ID, "tag", tag, "step", step, "source", st.urlSource}, evidence...)...)
@@ -256,10 +264,12 @@ func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.Vide
 // stream the fresh pool does not serve is looked for in the cookieless chain
 // too, where DownloadVod's missing_pot re-extract found it.
 //
-// Every call answers a refused link, so the token provider is told that before
-// anything else (bgutils.PotProvider.LinkRefused), whatever the refusal was for
-// and whether this stream carries a token or not. No finished token stays then,
-// not even that of another video.
+// The token provider hears of a refused link before anything else
+// (bgutils.PotProvider.LinkRefused), whether this stream carries a token or not,
+// and no finished token stays then, not even that of another video. A link that
+// was refused for its age (refusedForAge) is not reported: that would use up what
+// all other jobs make their tokens from, and leave them without any when no new
+// one can be made. It is renewed like any other.
 //
 // The token fallback. A token-free stream — tv, a missing_pot
 // copy — whose URL is refused long before its expiry was not refused for the
@@ -350,7 +360,8 @@ func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *v
 	refreshCtx, cancel := context.WithTimeout(ctx, credentialRefreshTimeoutFor(job.Config))
 	defer cancel()
 
-	if minterUsable(potProvider) {
+	now := vodRefreshNow()
+	if minterUsable(potProvider) && !st.refusedForAge(now) {
 		potProvider.LinkRefused()
 	}
 	if st.binding != "" {
@@ -360,7 +371,7 @@ func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *v
 	bare := !youtube.GvsTokenRequired(served.Source)
 	step := 0
 	if bare {
-		step = st.fallbackStep(job, tag, vodRefreshNow())
+		step = st.fallbackStep(job, tag, now)
 	}
 	// keep is every exit that hands out no fresh URL: the current URL stays,
 	// and the token rides it — step 1's shape, for a token-free stream — save

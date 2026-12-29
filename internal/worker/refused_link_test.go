@@ -98,37 +98,50 @@ func askForAnotherVideo(t *testing.T, pot *bgutils.PotProvider) {
 
 // TestARefusedVideoLinkIsReported: the whole-file refresh answers a chunk that the
 // origin refused, so it says so to the token maker, and before it asks for a token: that
-// one is then made from scratch. It says so for every refused link, also for a stream
-// that carries no token, because what is used up is what every token is made from. So no
-// finished token is left afterwards either, not even that of another video.
+// one is then made from scratch. It says so also for a stream that carries no token (the
+// fallback asks for one then), because what is used up is what every token is made from.
+// So no finished token is left afterwards either, not even that of another video.
+//
+// A link that has come to its end is refused for its age. That is nobody's fault, so the
+// maker does not hear of it, and the other video's token stays. The link is renewed all the
+// same, with a new token if it carries one.
 //
 // Mutants: the report dropped from refreshVodURL; made after the mint; made only for a
-// stream that mints.
+// stream that carries a token; made for a link at its end too, or for that alone; a link at
+// its end not renewed, or renewed with the token that is held.
 func TestARefusedVideoLinkIsReported(t *testing.T) {
-	const player = "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js"
-	const old, renewed = "http://cdn.invalid/videoplayback?expire=1&id=o-A&itag=137&clen=1000",
-		"http://cdn.invalid/videoplayback?expire=2&id=o-B&itag=137&clen=1000"
+	const web, tv = "web_creator", "tv_auth"
+	reported := []string{"mint another-video", "link refused", "mint datasync-0123 fresh", "mint another-video"}
 	for _, tc := range []struct {
 		name, source string
+		lives        time.Duration // the link, by its own word; 0 if it gives none
+		refused      time.Duration // so long after it was handed out
 		want         []string
 	}{
-		{"a stream that carries a token", "web_creator", []string{"mint another-video", "link refused", "mint vodpot fresh", "mint another-video"}},
-		{"a stream that carries none", "tv_auth", []string{"mint another-video", "link refused", "mint another-video"}},
+		{"long before its end", web, 6 * time.Hour, time.Minute, reported},
+		{"long before its end, without a token", tv, 6 * time.Hour, time.Minute, reported},
+		{"ten minutes before its end", web, 6 * time.Hour, 350 * time.Minute, []string{"mint another-video", "mint datasync-0123 fresh"}},
+		{"after its end", web, 6 * time.Hour, 7 * time.Hour, []string{"mint another-video", "mint datasync-0123 fresh"}},
+		{"after its end, without a token", tv, 6 * time.Hour, 7 * time.Hour, []string{"mint another-video"}},
+		{"at once, and it does not say when it ends", web, 0, time.Minute, reported},
+		{"two hours on, and it does not say when it ends", web, 0, 2 * time.Hour, []string{"mint another-video", "mint datasync-0123 fresh"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stubRefreshVideoInfo(t, func() *youtube.VideoInfo {
-				return &youtube.VideoInfo{PlayerURL: player,
-					Formats: []youtube.Format{{Itag: 137, URL: renewed, ContentLength: "1000", Source: tc.source}}}
-			})
+			r := newFallbackRig(t)
 			maker := &recordingMaker{}
 			pot := bgutils.NewPotProvider(maker, discardLogger{})
+			r.minter, r.source = pot, tc.source
+			var end time.Time
+			if tc.lives > 0 {
+				end = r.now.Add(tc.lives)
+			}
+			r.start(fallbackURL("old", 0, end), time.Time{}, false)
 			askForAnotherVideo(t, pot)
-			job, _ := vodPotJob(t)
-			job.YT = youtube.NewService(nil, &discardLogger{})
-			st := newVodRefreshState(nil, youtube.Format{Itag: 137, URL: old, ContentLength: "1000", Source: tc.source}, old)
 
-			if got, _ := refreshVodURL(context.Background(), job, player, st, stubCipherSolver{}, pot, "vodpot", "VOD video"); got != renewed {
-				t.Errorf("refreshVodURL = %q, want the renewed URL", got)
+			r.now = r.now.Add(tc.refused)
+			renewed := map[string]string{web: "web", tv: "tv"}[tc.source]
+			if got, _ := r.refresh(); got != fallbackURL(renewed, 1, r.now.Add(r.freshLife)) {
+				t.Errorf("the refresh gives %q, want the renewed link", got)
 			}
 			askForAnotherVideo(t, pot)
 			if got := maker.told(); !slices.Equal(got, tc.want) {
