@@ -1692,7 +1692,7 @@ Tokens and signatures can stop working at any time: YouTube changes its scripts,
 - For signatures, an answer of the player that failed. Another player that works says nothing about this one, unless YouTube has moved on: to a player that was first met later, or to an earlier one, and then nobody has asked for the one that failed for a day (`disproves`).
 - When no worker can be started, both have failed, whoever reports it, and any success ends that for both. There is one exception: when the check has just made a token and the player's check then ends for want of a worker, it is this player that ends each worker. That counts as its own failure (`conclude`). Otherwise the next token would end the alarm.
 
-**Moombox checks both a minute after every start** (`checkAfterStart`, `cmd/moombox/youtube_checks.go`), with the player that YouTube's homepage names, in both of its families (regular and `tcl`). So trouble shows before the next stream begins, and today's player is prepared by then. The check for a token goes to the token maker itself and not through `PotProvider`, which would report it once more.
+**Moombox checks both a minute after every start** (`checkAfterStart`, `cmd/moombox/youtube_checks.go`), with the player that YouTube's homepage names, in both of its families (regular and `tcl`). So trouble shows before the next stream begins, and today's player is prepared by then. The check for a token goes to the token maker itself and not through `PotProvider`. That one reports every mint to the watch, and in an outage the report would end the alarm for signatures too, before they were checked.
 
 That a worker starts, works and leaves again changes no status, and nobody is told of it.
 

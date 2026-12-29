@@ -456,7 +456,7 @@ Moombox has to run two scripts of others: Google's BotGuard, for PO tokens, and 
 - **Life:** the first request starts it, and after 30 s without work it goes. There is never more than one, and that none runs is the normal state. So whoever uses it has to cope with a page or a player that is gone.
 - **Engine:** QuickJS, translated to Go (`internal/jsengine`). BotGuard's page is jsdom, which is in the program as compiled code, as yt-dlp's ejs is (`internal/jsassets`).
 - **Failures:** each request has a time limit and each engine a memory limit. Opening a page and preparing a player are tried once more in a new worker; for everything else the caller begins again. From the second death in a row on it is an outage: a caller with at least a minute left waits for its end, and any other is told at once (`jshost.ErrUnavailable`, owner ruling R-F1).
-- **Safety:** a script reaches no network, no file, no setting and no cookie. See security.md § Script from the Network.
+- **Safety:** the engine gives a script no network, no file, no cookie and no setting. There is no sandbox around it, so one that breaks out of the engine can do what the user can. See security.md § Script from the Network.
 
 ### BotGuard / PO Tokens
 
