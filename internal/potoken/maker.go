@@ -121,10 +121,14 @@ func (m *Maker) Mint(ctx context.Context, binding string, fresh bool) (string, e
 	}
 	defer func() { <-m.turn }()
 	token, err := m.mint(ctx, binding, after)
-	if err != nil && ctx.Err() != nil {
+	switch {
+	case err == nil:
+		return token, nil
+	case ctx.Err() != nil:
 		return "", ctx.Err()
+	default:
+		return "", m.addNoHomepage(err)
 	}
-	return token, err
 }
 
 // mint is what Mint does when it is its turn. The token has to come from a BotGuard run with

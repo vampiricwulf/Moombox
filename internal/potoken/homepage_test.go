@@ -2,12 +2,17 @@ package potoken
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -238,6 +243,29 @@ func otherCertificate() error {
 	return &tls.CertificateVerificationError{Err: x509.HostnameError{Certificate: &x509.Certificate{}, Host: "192.168.1.9"}}
 }
 
+// badCertificate is what it says to a certificate that is not valid.
+func badCertificate(why x509.InvalidReason, detail string) error {
+	return &tls.CertificateVerificationError{Err: x509.CertificateInvalidError{Cert: &x509.Certificate{}, Reason: why, Detail: detail}}
+}
+
+// unknownAuthority is what it says to a certificate by somebody who only has the name of an
+// authority that this PC knows. That name is in the text, and here it is an address.
+func unknownAuthority() error {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	otherKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	made := func(c, by *x509.Certificate, key *ecdsa.PrivateKey) *x509.Certificate {
+		c.SerialNumber, c.NotAfter = big.NewInt(1), time.Now().Add(time.Hour)
+		text, _ := x509.CreateCertificate(rand.Reader, c, by, &key.PublicKey, key)
+		c, _ = x509.ParseCertificate(text)
+		return c
+	}
+	authority := &x509.Certificate{Subject: pkix.Name{CommonName: "192.168.1.9"}, IsCA: true, BasicConstraintsValid: true}
+	known := x509.NewCertPool()
+	known.AddCert(made(authority, authority, key))
+	_, err := made(&x509.Certificate{}, authority, otherKey).Verify(x509.VerifyOptions{Roots: known})
+	return &tls.CertificateVerificationError{Err: err}
+}
+
 // socketTimeout is like the timeouts of packages net and net/http: errors.Is takes it for
 // the end of a context.
 type socketTimeout struct{}
@@ -461,7 +489,20 @@ func TestNoHomepageAtAll(t *testing.T) {
 		"no connection":       {func(web *fakeWeb) { web.broken["homepage"] = brokenConnection() }, syscall.ECONNRESET.Error()},
 		"no such name":        {func(web *fakeWeb) { web.broken["homepage"] = noSuchName() }, "looked up"},
 		"another certificate": {func(web *fakeWeb) { web.broken["homepage"] = otherCertificate() }, "certificate"},
-		"too many requests":   {func(web *fakeWeb) { web.instead["homepage"] = status(429) }, "too many requests"},
+		"a certificate for some addresses only": {func(web *fakeWeb) {
+			web.broken["homepage"] = badCertificate(x509.CANotAuthorizedForThisName, `IP address "192.168.1.9" is not permitted by any constraint`)
+		}, "not authorized to sign for this name"},
+		"a certificate by nobody we know": {func(web *fakeWeb) { web.broken["homepage"] = unknownAuthority() }, "unknown authority"},
+		"an expired certificate": {func(web *fakeWeb) { // or a clock that is wrong
+			web.broken["homepage"] = badCertificate(x509.Expired, "current time 2026-12-29T10:00:00Z is after 2026-12-01T00:00:00Z")
+		}, "expired or is not yet valid: current time 2026-12-29T10:00:00Z is after 2026-12-01T00:00:00Z"},
+		"an expired certificate, as Windows says it": {func(web *fakeWeb) {
+			web.broken["homepage"] = badCertificate(x509.Expired, "")
+		}, "expired or is not yet valid"},
+		"a proxy that is mistyped": {func(web *fakeWeb) {
+			web.broken["homepage"] = &net.OpError{Op: "dial", Net: "tcp", Err: &net.AddrError{Err: "too many colons in address", Addr: "192.168.1.9:80:80"}}
+		}, "too many colons in address"},
+		"too many requests": {func(web *fakeWeb) { web.instead["homepage"] = status(429) }, "too many requests"},
 		"a captcha": {func(web *fakeWeb) {
 			web.instead["homepage"] = redirect("https://www.google.com/sorry/index?continue=x")
 		}, "captcha"},
@@ -479,6 +520,8 @@ func TestNoHomepageAtAll(t *testing.T) {
 				err := w.wantNoToken(t, "a mint", false)
 				if text := err.Error(); !strings.HasPrefix(text, "YouTube's homepage could not be read: ") || !strings.Contains(text, c.why) {
 					t.Errorf("the error is %q, want the homepage and %q in it", text, c.why)
+				} else if strings.Count(text, "homepage could not be read") != 1 || strings.HasSuffix(text, " ") {
+					t.Errorf("the error is %q, want each thing said once, and no loose end", text)
 				}
 				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 					t.Errorf("%v looks as if the caller's time were over", err)
@@ -498,6 +541,76 @@ func TestNoHomepageAtAll(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A mint goes on with the last data when the homepage cannot be read. If it fails, that can be
+// the reason, and nothing else would tell an operator. So the error says it, whatever else it
+// says.
+func TestAMintThatFailsWithOldData(t *testing.T) {
+	captcha := redirect("https://www.google.com/sorry/index")
+	for name, c := range map[string]struct {
+		homepage http.HandlerFunc
+		set      func(w *world) // after the first token, by page 1.1
+		want     error          // for errors.Is; nil if there is nothing to find
+		says     []string
+	}{
+		"no route gives an integrity token": {captcha, func(w *world) { w.web.noRoute(text("[]")) }, nil,
+			[]string{"no integrity token by GenerateIT: the answer has none", "a captcha"}},
+		"BotGuard takes too long": {status(503), func(w *world) {
+			w.host.fails["run 1.2"] = wire.NewError(wire.KindTime, "asking BotGuard did not finish")
+		}, nil, []string{"asking BotGuard did not finish", "status 503"}},
+		"the workers end": {never(false), func(w *world) {
+			w.host.fails["run 1.2"], w.host.fails["run 2.1"] = errWorkerGone, errWorkerGone
+		}, jshost.ErrGone, []string{"exit status 2", "no answer within 8 s"}},
+		"no worker can be started": {captcha, func(w *world) {
+			w.host.fails["open 1.2"] = fmt.Errorf("%w: exit status 1", jshost.ErrUnavailable)
+		}, jshost.ErrUnavailable, []string{"exit status 1", "a captcha"}},
+		"Moombox closes": {captcha, func(w *world) { w.host.fails["run 1.2"] = jshost.ErrClosed }, jshost.ErrClosed, []string{"a captcha"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inWorld(t, func(t *testing.T, w *world) {
+				w.wantToken(t, "the first mint", "video", false)
+				w.sleep(48 * time.Hour)
+				w.web.instead["homepage"] = c.homepage
+				w.host.takes["open"] = time.Second // so the load is over before anything else goes wrong
+				c.set(w)
+				err := w.wantNoToken(t, "without a homepage", true)
+				for _, part := range append(c.says, "YouTube's homepage could not be read: ") {
+					if strings.Count(err.Error(), part) != 1 {
+						t.Errorf("the error is %q, want %q in it, once", err, part)
+					}
+				}
+				if c.want != nil && !errors.Is(err, c.want) {
+					t.Errorf("errors.Is does not find %v in %v", c.want, err)
+				}
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+					t.Errorf("%v looks as if the caller's time were over", err)
+				}
+
+				// A load that goes well ends that, whatever else goes wrong.
+				clear(w.web.instead)
+				w.sleep(time.Hour)
+				w.wantToken(t, "when YouTube answers again", "video", true)
+				w.web.noRoute(status(500))
+				if err := w.wantNoToken(t, "without a route", true); strings.Contains(err.Error(), "homepage") {
+					t.Errorf("the error is %q, but nothing is wrong with the homepage", err)
+				}
+			})
+		})
+	}
+	t.Run("the caller leaves", func(t *testing.T) {
+		inWorld(t, func(t *testing.T, w *world) {
+			w.wantToken(t, "the first mint", "video", false)
+			w.sleep(48 * time.Hour)
+			w.web.instead["homepage"] = captcha
+			w.host.takes["run"] = 5 * time.Second
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			if _, err := w.maker.Mint(ctx, "video", true); err != context.DeadlineExceeded {
+				t.Errorf("Mint gives %v, want nothing but the context's error", err)
+			}
+		})
+	})
 }
 
 // YouTube answers too many requests for its homepage with a captcha, and then for everybody
@@ -716,20 +829,20 @@ func TestAHomepageThatMayBeToBlame(t *testing.T) {
 		inWorld(t, func(t *testing.T, w *world) {
 			w.web.instead["interpreter"] = text("<html>")
 			w.wantNoToken(t, "with the page of a filter", false)
+			w.settle(time.Minute)
 
 			// That is not forgotten when the next loads fail. Their callers have left before
 			// BotGuard could fail once more.
 			for what, answer := range map[string]http.HandlerFunc{"homepage": status(500), "interpreter": status(404)} {
 				clear(w.web.instead)
 				w.web.instead[what] = answer
-				time.Sleep(time.Minute)
 				ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 				if _, err := w.maker.Mint(ctx, "video", false); err != context.DeadlineExceeded {
 					t.Errorf("without the %s Mint gives %v, want the context's error", what, err)
 				}
 				cancel()
+				w.settle(time.Minute)
 			}
-			time.Sleep(time.Minute)
 			clear(w.web.instead)
 			w.wantToken(t, "with Google's script", "video", false)
 			if n := w.web.count("homepage"); n != 4 {

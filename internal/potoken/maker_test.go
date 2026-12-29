@@ -1141,6 +1141,7 @@ func TestAPanicInAMint(t *testing.T) {
 					t.Error("the maker holds a minter that a panic has left behind")
 				}
 
+				w.settle(time.Second) // the homepage may still be loading
 				w.host.panics, w.web.panics = "", ""
 				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 				defer cancel()

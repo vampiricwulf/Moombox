@@ -114,9 +114,20 @@ func (m *Maker) useUp(d *homepage) {
 	}
 }
 
-// noHomepage is the error when there is no data. The caller holds m.mu.
-func (m *Maker) noHomepage() error {
-	return fmt.Errorf("YouTube's homepage could not be read: %w", m.loadErr)
+var errNoHomepage = errors.New("YouTube's homepage could not be read")
+
+// noHomepage says why the last load has failed. The caller holds m.mu.
+func (m *Maker) noHomepage() error { return fmt.Errorf("%w: %w", errNoHomepage, m.loadErr) }
+
+// addNoHomepage adds to the error of a mint why the last load has failed, if it has. The mint
+// has gone on with old data then. That can be the reason, and its own error does not say so.
+func (m *Maker) addNoHomepage(err error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.loadErr == nil || errors.Is(err, errNoHomepage) { // there was no data, and it does say so
+		return err
+	}
+	return fmt.Errorf("%w; %w", err, m.noHomepage())
 }
 
 // mayLoad reports whether the homepage can be asked for again. The caller holds m.mu.
@@ -290,13 +301,25 @@ func refusal(resp *http.Response) error {
 
 // plain says in a few words why a connection failed. The whole text of such an error has the
 // address in it that was asked for, and often those of this PC and of its proxy. The cause
-// at the bottom of it has none, but for two kinds.
+// at the bottom of it mostly has none. These kinds can have one.
 func plain(err error) error {
 	if _, ok := errors.AsType[*net.DNSError](err); ok {
 		return errors.New("its name cannot be looked up")
 	}
+	if e, ok := errors.AsType[*net.AddrError](err); ok {
+		return errors.New(e.Err)
+	}
 	if _, ok := errors.AsType[x509.HostnameError](err); ok {
 		return errors.New("the certificate is for another name")
+	}
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+		return errors.New("the certificate is signed by an unknown authority")
+	}
+	if e, ok := errors.AsType[x509.CertificateInvalidError](err); ok {
+		if e.Reason != x509.Expired { // the detail of that is what time it is, and shows a wrong clock
+			e.Detail = ""
+		}
+		return errors.New(strings.TrimSuffix(e.Error(), ": "))
 	}
 	for errors.Unwrap(err) != nil {
 		err = errors.Unwrap(err)
