@@ -1,0 +1,494 @@
+package ythelper
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/vampiricwulf/Moombox/internal/jshost"
+)
+
+const (
+	// checksToFail is how many checks have to fail after a first failure before the
+	// state does. cycle.wait says when they come.
+	checksToFail = 2
+
+	// checkLimit is how long a check may take.
+	checkLimit = 5 * time.Minute
+
+	// lookAgain is how often Run looks whether a pause is over, or a check due. A
+	// single timer for the next check would not do: it can stand still while a PC
+	// sleeps, and what became due in the meantime would come late.
+	lookAgain = 15 * time.Second
+
+	maxPlayers = 64  // that are remembered
+	maxReason  = 300 // characters
+)
+
+var errTooLong = fmt.Errorf("the check did not end within %d minutes", checkLimit/time.Minute)
+
+// Options is what a Watch needs.
+type Options struct {
+	// Check tries for real whether c works. key is the player to ask, as it was
+	// reported, and "" for tokens. It is also "" for signatures while nobody knows
+	// which player would fail; Check chooses one then. It should end soon after ctx
+	// does, and must not call Report, because the watch has its result.
+	Check func(ctx context.Context, c Capability, key string) error
+
+	// Paused says that nothing can be learned at the moment, because Moombox is
+	// offline, waits out a rate limit, or is asked for a captcha. Report calls it, so
+	// it has to answer at once.
+	Paused func() bool
+
+	Logger interface {
+		Debug(msg string, args ...any)
+		Info(msg string, args ...any)
+		Warn(msg string, args ...any)
+		Error(msg string, args ...any)
+	}
+}
+
+// Watch notices when tokens or signatures cannot be made any more. Whoever makes
+// them reports how it went. A first failure begins a cycle: the watch checks by
+// itself, and only when two checks have failed as well does the state fail, so that
+// one bad moment alarms nobody. It goes on checking until a success ends the cycle.
+//
+// Neither works without a worker. So jshost.ErrUnavailable is a failure of both,
+// whoever reports it, and any success ends that for both.
+//
+// Reports and checks come from many goroutines, but the state changes in one place,
+// the method change. Run makes the checks, and tells others what has changed.
+type Watch struct {
+	o    Options
+	now  func() time.Time // the clock on the wall
+	news chan struct{}    // wakes Run; holds one
+	busy chan struct{}    // is full while Check runs
+	told Status           // what Run has told last
+
+	mu       sync.Mutex // for all that follows; no function from outside is called with it
+	cycles   map[Capability]*cycle
+	noWorker bool // that is the last that was heard of the worker
+	players  map[string]player
+	reports  int // about players, so far
+	status   Status
+	untold   []Status        // the changes that Run has yet to tell
+	funcs    []*func(Status) // of OnChange; what is in the slice never changes
+	ended    bool            // Run has, and nothing changes any more
+}
+
+// cycle is what goes on between a first failure and the success that ends it. A
+// capability without one is well.
+type cycle struct {
+	since  time.Time // the first failure
+	reason string    // of the last one
+	failed int       // the checks that have failed
+	next   time.Time // when the next check is due
+
+	// own is what fails for another reason than the lack of a worker. If nothing
+	// does, the cycle ends as soon as there is a worker again.
+	own *failure
+}
+
+// failure is a reason that only a success with the right player removes.
+type failure struct {
+	player string // the first that failed; "" for tokens, or if nobody knows it
+	at     int    // Watch.reports when it did: players with a later first one are newer
+	reason string // the last
+}
+
+// player is when one was reported, as numbers of reports.
+type player struct{ first, last int }
+
+// New returns a watch that knows of no failure. It needs Run to notice one.
+func New(o Options) *Watch {
+	return &Watch{
+		o: o,
+		// Round takes away the reading of the clock that timers use.
+		now:     func() time.Time { return time.Now().Round(0) },
+		news:    make(chan struct{}, 1),
+		busy:    make(chan struct{}, 1),
+		cycles:  map[Capability]*cycle{},
+		players: map[string]player{},
+	}
+}
+
+// Report says how an attempt at c went: err is nil if it worked. key is the player
+// for a signature, and "" for tokens. It never blocks and may be called at any time:
+// what comes before Run counts too, and what comes after its end does not.
+func (w *Watch) Report(c Capability, key string, err error) {
+	paused := w.o.Paused()
+	w.change(func(now time.Time) {
+		if c == Signatures && key != "" {
+			w.meet(key)
+		}
+		if !paused && !saysNothing(err) {
+			w.learn(c, key, err, now)
+		}
+	})
+}
+
+// saysNothing reports whether err only means that the caller has gone or has no time
+// left, or that Moombox ends. The lack of a worker always says something, also when
+// its reason is that something took too long.
+func saysNothing(err error) bool {
+	if errors.Is(err, jshost.ErrUnavailable) {
+		return false
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, jshost.ErrClosed)
+}
+
+// Status returns how both are doing.
+func (w *Watch) Status() Status {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.status
+}
+
+// OnChange has fn called after every change of what Status returns, with the status
+// that it led to. The calls come from Run, one at a time and in the order of the
+// changes, so a slow one holds up the others and the next check. remove ends that for
+// fn; a call that has begun is not waited for.
+func (w *Watch) OnChange(fn func(Status)) (remove func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.funcs = append(w.funcs, &fn)
+	return func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.funcs = slices.DeleteFunc(slices.Clone(w.funcs), func(f *func(Status)) bool { return f == &fn })
+	}
+}
+
+// Run makes the checks and calls the functions of OnChange. It is called once and
+// returns soon after ctx has ended, also in the middle of a check.
+func (w *Watch) Run(ctx context.Context) {
+	var running <-chan []check // gets the checks that are being made; nil if none are
+	for ctx.Err() == nil {
+		w.tell()
+		var timer <-chan time.Time
+		if running == nil {
+			due, wait := w.due()
+			switch {
+			case len(due) > 0 && !w.o.Paused():
+				running = w.start(ctx, due)
+			case wait > 0:
+				timer = time.After(wait)
+			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-w.news:
+		case <-timer:
+		case made := <-running:
+			running = nil
+			w.conclude(made)
+		}
+	}
+	w.change(func(time.Time) { w.ended = true })
+	w.tell()
+}
+
+// change is the only way in which the state changes: f changes it, with the lock held.
+// What comes of it is judged when f is done with everything, so that both can begin
+// to fail, or stop, in one change.
+func (w *Watch) change(f func(now time.Time)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ended {
+		return
+	}
+	f(w.now())
+	if !w.noWorker {
+		for c, cy := range w.cycles {
+			if cy.own == nil {
+				delete(w.cycles, c)
+			} else {
+				cy.reason = cy.own.reason
+			}
+		}
+	}
+	s := Status{Tokens: w.cycles[Tokens].state(), Signatures: w.cycles[Signatures].state()}
+	if s != w.status {
+		w.status = s
+		w.untold = append(w.untold, s)
+	}
+	select {
+	case w.news <- struct{}{}:
+	default: // Run is about to look anyway
+	}
+}
+
+// state is what others see of a cycle: nothing before the state fails.
+func (cy *cycle) state() State {
+	if cy == nil || cy.failed < checksToFail {
+		return State{}
+	}
+	return State{Failing: true, Reason: cy.reason, Since: cy.since, NextCheck: cy.next}
+}
+
+// wait returns how long it is until the next check, from the first failure or from
+// the end of a check.
+func (cy *cycle) wait(now time.Time) time.Duration {
+	switch {
+	case cy.failed == 0:
+		return 30 * time.Second
+	case cy.failed < checksToFail:
+		return time.Minute
+	case now.Sub(cy.since) < time.Hour:
+		return 5 * time.Minute
+	}
+	return 30 * time.Minute
+}
+
+// meet remembers a player, and forgets the one whose last report is the longest ago
+// if there are too many. The one that fails stays.
+func (w *Watch) meet(key string) {
+	w.reports++
+	p := w.players[key]
+	if p.first == 0 {
+		p.first = w.reports
+	}
+	p.last = w.reports
+	w.players[key] = p
+	if len(w.players) <= maxPlayers {
+		return
+	}
+	var failing string
+	if cy := w.cycles[Signatures]; cy != nil && cy.own != nil {
+		failing = cy.own.player
+	}
+	oldest := key
+	for k, p := range w.players {
+		if k != failing && p.last < w.players[oldest].last {
+			oldest = k
+		}
+	}
+	delete(w.players, oldest)
+}
+
+// learn draws the conclusions from one attempt.
+func (w *Watch) learn(c Capability, key string, err error, now time.Time) {
+	switch {
+	case err == nil:
+		w.noWorker = false
+		if cy := w.cycles[c]; cy != nil && (cy.own == nil || w.disproves(key, cy.own)) {
+			delete(w.cycles, c)
+		}
+	case errors.Is(err, jshost.ErrUnavailable):
+		w.noWorker = true
+		w.fail(Tokens, err, now)
+		w.fail(Signatures, err, now)
+	default:
+		cy := w.fail(c, err, now)
+		if cy.own == nil {
+			cy.own = &failure{player: key, at: w.reports}
+		}
+		cy.own.reason = cy.reason
+	}
+}
+
+// disproves reports whether f is over when an attempt with this player works. Another
+// player that works says nothing about the one that failed, unless it is newer:
+// then YouTube has moved on to it.
+func (w *Watch) disproves(key string, f *failure) bool {
+	return key == f.player || w.players[key].first > f.at
+}
+
+// fail begins the cycle of c. If one goes on already, only its reason changes: what
+// counts are the checks, or ten formats of one video would raise the alarm.
+func (w *Watch) fail(c Capability, err error, now time.Time) *cycle {
+	cy := w.cycles[c]
+	if cy == nil {
+		cy = &cycle{since: now}
+		cy.next = now.Add(cy.wait(now))
+		w.cycles[c] = cy
+	}
+	cy.reason = reasonOf(err)
+	return cy
+}
+
+// reasonOf returns the first line of an error, cut to maxReason characters.
+func reasonOf(err error) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(err.Error()), "\n")
+	if r := []rune(line); len(r) > maxReason {
+		line = string(r[:maxReason])
+	}
+	return strings.TrimSpace(line)
+}
+
+// check is one that is due, and then what it came to.
+type check struct {
+	of    Capability
+	cycle *cycle
+	key   string
+	err   error
+}
+
+// due returns the checks that are due, and how long to wait before looking again: 0
+// if all is well.
+func (w *Watch) due() (due []check, wait time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	now := w.now()
+	for _, c := range []Capability{Tokens, Signatures} {
+		cy := w.cycles[c]
+		if cy == nil {
+			continue
+		}
+		if wait == 0 {
+			wait = lookAgain
+		}
+		if left := cy.next.Sub(now); left > 0 {
+			wait = min(wait, left)
+		} else {
+			due = append(due, check{of: c, cycle: cy})
+		}
+	}
+	return due, wait
+}
+
+// start makes the checks, one after the other, and sends those that it has made.
+func (w *Watch) start(ctx context.Context, due []check) <-chan []check {
+	done := make(chan []check, 1) // Run may be gone by then
+	go func() {
+		var made []check
+		defer func() {
+			if r := recover(); r != nil {
+				w.o.Logger.Error("panic while checking the YouTube helper", "panic", r)
+			}
+			done <- made
+		}()
+		for _, c := range due {
+			if w.o.Paused() {
+				break
+			}
+			if !w.stillNeeded(&c) {
+				continue
+			}
+			c.err = w.ask(ctx, c.of, c.key)
+			if ctx.Err() != nil {
+				break // the end of Run has cut it off
+			}
+			result := "it works"
+			if c.err != nil {
+				result = reasonOf(c.err)
+			}
+			w.o.Logger.Debug("YouTube "+string(c.of)+" checked", "player", c.key, "result", result)
+			made = append(made, c)
+		}
+	}()
+	return done
+}
+
+// stillNeeded reports whether the cycle of a check goes on, and sets the player to
+// ask. Both can have changed while another check was made.
+func (w *Watch) stillNeeded(c *check) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if c.cycle.own != nil {
+		c.key = c.cycle.own.player
+	}
+	return w.cycles[c.of] == c.cycle
+}
+
+// ask calls Check and returns what it says, or that it has not ended in time. One that
+// goes on after that is not waited for, but no other begins beside it.
+func (w *Watch) ask(ctx context.Context, c Capability, key string) error {
+	ctx, cancel := context.WithTimeout(ctx, checkLimit)
+	defer cancel()
+	select {
+	case w.busy <- struct{}{}:
+	case <-ctx.Done():
+		return errTooLong
+	}
+	answer := make(chan error, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				w.o.Logger.Error("panic in a check of the YouTube helper", "panic", r)
+				answer <- fmt.Errorf("the check panicked: %v", r)
+			}
+			<-w.busy
+		}()
+		answer <- w.o.Check(ctx, c, key)
+	}()
+	select {
+	case err := <-answer:
+		return err
+	case <-ctx.Done():
+		return errTooLong
+	}
+}
+
+// conclude learns from the checks that were made, in one change. A deadline in their
+// errors says something, unlike in a report: the caller is the watch, and as it is
+// still there, the deadline was one within the check.
+func (w *Watch) conclude(made []check) {
+	paused := w.o.Paused()
+	w.change(func(now time.Time) {
+		for _, c := range made {
+			if paused || errors.Is(c.err, jshost.ErrClosed) {
+				c.cycle.next = now.Add(lookAgain) // it says nothing, so once more
+				continue
+			}
+			w.learn(c.of, c.key, c.err, now)
+			if w.cycles[c.of] != c.cycle {
+				continue // that has ended, and this is not one of the checks of a later one
+			}
+			if c.err != nil {
+				c.cycle.failed++
+			}
+			c.cycle.next = now.Add(c.cycle.wait(now))
+		}
+	})
+}
+
+// tell logs what has changed since the last time, and calls the functions of OnChange.
+func (w *Watch) tell() {
+	for {
+		w.mu.Lock()
+		if len(w.untold) == 0 {
+			w.mu.Unlock()
+			return
+		}
+		s, funcs := w.untold[0], w.funcs
+		w.untold = w.untold[1:]
+		w.mu.Unlock()
+
+		w.log(Tokens, w.told.Tokens, s.Tokens)
+		w.log(Signatures, w.told.Signatures, s.Signatures)
+		w.told = s
+		for _, fn := range funcs {
+			w.call(fn, s)
+		}
+	}
+}
+
+// log writes the lines for a state that begins to fail and for one that stops.
+func (w *Watch) log(c Capability, was, is State) {
+	switch {
+	case is.Failing && !was.Failing:
+		w.o.Logger.Warn("YouTube "+string(c)+" failing", "reason", is.Reason, "since", is.Since.Format(time.DateTime))
+	case was.Failing && !is.Failing:
+		w.o.Logger.Info("YouTube "+string(c)+" working again", "failed_since", was.Since.Format(time.DateTime))
+	}
+}
+
+// call calls a function of OnChange, unless it has been removed.
+func (w *Watch) call(fn *func(Status), s Status) {
+	defer func() {
+		if r := recover(); r != nil {
+			w.o.Logger.Error("panic in a function that is told about the YouTube helper", "panic", r)
+		}
+	}()
+	w.mu.Lock()
+	there := slices.Contains(w.funcs, fn)
+	w.mu.Unlock()
+	if there {
+		(*fn)(s)
+	}
+}
