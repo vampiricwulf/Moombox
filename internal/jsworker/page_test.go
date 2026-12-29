@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -138,6 +139,26 @@ func TestTheBindingReachesBotGuard(t *testing.T) {
 		if err != nil || got != c.want {
 			t.Errorf("%s: BotGuard gets %s, %v, want %s", c.name, got, err, c.want)
 		}
+	}
+}
+
+// Google writes the interpreter and the program, YouTube the rest. All of it has to
+// arrive as it is, and no trace of how it got there.
+func TestTheChallengeReachesBotGuard(t *testing.T) {
+	const odd = "\"\\'<&>\u2028\x01\ufffdü€😀\r\n"
+	p := openTestPage(t)
+	in := wire.BotGuardIn{Program: odd, GlobalName: "stand in", Ytcfg: json.RawMessage(`{"b":"<\u2028ü","a":[null,1.5]}`)}
+	answer, err := p.botGuard(t.Context(), in, "/*"+odd+"*/globalThis['stand in']={a:function(program,ready){ready(function(done,args){"+`
+		args[2].push(function(){});
+		var helpers=Object.getOwnPropertyNames(globalThis).filter(function(name){return name.slice(0,2)==="__"});
+		done(JSON.stringify([program,window.yt.config_,helpers]))`+"})}}/*"+odd+"*/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []any
+	want := []any{odd, map[string]any{"b": "<\u2028ü", "a": []any{nil, 1.5}}, []any{}}
+	if err := json.Unmarshal([]byte(answer), &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("BotGuard sees %s, want %q", answer, want)
 	}
 }
 
@@ -282,6 +303,8 @@ func TestAPageServesOneRun(t *testing.T) {
 	wantKind(t, "a token before the run", err, wire.KindRequest)
 	_, err = p.botGuard(t.Context(), wire.BotGuardIn{Ytcfg: json.RawMessage("{"), GlobalName: "standin"}, standin)
 	wantKind(t, "a run with half of a ytcfg", err, wire.KindRequest)
+	_, err = p.botGuard(t.Context(), wire.BotGuardIn{Ytcfg: json.RawMessage("{}"), Binding: json.RawMessage("{"), GlobalName: "standin"}, standin)
+	wantKind(t, "a run with half of a binding", err, wire.KindRequest)
 
 	mustRun(t, p, standin) // nothing was tried, so the page is as good as new
 
@@ -442,6 +465,36 @@ func TestWhatAPageOffersItsScripts(t *testing.T) {
 	a, b := evalOn(t, p, uuid), evalOn(t, p, uuid)
 	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(a) || a == b {
 		t.Errorf("two UUIDs are %s and %s", a, b)
+	}
+}
+
+// A script can ask for any number of bytes, with an array that lies about its length.
+// Go would take that much memory, and when there is none left the whole worker ends.
+func TestRandomBytesAreNeverMoreThanAPageMayAskFor(t *testing.T) {
+	for count, want := range map[string]int{"0": 0, "16": 16, "65536": 65536, "65537": 65536, "1000000": 65536, "-1": 0, "undefined": 0} {
+		if got := len(randomHex(count)); got != 2*want {
+			t.Errorf("for %s bytes a script gets %d characters, want %d", count, got, 2*want)
+		}
+	}
+}
+
+// What the engine holds is limited, what Go holds for it is not. So Go must not make
+// much more of a script, or take a large text from a page that wants to be asked for
+// another one again and again.
+func TestALargeScriptTakesLittleMemoryOutsideTheEngine(t *testing.T) {
+	const size = 8 << 20
+	const change = `var text="x".repeat(8<<20), mb=globalThis[Symbol.for("mb")];`
+	const wait = `globalThis.standin={a:function(){setInterval(function(){},1)}};`
+	for _, c := range []struct{ name, script string }{
+		{"an interpreter of 8 MB", standin + "//" + strings.Repeat("<", size)},
+		{"a text for whether the step is over", change + wait + `Object.defineProperty(mb,"over",{get:function(){return text},set:function(){}})`},
+		{"a text for when the next timer is due", change + wait + `mb.runTimers=function(){return text}`},
+	} {
+		p := openTestPage(t)
+		took := allocated(func() { run(within(t, 300*time.Millisecond), p, c.script) })
+		if took > size {
+			t.Errorf("%s takes %d MB outside the engine, want less than 8", c.name, took>>20)
+		}
 	}
 }
 
