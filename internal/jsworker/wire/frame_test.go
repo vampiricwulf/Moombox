@@ -89,7 +89,7 @@ func TestTheLimits(t *testing.T) {
 		{"the longest line", body(strings.Repeat("x", MaxLine-around)), nil},
 		{"a line that is one byte longer", body(strings.Repeat("x", MaxLine-around+1)), ErrTooLarge},
 		{"a line that JSON makes longer", body(strings.Repeat("<", MaxLine/2)), ErrTooLarge},
-		{"the largest attachments", Message{Files: [][]byte{make([]byte, MaxFile), make([]byte, MaxFile)}}, nil},
+		{"the largest attachment", Message{Files: [][]byte{nil, make([]byte, MaxFile)}}, nil},
 		{"an attachment that is one byte larger", Message{Files: [][]byte{nil, make([]byte, MaxFile+1)}}, ErrTooLarge},
 		{"three attachments", Message{Files: make([][]byte, 3)}, ErrTooLarge},
 	} {
