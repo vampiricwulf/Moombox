@@ -208,15 +208,16 @@ Once the new release has started properly, at the point where it already removes
 
 ## Proof before the release
 
-Node leaves in one step, so all of this has to pass first. A failure stops the release. Checks 2 and 4 to 7 use local builds with the release workflow's flags. The workflow's own dry run stays as it is and runs before the tag, as always.
+Node leaves in one step, so all of this has to pass first. A failure stops the release. Checks 2 and 4 to 6 use local builds with the release workflow's flags. The workflow's own dry run stays as it is and runs before the tag, as always. Each check answers something that is not known yet, once; the list was longer until the owner cut it on 2026-12-29.
 
 1. CI is green in all flavours, with the worker's tests on Windows and Linux.
-2. Signed out, on Windows, Linux x64 and emulated ARM, on two different days: five tokens by each route accepted on media past 45 s, two of each five from homepage data more than an hour old, with refused controls.
-3. The owner's session, through the live-test runner: the YouTube and cipher groups.
-4. The whole program, signed out: a live capture of at least an hour with one forced 403, and a video, both checked with ffprobe. The video also in the Docker image, as its default user and with a `user:` override, with the compiled players found again after a new container.
-5. The targets under Goals, with the prototype's session script.
-6. An update from 2.10.4 on Windows and Linux, and a forced rollback. Nothing is published for it: a 2.10.4 built from its tag, changed only in its update address and signing key, updates from a local server to a build of the new release.
-7. A day of running on Windows with a download every hour: no worker left over, no growth.
+2. One real session of the finished program on Windows, signed out: tokens, a player, a live recording of about 20 minutes with one forced 403 that it has to survive, and the targets under Goals. ffprobe reads the result.
+3. One signed-in check: YouTube serves a link of the owner's session whose signature the new solver has solved.
+4. An update from 2.10.4 on Windows and Linux, and a forced rollback. Nothing is published for it: a 2.10.4 built from its tag, changed only in its update address and signing key, updates from a local server to a build of the new release.
+5. The Docker image, as its default user and with a `user:` override: a worker starts, answers and leaves, and a second container finds the prepared player again. No download.
+6. A few hundred workers one after the other from one host: none left over, no growth.
+
+That YouTube accepts the tokens of both routes was shown on 2026-12-29: 24 of 24, on Windows and Linux, with refused controls.
 
 A run on a real ARM board is welcome but not required **(call)**.
 
