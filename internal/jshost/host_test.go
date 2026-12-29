@@ -1117,6 +1117,10 @@ func (i *installed) mustSay(line string) {
 	}
 }
 
+// inAHurry returns the context of a caller that does not wait if no worker can be
+// started. So a test that is about something else says so at once.
+func inAHurry(t *testing.T) context.Context { return within(t, 50*time.Second) }
+
 // realWorker are the arguments of the real one.
 var realWorker = []string{wire.Arg, wire.Protocol}
 
@@ -1127,7 +1131,7 @@ func TestAWorkerComesAndGoes(t *testing.T) {
 	}
 	for i := range 40 {
 		// Nothing else that a real worker can be asked for takes so little.
-		if _, err := s.SolvePlayer(t.Context(), "nobody has loaded it", nil, nil); kindOf(err) != wire.KindNotLoaded {
+		if _, err := s.SolvePlayer(inAHurry(t), "nobody has loaded it", nil, nil); kindOf(err) != wire.KindNotLoaded {
 			t.Fatalf("call %d gives the error %v, want one of kind %s", i+1, err, wire.KindNotLoaded)
 		}
 		for end := time.Now().Add(time.Minute); s.Running(); time.Sleep(5 * time.Millisecond) {
@@ -1152,7 +1156,7 @@ func TestManyCallersShareOneWorker(t *testing.T) {
 					t.Errorf("panic: %v", r)
 				}
 			}()
-			if _, err := s.SolvePlayer(t.Context(), "nobody has loaded it", nil, nil); kindOf(err) != wire.KindNotLoaded {
+			if _, err := s.SolvePlayer(inAHurry(t), "nobody has loaded it", nil, nil); kindOf(err) != wire.KindNotLoaded {
 				t.Errorf("a call gives the error %v, want one of kind %s", err, wire.KindNotLoaded)
 			}
 		})
@@ -1166,7 +1170,7 @@ func TestManyCallersShareOneWorker(t *testing.T) {
 // What the host sends is what the real worker takes, and the other way round.
 func TestTheRealWorker(t *testing.T) {
 	s := newInstalled(t, realWorker)
-	ctx := t.Context()
+	ctx := inAHurry(t)
 	raw, err := os.ReadFile(filepath.Join("..", "jsworker", "testdata", "synth_player.js"))
 	if err != nil {
 		t.Fatal(err)
@@ -1232,14 +1236,14 @@ func TestHostileScripts(t *testing.T) {
 		{"for(;;){}", wire.KindTime},
 		{"globalThis.standin={a:function(p,ready){ready(function(done,args){args[2].push(function(){});done('fine')})}}", ""},
 	} {
-		page, err := s.OpenPage(t.Context())
+		page, err := s.OpenPage(inAHurry(t))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if page.Worker != 1 {
 			t.Fatalf("before %s the worker was replaced", c.script)
 		}
-		_, err = s.BotGuard(t.Context(), page, wire.BotGuardIn{GlobalName: "standin", Ytcfg: json.RawMessage("{}")}, []byte(c.script))
+		_, err = s.BotGuard(inAHurry(t), page, wire.BotGuardIn{GlobalName: "standin", Ytcfg: json.RawMessage("{}")}, []byte(c.script))
 		if kind := kindOf(err); kind != c.kind || kind == "" && err != nil {
 			t.Errorf("%s gives the error %v, want one of kind %q", c.script, err, c.kind)
 		}
@@ -1256,7 +1260,7 @@ func TestCloseEndsTheProcess(t *testing.T) {
 				t.Errorf("panic: %v", r)
 			}
 		}()
-		under <- ask(t.Context(), s.Host, solve)
+		under <- ask(inAHurry(t), s.Host, solve)
 	}()
 	s.mustSay("asked")
 	if len(s.left()) != 1 {
@@ -1269,7 +1273,7 @@ func TestCloseEndsTheProcess(t *testing.T) {
 	if err := <-under; !errors.Is(err, jshost.ErrClosed) {
 		t.Errorf("a request that runs ends with %v, want %v", err, jshost.ErrClosed)
 	}
-	if err := ask(t.Context(), s.Host, openPage); !errors.Is(err, jshost.ErrClosed) || s.started() != 1 {
+	if err := ask(inAHurry(t), s.Host, openPage); !errors.Is(err, jshost.ErrClosed) || s.started() != 1 {
 		t.Errorf("a later call ends with %v after %d starts, want %v and no other start", err, s.started(), jshost.ErrClosed)
 	}
 	mustBeCalm(t, &s.log)
@@ -1288,7 +1292,7 @@ func TestWhyAProcessEnded(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			c.worker.Dies = wire.OpSolve
 			s := newInstalled(t, standInArgs(c.worker))
-			err := ask(t.Context(), s.Host, solve)
+			err := ask(inAHurry(t), s.Host, solve)
 			if want := jshost.ErrGone.Error() + ": " + c.want; err == nil || err.Error() != want {
 				t.Errorf("the error is %v, want %s", err, want)
 			}
@@ -1303,7 +1307,7 @@ func TestWhyAProcessEnded(t *testing.T) {
 					t.Errorf("panic: %v", r)
 				}
 			}()
-			gone <- ask(t.Context(), s.Host, solve)
+			gone <- ask(inAHurry(t), s.Host, solve)
 		}()
 		s.mustSay("asked")
 		process, err := os.FindProcess(s.left()[0])
@@ -1330,7 +1334,7 @@ func TestTheEnvironment(t *testing.T) {
 	t.Setenv("MOOMBOX_NO_TUI", "1") // stays, like everything else
 	t.Setenv("JSHOST_TEST_VALUE", "ü = \"x\"")
 	s := newInstalled(t, standInArgs(behaviour{Tells: "environment"}))
-	got, err := s.PreparePlayer(t.Context(), wire.ByPort, nil)
+	got, err := s.PreparePlayer(inAHurry(t), wire.ByPort, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1352,7 +1356,7 @@ func TestTheEnvironment(t *testing.T) {
 // On Linux the worker is started from /proc/self/exe, which would tell nobody what it is.
 func TestTheNameInTheProcessList(t *testing.T) {
 	s := newInstalled(t, standInArgs(behaviour{Tells: "name"}))
-	got, err := s.PreparePlayer(t.Context(), wire.ByPort, nil)
+	got, err := s.PreparePlayer(inAHurry(t), wire.ByPort, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1384,7 +1388,7 @@ func TestAnOddInstallPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Jürgen's moom box", "Moombox.exe")
 	copyProgram(t, path)
 	s := newInstalledWith(t, jshost.Options{Exe: func() (string, error) { return path, nil }, Args: realWorker, Idle: time.Minute})
-	if _, err := s.SolvePlayer(t.Context(), "nobody has loaded it", nil, nil); kindOf(err) != wire.KindNotLoaded {
+	if _, err := s.SolvePlayer(inAHurry(t), "nobody has loaded it", nil, nil); kindOf(err) != wire.KindNotLoaded {
 		t.Errorf("a worker from %s gives the error %v, want one of kind %s", path, err, wire.KindNotLoaded)
 	}
 }

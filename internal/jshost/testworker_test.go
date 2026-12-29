@@ -44,6 +44,12 @@ func TestMain(m *testing.M) {
 			os.Exit(moombox(os.Args[2]))
 		}
 	}
+	if os.Getenv(processesEnv) != "" {
+		// A worker, or a Moombox, that got none of these arguments. It would run all
+		// the tests, and each of them would start more like it.
+		fmt.Fprintln(os.Stderr, "the test program was started without saying what as")
+		os.Exit(1)
+	}
 	// Under the race detector a program sleeps for a second before it exits. The
 	// worker processes do without.
 	if g := os.Getenv("GORACE"); !strings.Contains(g, "atexit_sleep_ms") {
