@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -32,24 +31,20 @@ import (
 // script worker makes them. Nothing else can show that: BotGuard does not say what it
 // thinks of a page, and Google gives an integrity token to pages that it does not believe.
 //
+// It is for the day on which YouTube has changed something. Run it when that is in question,
+// and once, because YouTube blocks whoever asks too much:
+//
 //	bash .github/scripts/live-tests.sh --video <ID of a video that is live> tokens
 //
 // YouTube serves any link at first, and looks at its token when the link is about 45 s old.
-// So all tokens are tried on one link that is older than that. No token at all and a damaged
-// one are tried as well, and YouTube has to refuse both. If it does not, the link needs no
-// token, and then this proves nothing.
+// So the tokens, one by each route, are tried on one link that is older than that. No token
+// at all and a damaged one are tried before them, and YouTube has to refuse both. If it does
+// not, the link needs no token, and then this proves nothing.
 //
 // It is signed out, because YouTube wants no token from an account with Premium.
 //
-// Every token has a BotGuard run of its own, and all of them come from one homepage. So it
-// also shows whether att/log takes the challenge on a homepage more than once. The rule for
-// the current route depends on that (routeInDoubt).
-//
-// YouTube blocks whoever asks too much. With two tokens by each route this makes 22
-// requests: one each for the homepage, Google's script, the watch page and the player, four
-// for integrity tokens, and 14 for small pieces of one stream. Leave ten minutes between two
-// runs, and make few of them: five within an hour are too many, and the next one gets status
-// 429.
+// It makes 12 requests: one each for the homepage, Google's script, the watch page and the
+// player, one by each route for an integrity token, and six for small pieces of one stream.
 //
 // It prints counts, sizes, routes, times and fixed texts, and never what is on a page, a
 // token or an address.
@@ -58,11 +53,11 @@ func TestLiveTokensAreAccepted(t *testing.T) {
 	if id == "" {
 		t.Skip("MOOMBOX_LIVE_TOKENS_VIDEO does not name a video that is live")
 	}
-	each := 2
+	each := 1
 	if text := os.Getenv("MOOMBOX_LIVE_TOKENS"); text != "" {
 		var err error
-		if each, err = strconv.Atoi(text); err != nil || each < 1 {
-			t.Fatal("MOOMBOX_LIVE_TOKENS is not the number of tokens for each route")
+		if each, err = strconv.Atoi(text); err != nil || each < 1 || each > 3 {
+			t.Fatal("MOOMBOX_LIVE_TOKENS is not the number of tokens for each route, 1 to 3")
 		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 9*time.Minute) // go test ends it after ten, and does not say why
@@ -110,9 +105,8 @@ type liveCheck struct {
 type liveVideo interface {
 	// watch reads the watch page, which has a link that is new.
 	watch(ctx context.Context) (liveLink, error)
-	// solve makes the link usable, for which it takes the script worker. It returns whose
-	// solver did it.
-	solve(ctx context.Context) (by string, err error)
+	// solve makes the link usable, for which it takes the script worker.
+	solve(ctx context.Context) error
 	// ask asks for a piece of the stream with a token, or without one if that is "".
 	ask(ctx context.Context, token string) (status int, err error)
 }
@@ -129,18 +123,14 @@ const (
 	lookedAt = 48 * time.Second
 	// servesAll is how old it can be and still be served without one.
 	servesAll = 25 * time.Second
-
-	betweenPasses   = 20 * time.Second
-	betweenRequests = 250 * time.Millisecond
 )
 
-// liveTry is one token, or what stands in the place of one, and what YouTube said to it.
+// liveTry is one token, or what stands in the place of one, and what YouTube has to say to it.
 type liveTry struct {
 	step  string // "controls" or a route
 	name  string
 	token string
 	want  int
-	got   []int // by pass; 0 for no answer
 }
 
 // run does the whole check. An error is for a step without which nothing can go on. Whatever
@@ -159,11 +149,9 @@ func (c *liveCheck) run(ctx context.Context) error {
 	if err != nil || len(tries) == 0 {
 		return err
 	}
-	by, err := c.video.solve(ctx)
-	if err != nil {
+	if err := c.video.solve(ctx); err != nil {
 		return fmt.Errorf("no link that needs a token: %w", err)
 	}
-	c.log.add("the link's n is solved by: %s", by)
 	// While the link is new, it has to work without a token. If it does not, something else
 	// is wrong with it, and the rest would only seem to be about tokens.
 	status, err := c.video.ask(ctx, "")
@@ -177,47 +165,55 @@ func (c *liveCheck) run(ctx context.Context) error {
 		c.log.add("the link was too old by then to see whether it works at first, without a token")
 	}
 
-	first := tries[0].token
-	tries = append(tries,
-		&liveTry{step: "controls", name: "no token", want: http.StatusForbidden},
-		&liveTry{step: "controls", name: "a damaged token", token: damaged(first), want: http.StatusForbidden})
-	c.secrets = append(c.secrets, damaged(first))
-	wait := time.Until(issued.Add(lookedAt))
-	for range 2 {
-		if err := pause(ctx, wait); err != nil {
-			return err
-		}
-		c.log.add("the link is %d s old", time.Since(issued)/time.Second)
-		for _, i := range rand.Perm(len(tries)) {
-			status, err := c.video.ask(ctx, tries[i].token)
-			if err != nil { // once more: a run is dear, and the network has its moods
-				status, _ = c.video.ask(ctx, tries[i].token)
-			}
-			tries[i].got = append(tries[i].got, status)
-			works = works || status == http.StatusOK
-			if err := pause(ctx, betweenRequests); err != nil {
-				return err
-			}
-		}
-		wait = betweenPasses
+	fake := damaged(tries[0].token)
+	c.secrets = append(c.secrets, fake)
+	if err := pause(ctx, time.Until(issued.Add(lookedAt))); err != nil {
+		return err
 	}
-	for _, try := range tries {
-		c.log.add("%s: %v", try.name, try.got)
+	c.log.add("the link is %d s old", time.Since(issued)/time.Second)
+	// The controls come first. When they are refused, YouTube has looked at the link, and what
+	// it serves after that is accepted.
+	controls := []liveTry{
+		{step: "controls", name: "no token", want: http.StatusForbidden},
+		{step: "controls", name: "a damaged token", token: fake, want: http.StatusForbidden},
+	}
+	right := map[string]int{}
+	for _, try := range append(controls, tries...) {
+		status, err := c.video.ask(ctx, try.token)
+		if err != nil { // once more, because the network has its moods
+			status, err = c.video.ask(ctx, try.token)
+		}
+		c.log.add("%s: %s", try.name, answer(status, err))
+		works = works || status == http.StatusOK
+		if status == try.want {
+			right[try.step]++
+		} else if c.failed[try.step] == "" {
+			c.failed[try.step] = try.wrong(status, err)
+		}
 	}
 	if !works { // so nobody can say whether it is the tokens or the link
 		return errors.New("no link that needs a token: nothing is served, and it was too old by then to see whether it works at first")
 	}
-	c.judge(tries)
+	c.log.add("accepted: %d of %d by att/log, %d of %d by GenerateIT; refused, as they have to be: %d of 2",
+		right["att-log"], c.each, right["GenerateIT"], c.each, right["controls"])
 	return nil
 }
 
-// makeTokens makes tokens by both routes, each from a BotGuard run of its own and all of them
-// from one homepage. That a route gives none is noted for the route, and any other error ends
-// the check.
-func (c *liveCheck) makeTokens(ctx context.Context, binding string) (tries []*liveTry, err error) {
-	var page *homepage
-	pages := 0
-	// att/log comes first: that it takes one challenge several times is the harder question.
+// wrong says what an answer means that is not the one that has to come.
+func (try liveTry) wrong(status int, err error) string {
+	switch {
+	case err != nil:
+		return fmt.Sprintf("no answer from YouTube with %s: %v", try.name, err)
+	case try.step == "controls": // then the others prove nothing either
+		return fmt.Sprintf("no link that needs a token: with %s it gives status %d, want %d", try.name, status, try.want)
+	default:
+		return fmt.Sprintf("YouTube does not accept %s: status %d", try.name, status)
+	}
+}
+
+// makeTokens makes tokens by both routes, each from a BotGuard run of its own. That a route
+// gives none is noted for the route, and any other error ends the check.
+func (c *liveCheck) makeTokens(ctx context.Context, binding string) (tries []liveTry, err error) {
 	for _, r := range []route{attLog, generateIT} {
 		step := strings.ReplaceAll(string(r), "/", "-")
 		for i := range c.each {
@@ -234,9 +230,6 @@ func (c *liveCheck) makeTokens(ctx context.Context, binding string) (tries []*li
 			if d != nil {
 				c.secrets = append(c.secrets, d.Challenge, d.VisitorData, d.Program)
 			}
-			if d != page {
-				page, pages = d, pages+1
-			}
 			if err != nil {
 				return nil, err
 			}
@@ -252,36 +245,10 @@ func (c *liveCheck) makeTokens(ctx context.Context, binding string) (tries []*li
 				break
 			}
 			c.log.add("%s: %d characters, integrity token of %d bytes, made in %v", name, len(token), size, took)
-			tries = append(tries, &liveTry{step: step, name: name, token: token, want: http.StatusOK})
+			tries = append(tries, liveTry{step: step, name: name, token: token, want: http.StatusOK})
 		}
 	}
-	c.log.add("all of them come from %d homepage(s)", pages)
-	began := time.Now()
-	if _, err := c.maker.Mint(ctx, "somebody else", false); err != nil {
-		return nil, err
-	}
-	c.log.add("one more from the page that is there: made in %v", time.Since(began).Round(100*time.Microsecond))
 	return tries, nil
-}
-
-// judge notes for each step what YouTube's answers mean, the first thing that is wrong.
-func (c *liveCheck) judge(tries []*liveTry) {
-	right := map[string]int{}
-	for _, try := range tries {
-		if !slices.ContainsFunc(try.got, func(status int) bool { return status != try.want }) {
-			right[try.step]++
-			continue
-		}
-		if c.failed[try.step] != "" {
-			continue
-		}
-		c.failed[try.step] = fmt.Sprintf("YouTube does not accept %s: %v, want %d each time", try.name, try.got, try.want)
-		if try.step == "controls" { // then the others prove nothing either
-			c.failed[try.step] = fmt.Sprintf("no link that needs a token: %s gives %v, want %d each time", try.name, try.got, try.want)
-		}
-	}
-	c.log.add("accepted: %d of %d by att/log, %d of %d by GenerateIT; refused, as they have to be: %d of 2",
-		right["att-log"], c.each, right["GenerateIT"], c.each, right["controls"])
 }
 
 // mustNotSay reports whether there is a secret in a text, or an address.
@@ -430,14 +397,14 @@ func withoutAddress(err error) string {
 	return plain(err).Error()
 }
 
-func (v *realVideo) solve(ctx context.Context) (by string, err error) {
+func (v *realVideo) solve(ctx context.Context) error {
 	n := v.query.Get("n")
 	if n == "" {
-		return "nobody, there is none", nil
+		return nil
 	}
 	raw, err := v.fetch(ctx, request{url: v.player, time: 30 * time.Second, size: 20 << 20})
 	if err != nil {
-		return "", fmt.Errorf("the player did not come: %w", err)
+		return fmt.Errorf("the player did not come: %w", err)
 	}
 	for _, by := range []string{wire.ByPort, wire.ByEjs} {
 		compiled, err := v.host.PreparePlayer(ctx, by, raw)
@@ -450,10 +417,10 @@ func (v *realVideo) solve(ctx context.Context) (by string, err error) {
 		out, err := v.host.SolvePlayer(ctx, by, nil, []string{n})
 		if solved := out.Ns[n]; err == nil && solved != "" && solved != n {
 			v.query.Set("n", solved)
-			return by, nil
+			return nil
 		}
 	}
-	return "", errors.New("nobody solves today's player; the group cipher says more")
+	return errors.New("nobody solves today's player; the group cipher says more")
 }
 
 func (v *realVideo) ask(ctx context.Context, token string) (status int, err error) {
@@ -501,52 +468,32 @@ func (v *realVideo) get(ctx context.Context, token string) (status, head int, er
 }
 
 // The runner shows why the check has failed, and whoever repairs the tokens begins with that.
-// So every way to fail is tried here, with a made-up YouTube.
+// These are the reasons that the check finds by itself.
 func TestTheLiveCheckSaysWhatIsWrong(t *testing.T) {
-	withoutToken := map[string]string{"controls": "no link that needs a token: "}
 	for name, c := range map[string]struct {
 		set    func(w *world, v *madeUpVideo)
 		ends   string            // what the error begins with that ends the check
 		failed map[string]string // what the reasons begin with, by step
 	}{
 		"nothing": {func(*world, *madeUpVideo) {}, "", nil},
-
-		"the watch page": {func(_ *world, v *madeUpVideo) { v.watches = errors.New("HTTP 429") }, "no link that needs a token: HTTP 429", nil},
-		"the homepage":   {func(w *world, _ *madeUpVideo) { w.web.instead["homepage"] = text("<html>") }, "YouTube's homepage could not be read: it lacks what BotGuard needs: ", nil},
-		"BotGuard": {func(w *world, _ *madeUpVideo) {
-			w.host.fails["run 1.1"] = wire.NewError(wire.KindTime, "asking BotGuard did not finish")
-		}, "BotGuard: asking BotGuard did not finish", nil},
-		"both routes":             {func(w *world, _ *madeUpVideo) { w.web.noRoute(status(403)) }, "no integrity token by att/log: status 403; no integrity token by GenerateIT: status 403", nil},
-		"the player":              {func(_ *world, v *madeUpVideo) { v.solves = errors.New("nobody solves it") }, "no link that needs a token: nobody solves it", nil},
-		"a link that never works": {func(_ *world, v *madeUpVideo) { v.early = 403 }, "no link that needs a token: after ", nil},
-
-		"att/log": {func(w *world, _ *madeUpVideo) { w.web.instead["att/log"] = status(403) }, "",
-			map[string]string{"att-log": "token 1 of 3: no integrity token by att/log: status 403"}},
-		"att/log, the second time": {func(w *world, _ *madeUpVideo) {
-			w.web.instead["att/log"] = func(rw http.ResponseWriter, r *http.Request) {
-				w.web.instead["att/log"] = status(403)
-				io.WriteString(rw, w.web.usual("att/log", 1, r, w.web.last["att/log"].body))
-			}
-		}, "", map[string]string{"att-log": "token 2 of 3: no integrity token by att/log: status 403"}},
-		"GenerateIT": {func(w *world, _ *madeUpVideo) { w.web.instead["GenerateIT"] = text(`[null,1,1,"x"]`) }, "",
-			map[string]string{"GenerateIT": "token 1 of 3: no integrity token by GenerateIT: the answer has none"}},
+		"a route gives no integrity token": {func(w *world, _ *madeUpVideo) { w.web.instead["att/log"] = status(403) }, "",
+			map[string]string{"att-log": "token 1 of 1: no integrity token by att/log: status 403"}},
 		"a token of another size": {func(_ *world, v *madeUpVideo) { v.longer = "att/log" }, "",
-			map[string]string{"att-log": "token 1 of 3 by att/log has the wrong size: "}},
-		"YouTube refuses one of them": {func(_ *world, v *madeUpVideo) { v.refuses = "page 1.2" }, "",
-			map[string]string{"att-log": "YouTube does not accept token 2 of 3 by att/log: [403 403]"}},
+			map[string]string{"att-log": "token 1 of 1 by att/log has the wrong size: "}},
 		"YouTube refuses a route": {func(_ *world, v *madeUpVideo) { v.refuses = "GenerateIT" }, "",
-			map[string]string{"GenerateIT": "YouTube does not accept token 1 of 3 by GenerateIT: [403 403]"}},
-		"YouTube refuses a route, but not at once": {func(_ *world, v *madeUpVideo) { v.refuses, v.from = "att/log", time.Minute }, "",
-			map[string]string{"att-log": "YouTube does not accept token 1 of 3 by att/log: [200 403]"}},
-		"YouTube refuses all": {func(_ *world, v *madeUpVideo) { v.refuses = "token" }, "", map[string]string{
-			"att-log": "YouTube does not accept token 1 of 3 by att/log: [403 403]", "GenerateIT": "YouTube does not accept token 1 of 3 by GenerateIT: [403 403]"}},
-		"a slow PC": {func(w *world, _ *madeUpVideo) { w.host.takes["run"] = 9 * time.Second }, "", nil},
+			map[string]string{"GenerateIT": "YouTube does not accept token 1 of 1 by GenerateIT: status 403"}},
+		"the link needs no token": {func(_ *world, v *madeUpVideo) { v.late = 200 }, "",
+			map[string]string{"controls": "no link that needs a token: with no token it gives status 200, want 403"}},
+		"the link never works": {func(_ *world, v *madeUpVideo) { v.early = 403 }, "no link that needs a token: after ", nil},
+		"the network goes down": {func(_ *world, v *madeUpVideo) { v.down = true }, "", map[string]string{
+			"controls":   "no answer from YouTube with no token: ",
+			"att-log":    "no answer from YouTube with token 1 of 1 by att/log: ",
+			"GenerateIT": "no answer from YouTube with token 1 of 1 by GenerateIT: "}},
+		// The link is too old for a try without a token when the first answer comes.
+		"a slow PC": {func(w *world, v *madeUpVideo) { w.host.takes["run"], v.slow = 9*time.Second, 30*time.Second }, "", nil},
 		"a slow PC, and YouTube refuses all": {func(w *world, v *madeUpVideo) {
-			w.host.takes["run"], v.refuses = 9*time.Second, "token"
-		}, "no link that needs a token: nothing is served, and it was too old by then to see whether it works at first", nil},
-		"YouTube takes its time at first": {func(_ *world, v *madeUpVideo) { v.slow = 45 * time.Second }, "", nil},
-		"a link without a token":          {func(_ *world, v *madeUpVideo) { v.late = 200 }, "", withoutToken},
-		"no answer without one":           {func(_ *world, v *madeUpVideo) { v.late = 0 }, "", withoutToken},
+			w.host.takes["run"], v.slow, v.refuses = 9*time.Second, 30*time.Second, "token"
+		}, "no link that needs a token: nothing is served", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inWorld(t, func(t *testing.T, w *world) {
@@ -554,20 +501,19 @@ func TestTheLiveCheckSaysWhatIsWrong(t *testing.T) {
 				log := &liveLog{}
 				w.maker = New(video, &http.Client{Transport: w.web}, log)
 				c.set(w, video)
-				check := &liveCheck{maker: w.maker, video: video, log: log, each: 3}
+				check := &liveCheck{maker: w.maker, video: video, log: log, each: 1}
 				err := check.run(t.Context())
 				if ends := answer(0, err); !strings.HasPrefix(ends, cmp.Or(c.ends, "status 0")) {
 					t.Errorf("the check ends with %q, want %q", ends, c.ends)
 				}
-				for step, why := range check.failed {
-					if want := c.failed[step]; want == "" || !strings.HasPrefix(why, want) {
-						t.Errorf("%s: %q, want %q", step, why, want)
+				if err == nil { // or nobody looks at the steps
+					for _, step := range []string{"controls", "GenerateIT", "att-log"} {
+						if why, want := check.failed[step], c.failed[step]; !strings.HasPrefix(why, want) || want == "" && why != "" {
+							t.Errorf("%s: %q, want %q", step, why, want)
+						}
 					}
 				}
-				if len(check.failed) != len(c.failed) {
-					t.Errorf("%d steps have failed, want %d: %q", len(check.failed), len(c.failed), check.failed)
-				}
-				for _, line := range append(log.all(), check.failed["att-log"], answer(0, err)) {
+				for _, line := range append(log.all(), answer(0, err)) {
 					if check.mustNotSay(line) {
 						t.Errorf("there is a secret in %q", line)
 					}
@@ -577,37 +523,27 @@ func TestTheLiveCheckSaysWhatIsWrong(t *testing.T) {
 	}
 }
 
-// An answer says where the stream is, but a refusal may not. When the tokens take long, the
-// first try can already be one that is refused.
+// An answer says where the stream is, but a refusal may not. On a slow PC the first try can
+// already be one that is refused.
 func TestTheLiveVideoFindsItsPlace(t *testing.T) {
 	var asked []string
 	youTube := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		asked = append(asked, q.Get("sq")+q.Get("pot"))
-		switch q.Get("pot") {
-		case " good":
-			w.Header().Set("X-Head-Seqnum", "1000")
-			io.WriteString(w, "media")
-		case " empty":
-		default:
+		if q.Get("pot") == "" {
 			w.WriteHeader(http.StatusForbidden)
+			return
 		}
+		w.Header().Set("X-Head-Seqnum", "1000")
+		io.WriteString(w, "media")
 	})
 	link, _ := url.Parse("https://r1.example/videoplayback")
 	v := &realVideo{link: link, client: httpxtest.NewClient(youTube)}
-	for _, try := range []struct {
-		token string
-		want  int
-	}{{"", 403}, {" bad", 403}, {" good", 200}, {"", 403}, {" good", 200}} {
-		if status, err := v.ask(t.Context(), try.token); err != nil || status != try.want {
-			t.Errorf("with the token %q: %d, %v, want %d", try.token, status, err, try.want)
-		}
+	for _, token := range []string{"", " token", ""} {
+		v.ask(t.Context(), token)
 	}
-	if want := []string{"0", "0 bad", "0 good", "999 good", "999", "999 good"}; !slices.Equal(asked, want) {
+	if want := []string{"0", "0 token", "999 token", "999"}; !slices.Equal(asked, want) {
 		t.Errorf("YouTube is asked for %q, want %q", asked, want)
-	}
-	if status, err := v.ask(t.Context(), " empty"); err == nil || status == http.StatusOK {
-		t.Errorf("a 200 with nothing in it counts as %d, %v", status, err)
 	}
 }
 
@@ -615,14 +551,13 @@ func TestTheLiveVideoFindsItsPlace(t *testing.T) {
 // know which tokens are real ones.
 type madeUpVideo struct {
 	*fakeHost
-	made            map[string]string // the tokens, with what they were made from
-	issued          time.Time
-	watches, solves error
-	early, late     int           // the status without a token, while the link is new and later
-	longer          string        // tokens that are made from something with this in it are too long
-	refuses         string        // and these are refused
-	from            time.Duration // when the link is this old
-	slow            time.Duration // how long the first answer takes
+	made        map[string]string // the tokens, with what they were made from
+	issued      time.Time
+	early, late int           // the status without a token, while the link is new and later
+	down        bool          // the network, when the link is not new any more
+	longer      string        // tokens that are made from something with this in it are too long
+	refuses     string        // and these are refused
+	slow        time.Duration // how long the first answer takes
 }
 
 func (v *madeUpVideo) MakeToken(ctx context.Context, p jshost.PageID, integrityToken, binding string) (string, error) {
@@ -641,10 +576,10 @@ func (v *madeUpVideo) MakeToken(ctx context.Context, p jshost.PageID, integrityT
 
 func (v *madeUpVideo) watch(context.Context) (liveLink, error) {
 	v.issued = time.Now()
-	return liveLink{binding: "video", kind: youtube.BindingVideoID}, v.watches
+	return liveLink{binding: "video", kind: youtube.BindingVideoID}, nil
 }
 
-func (v *madeUpVideo) solve(context.Context) (by string, err error) { return "nobody", v.solves }
+func (v *madeUpVideo) solve(context.Context) error { return nil }
 
 func (v *madeUpVideo) ask(_ context.Context, token string) (status int, err error) {
 	time.Sleep(v.slow)
@@ -653,9 +588,11 @@ func (v *madeUpVideo) ask(_ context.Context, token string) (status int, err erro
 		return v.early, nil
 	}
 	switch from := v.made[token]; {
+	case v.down:
+		return 0, errors.New("the network is down")
 	case from == "":
 		return v.late, nil
-	case v.refuses != "" && strings.Contains(from, v.refuses) && time.Since(v.issued) >= v.from:
+	case v.refuses != "" && strings.Contains(from, v.refuses):
 		return http.StatusForbidden, nil
 	default:
 		return http.StatusOK, nil

@@ -25,12 +25,12 @@
 #                 and tv bodies) against sidecar and goja, which needs none
 #   tokens        opt-in, NOT in all: TestLiveTokensAreAccepted, does YouTube
 #                 accept the PO tokens that the script worker makes, by both
-#                 routes; needs a video that is live now (--video).
+#                 routes; needs a video that is live now (--video). Run it
+#                 only when that is in question, and once: it makes 12
+#                 requests, and YouTube limits whoever makes too many.
 #                 MOOMBOX_LIVE_TOKENS=<n> makes n tokens by each route
-#                 (default 2). It is signed out: alone it opens no cookie
-#                 source and runs without the session probe. About 22
-#                 requests; leave ten minutes between two runs, and make few:
-#                 five within an hour were too many (status 429)
+#                 (default 1, at most 3). It is signed out: alone it opens no
+#                 cookie source and runs without the session probe
 #   all           youtube twitch bgutils cipher
 #   goja          opt-in, NOT in all: the goja BotGuard check, expected to FAIL
 #                 while BotGuard rejects goja
