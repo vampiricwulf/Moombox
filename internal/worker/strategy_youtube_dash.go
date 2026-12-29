@@ -187,6 +187,9 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 	if err != nil {
 		return nil, fmt.Errorf("fetch DASH manifest: %w", err)
 	}
+	if status == http.StatusForbidden {
+		reportRefusedLink(job, potProvider, "the DASH manifest (HTTP 403)")
+	}
 	// A manifest refused (403) the token minted under a guessed binding was
 	// refused for that token, most likely: it is bound to an identity the
 	// session's GVS token is not shown to carry (D12). So it is no token at

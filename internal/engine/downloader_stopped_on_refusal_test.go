@@ -10,16 +10,17 @@ import (
 	"testing/synctest"
 )
 
-// A run that ends knows whether YouTube refused its link (403, 410): a rebuild has to
-// report that, and must not take the token that is in the refused link once more. What
+// A run that ends knows whether YouTube refused its link: a rebuild has to report that,
+// and must not take the token that is in the refused link once more. A 403 says so, and
+// for HLS a 410, too. With a 410 to a DASH segment it is the segment that is gone. What
 // counts is the last answer, whichever way the run ended: handed back while the stream
 // is live, given up while nobody can say whether it is, or waited out to the end. A
 // quality that was lost for another reason is no refusal, nor is one that has passed, and
 // a second run that asks for nothing has nothing to say.
 //
-// Mutants: the 410 left out; every error taken for a refusal; the answer noted for the
-// playlist alone (the DASH rows and the init segment); a refusal kept when other answers
-// follow it, or from one run to the next.
+// Mutants: the 410 left out, or taken for a refusal of DASH as well; every error taken for
+// one; the answer noted for the playlist alone (the DASH rows and the init segment); a
+// refusal kept when other answers follow it, or from one run to the next.
 func TestStoppedOnRefusal(t *testing.T) {
 	live := func(context.Context) (bool, error) { return false, nil }
 	nobodyKnows := func(context.Context) (bool, error) { return false, errors.New("the probe was refused") }
@@ -70,7 +71,7 @@ func TestStoppedOnRefusal(t *testing.T) {
 		{"HLS: a page instead of a playlist", hls(http.StatusOK, "<html>"), live, true, false},
 		{"DASH: a refused segment", dash(gvsForbidden), live, true, true},
 		{"DASH: a refused segment, and nobody knows whether the stream is live", dash(gvsForbidden), nobodyKnows, false, true},
-		{"DASH: a segment that is gone", dash(gvsGone), live, true, true},
+		{"DASH: a segment that is gone", dash(gvsGone), live, true, false},
 		{"DASH: a server in trouble", dash(gvsUnavailable), live, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

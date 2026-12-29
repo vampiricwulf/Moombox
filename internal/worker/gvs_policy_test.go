@@ -984,7 +984,8 @@ func TestLiveGuessedDashManifestFallsToHls(t *testing.T) {
 				HlsManifestSource:  "web_safari",
 				GvsBindingGuessed:  tc.guessed,
 			}
-			res, err := setupWithFallback(context.Background(), job, DashStrategy, false, info, &StrategyDeps{PotProvider: &bgutils.PotProvider{}})
+			res, err := setupWithFallback(context.Background(), job, DashStrategy, false, info,
+				&StrategyDeps{PotProvider: bgutils.NewPotProvider(&recordingMaker{}, discardLogger{})})
 			ms.mu.Lock()
 			paths := append([]string(nil), ms.paths...)
 			ms.mu.Unlock()

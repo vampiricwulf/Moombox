@@ -1493,8 +1493,7 @@ func qualityChangeQuiet(waiting bool, sinceLastSeg time.Duration) time.Duration 
 // renewRefusedLink goes before a rebuild. When the downloads that stopped holds
 // ended on a refusal (engine.SegmentDownloader.StoppedOnRefusal), the rebuild
 // renews a refused link: the token maker hears of that first, and the finished
-// tokens go, because one of them is in the link and the setup would take it
-// again. With none left, the setup has a new one made.
+// tokens go (reportRefusedLink), so that the setup has a new one made.
 //
 // The 403 hooks report most refusals themselves (invalidate403Caches), and then
 // the maker hears of the link twice, which costs one more BotGuard run at most.
@@ -1504,12 +1503,9 @@ func qualityChangeQuiet(waiting bool, sinceLastSeg time.Duration) time.Duration 
 // drop the cipher solver as well, which is not at fault then.
 func (o *DownloadOrchestrator) renewRefusedLink(jobCtx *JobContext, stopped *DownloadResult) {
 	refused := func(d *engine.SegmentDownloader) bool { return d != nil && d.StoppedOnRefusal() }
-	if o.potProvider == nil || !refused(stopped.VideoDownloader) && !refused(stopped.AudioDownloader) {
-		return
+	if refused(stopped.VideoDownloader) || refused(stopped.AudioDownloader) {
+		reportRefusedLink(jobCtx, o.potProvider, "the link of a live capture")
 	}
-	o.logger.Warn("[POT] YouTube refused the link — the next one gets a new token", "jobID", jobCtx.Job.ID)
-	o.potProvider.LinkRefused()
-	o.potProvider.InvalidateCaches()
 }
 
 // refreshDownload re-creates downloaders for an in-progress live stream from

@@ -312,7 +312,7 @@ func (y *refusingYouTube) refuse(w http.ResponseWriter) {
 // refused segment, and for DASH only if the answer does not name the token. The playlist
 // of a quality that was taken away is no refusal: nobody is told, and the new link takes
 // the finished token. Nor is the 410 past the last segment, with which the DASH stream
-// ends, because no link follows it.
+// ends: there it is the segment that is missing.
 //
 // Mutants: renewRefusedLink not called after ErrQualityLost; not telling the maker, or not
 // dropping the finished tokens (the second link has the first token); called for every
@@ -430,6 +430,72 @@ func TestALinkGivenUpIsReportedAndOneRefusedSegmentIsNot(t *testing.T) {
 					t.Errorf("the maker was told %q, want %q", got, tc.told)
 				}
 			})
+		})
+	}
+}
+
+// A setup can be refused itself, when it asks for its master playlist or its manifest. It
+// fails then, and whoever sets the capture up again some minutes later must not take the
+// same token: if this is the only recording, nothing else would let it go for hours. So
+// the setup reports the link, also one that carried no token, as every refused link is
+// reported. It asks only once itself. A manifest that is gone and a playlist that does
+// not exist are no refusals, and the next setup takes the finished token.
+//
+// Mutants: the report dropped from DownloadHls or from DownloadDash; the 410 left out for
+// HLS, or counted for DASH; every failure reported; only links with a token reported.
+func TestARefusedSetupReportsItsLink(t *testing.T) {
+	const first, second = "/pot/token-for-ACCOUNT-1", "/pot/token-for-ACCOUNT-2"
+	anew := []string{"mint ACCOUNT", "link refused", "drop", "mint ACCOUNT", "link refused", "drop"}
+	for _, tc := range []struct {
+		name   string
+		hls    bool
+		source string
+		status int
+		told   []string // by two setups
+		links  []string // what the two links end with
+	}{
+		{"HLS, refused", true, "web_safari", http.StatusForbidden, anew, []string{first, second}},
+		{"HLS, gone", true, "web_safari", http.StatusGone, anew, []string{first, second}},
+		{"HLS, refused without a token", true, "visionos", http.StatusForbidden,
+			[]string{"link refused", "drop", "link refused", "drop"}, []string{"", ""}},
+		{"HLS, not found", true, "web_safari", http.StatusNotFound, []string{"mint ACCOUNT"}, []string{first, first}},
+		{"DASH, refused", false, "web_safari", http.StatusForbidden, anew, []string{first, second}},
+		{"DASH, gone", false, "web_safari", http.StatusGone, []string{"mint ACCOUNT"}, []string{first, first}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var links []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				links = append(links, strings.TrimPrefix(r.URL.Path, "/m"))
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			maker := &recordingMaker{numbered: true}
+			pot := bgutils.NewPotProvider(maker, discardLogger{})
+			job, _ := vodPotJob(t)
+			info := &youtube.VideoInfo{StreamStatus: youtube.StreamLive, GvsBinding: "ACCOUNT", GvsBindingKind: youtube.BindingDataSyncID}
+			setup := DownloadDash
+			if tc.hls {
+				setup = DownloadHls
+				info.HlsManifestURL, info.HlsManifestSource = srv.URL+"/m", tc.source
+			} else {
+				info.DashManifestURL, info.DashManifestSource = srv.URL+"/m", tc.source
+			}
+			for range 2 {
+				if res, err := setup(t.Context(), job, info, nil, nil, pot, nil); err == nil {
+					t.Fatalf("the setup = %+v, want it to fail", res)
+				}
+			}
+			if got := maker.told(); !slices.Equal(got, tc.told) {
+				t.Errorf("the maker was told %q, want %q", got, tc.told)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(links, tc.links) {
+				t.Errorf("the links ended with %q, want %q: one request for each setup", links, tc.links)
+			}
 		})
 	}
 }

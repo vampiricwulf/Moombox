@@ -776,7 +776,7 @@ type SegmentDownloader struct {
 	wholeStreamRefusedAt atomic.Int64
 
 	// lastRefused is whether this run's last answer to a playlist or a segment
-	// was a 403 or a 410 (StoppedOnRefusal).
+	// refused the link (StoppedOnRefusal).
 	lastRefused atomic.Bool
 
 	// lastCatchUpFailure timestamps the most recent catch-up failure episode.
@@ -1887,12 +1887,13 @@ func (d *SegmentDownloader) WholeStreamRefused() bool {
 }
 
 // StoppedOnRefusal reports whether the last answer that this run got to a
-// playlist or a segment was a refusal, a 403 or a 410. Whoever rebuilds the
-// download then renews a refused link: the token maker has to hear of it, and
-// the token in that link must not be taken again (renewRefusedLink in
-// internal/worker). It holds for every way out of the loop, because no error
-// says it: ErrQualityLost stands for a quality that was taken away as well.
-// Valid once Start returned.
+// playlist or a segment refused its link: a 403, or for HLS a 410 as well. A 410
+// to a DASH segment is none, because it says that the segment is gone. Whoever
+// rebuilds the download after a refusal renews a refused link: the token maker
+// has to hear of it, and the token in that link must not be taken again
+// (renewRefusedLink in internal/worker). It holds for every way out of the loop,
+// because no error says it: ErrQualityLost stands for a quality that was taken
+// away as well. Valid once Start returned.
 func (d *SegmentDownloader) StoppedOnRefusal() bool { return d.lastRefused.Load() }
 
 // BytesWritten returns total bytes written (lock-free).

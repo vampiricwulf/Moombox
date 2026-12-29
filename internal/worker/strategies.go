@@ -341,6 +341,21 @@ func invalidate403Caches(job *JobContext, playerURL string, cipherSolver *cipher
 	}
 }
 
+// reportRefusedLink tells the token maker that YouTube refused a link of this
+// job, and then has the finished tokens go: one of them is in that link, and the
+// next setup would take it again, for hours if nobody else clears it. what says
+// which link it was. This is for the refusals that no 403 hook answers: those
+// that end a run of downloads (renewRefusedLink), and those of a setup's own
+// master playlist or manifest.
+func reportRefusedLink(job *JobContext, potProvider *bgutils.PotProvider, what string) {
+	if potProvider == nil {
+		return
+	}
+	job.Logger.Warn("[POT] YouTube refused "+what+" — no token made before now is handed out again", "jobID", job.Job.ID)
+	potProvider.LinkRefused()
+	potProvider.InvalidateCaches()
+}
+
 // gvsTokenMinter is the slice of *bgutils.PotProvider that the credential
 // refreshes need: to mint a fresh GVS token, and to report the refused link that
 // they answer (the whole-file refresh; the live one does so through

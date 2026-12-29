@@ -136,6 +136,9 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	if err != nil {
 		return nil, fmt.Errorf("fetch HLS manifest: %w", err)
 	}
+	if statusCode == http.StatusForbidden || statusCode == http.StatusGone {
+		reportRefusedLink(job, potProvider, fmt.Sprintf("the HLS master playlist (HTTP %d)", statusCode))
+	}
 	if statusCode != http.StatusOK {
 		return nil, fmt.Errorf("failed to fetch HLS manifest: HTTP %d", statusCode)
 	}
