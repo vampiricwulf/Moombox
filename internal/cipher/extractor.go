@@ -119,7 +119,9 @@ func preprocessPlayer(src string) (code string, st prepareStats, err error) {
 	if !utf8.ValidString(src) { // the parser would keep an error for each bad byte
 		return "", st, fmt.Errorf("%w: the player is not UTF-8", ErrExtractorMismatch)
 	}
-	prog, err := parser.ParseFile(nil, "", src, 0)
+	// Without the option the parser would read any file that the player names as
+	// its source map.
+	prog, err := parser.ParseFile(nil, "", src, 0, parser.WithDisableSourceMaps)
 	if err != nil {
 		return "", st, fmt.Errorf("%w: parse player: %v", ErrExtractorMismatch, err)
 	}

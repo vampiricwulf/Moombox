@@ -355,6 +355,30 @@ func TestPreprocessPlayerRefusesWhatWouldTakeTooMuch(t *testing.T) {
 	}
 }
 
+// TestPreprocessPlayerReadsNoFile: the last line of a script can name its
+// source map, and goja's parser reads that file, whichever it is. The script
+// worker must open none, and a player must not choose one.
+//
+// Mutant: ParseFile without parser.WithDisableSourceMaps (it takes the 16 MB
+// of the file).
+func TestPreprocessPlayerReadsNoFile(t *testing.T) {
+	const size = 16 << 20
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("player.map", make([]byte, size), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, _, err := preprocessPlayer(synthPlayer(builderAlr) + "//# sourceMappingURL=player.map")
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Errorf("a player that names a source map: %v", err)
+	}
+	if took := after.TotalAlloc - before.TotalAlloc; took > size/2 {
+		t.Errorf("preparing it took %d MB, want less than the file has", took>>20)
+	}
+}
+
 // TestJSNumber: the numbers the port writes into the solver are printed as
 // JavaScript prints them.
 func TestJSNumber(t *testing.T) {
