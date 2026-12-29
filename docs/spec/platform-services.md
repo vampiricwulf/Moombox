@@ -2076,7 +2076,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 - `TestDirectURLResolvesWithoutAPlayer`
 - n-parameter: `TestNThatDoesNotDecodeIsUnsolved`
-- n-parameter: `TestNUnsolvedFailsTheURL`, `TestNUnsolvedWithNothingToSolveWith`, `TestNInvalidRoutedAnswerFallsToGoja`, `TestNAnswerThatDoesNotLandIsUnsolved`, `TestCheckNResult`, `internal/cipher/n_unsolved_test.go`
+- n-parameter: `TestNUnsolvedFailsTheURL`, `TestNUnsolvedWithNothingToSolveWith`, `TestNInvalidRoutedAnswerFallsToGoja`, `TestNAnswerThatDoesNotLandIsUnsolved`, `internal/cipher/n_unsolved_test.go`
 - “Manifest and refreshed URLs that are not a parsed…”: `TestNPathFormIsReplaced`
 - “The whole-file VOD path and the manifest-free DASH path…”: `TestVodAndManifestFreeTreatAnUnsolvedNAsAResolveFailure`, `internal/worker/n_unsolved_test.go`
 - “A caller whose own context has ended is the…”: `TestACallerOutOfTimeGetsItsOwnError`, `internal/cipher/decrypt_test.go`; `TestAWaitingWorkerChangesNoPath`, `TestASetupOutOfTimeTriesNothingElse`, `internal/worker/challenge_free_test.go`
@@ -2087,7 +2087,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 **The Challenge-Free Fallback**
 
-- “A resolve can fail for a reason every format…”: `TestSystemicResolveFailure`; `TestNoWorker` and `TestAPlayerNobodySolves`, `internal/cipher/worker_solver_test.go`; `TestNoSolverWiredIsSystemic`; `TestAColdPlayerFetchIsTriedThreeTimes`, `TestAColdPlayerFetchCallerLeavesOnItsOwnContext`, `internal/cipher/player_fetch_retry_test.go`
+- “A resolve can fail for a reason every format…”: `TestSystemicResolveFailure`; `TestNoWorker` and `TestAPlayerNobodySolves`, `internal/cipher/worker_solver_test.go`; `TestAColdPlayerFetchIsTriedThreeTimes`, `TestAColdPlayerFetchCallerLeavesOnItsOwnContext`, `internal/cipher/player_fetch_retry_test.go`
 - “A format whose URL needs no player JS (`Format.NeedsPlayerJS`…”: `TestHasNChallengeReadsBothForms`
 - VOD: `TestDownloadVodFallsBackToChallengeFreeFormats`, `internal/worker/challenge_free_test.go`
 - Live, from the start: `TestLiveChallengeFailureRecordsFromStartWithoutJS`
