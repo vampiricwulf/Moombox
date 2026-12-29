@@ -303,7 +303,7 @@ func TestImportRefusesADeclaredOversizeBodyUpFront(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.outputDir, "imports")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the refused upload reached the spool (imports/: %v)", err)
 	}
-	if got := getSidecarStatusBody(t)["importMaxBytes"]; got != float64(maxImportUpload) {
+	if got := getStatusBody(t, &StatusRouteDeps{})["importMaxBytes"]; got != float64(maxImportUpload) {
 		t.Errorf("/api/status importMaxBytes = %v, want %d", got, maxImportUpload)
 	}
 }

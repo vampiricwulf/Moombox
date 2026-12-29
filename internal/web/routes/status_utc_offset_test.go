@@ -31,7 +31,7 @@ func TestStatusCarriesTheHostsUTCOffset(t *testing.T) {
 		{time.UTC, 0},
 	} {
 		time.Local = tc.zone
-		got, ok := getSidecarStatusBody(t)["utcOffsetMinutes"]
+		got, ok := getStatusBody(t, &StatusRouteDeps{})["utcOffsetMinutes"]
 		if !ok {
 			t.Fatal("utcOffsetMinutes missing from /api/status")
 		}

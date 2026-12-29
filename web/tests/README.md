@@ -100,7 +100,6 @@ DOM — jsdom, through `helpers/app-dom.mjs` (the dashboard), `helpers/player-do
 | `settings-channel-health.test.mjs` | the "Checks failing" flag on the Settings channel cards (owner ruling R-H1): set and cleared by `channel_monitors` frames, seeded by `initial_state`, never on a disabled channel, the error escaped |
 | `settings-channels.test.mjs` | both Add Channel dialogs: a URL or bare `@handle` resolved first, a configured ID switching to editing it, the edit mark, and a stale list's `409` |
 | `setup-wizard.test.mjs` | the first-run wizard's Finish: the address it redirects the tab to after the restart |
-| `sidecar-warning.test.mjs` | the header warning while the BotGuard sidecar is down |
 | `stats-storage.test.mjs` | the Stats tab's storage breakdown, Cancelled included |
 | `ws-refused-notice.test.mjs` | the Tasks notice after three refused upgrades with HTTP reachable on a page that never connected: the count restarts on an unreachable answer, a stale probe is not counted, the first open clears it, a page that connected before never shows it; its text names both causes, it is content of an always-rendered status region, and a render while it shows draws no empty state |
 | `tasks-incremental.test.mjs` | the Tasks list's cheap paths against a full rebuild: the sort's precomputed keys, the channel list, one-card removal and re-placement, and the hidden-tab repaint; a thumbnail that arrives in a same-status update, archive-at-once without a rebuild, a status-changing progress frame reaching the open dialog, and the one-row tab stop through inserts, moves and deletes |
@@ -112,6 +111,7 @@ DOM — jsdom, through `helpers/app-dom.mjs` (the dashboard), `helpers/player-do
 | `update-dialog.test.mjs` | the update dialog's Update Now and Skip name the release on screen, and the dialog closes, saying why, once that release is skipped or withdrawn elsewhere |
 | `verify-signature.test.mjs` | Verify Signature's wording for a checked manifest and for a signature alone |
 | `watched-state.test.mjs` | Mark Watched / Unwatched from the details dialog and the batch bar |
+| `youtube-helper.test.mjs` | the status bar's warning that YouTube tokens or signatures cannot be made: which one a status calls for (`youtubeHelperWarning` in `utils.js` against Go over `fixtures/youtube-helper-parity.json`; that test is pure), its label and hover text, a reason with markup in it, and the warning coming and going on an open page |
 
 A new suite gets a row in one of these tables.
 

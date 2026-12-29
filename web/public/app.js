@@ -14,7 +14,7 @@ import { UpdateController } from "./modules/update-indicator.js";
 import { FilterBarController } from "./modules/filter-bar.js";
 import { isClipJob } from "./modules/filter-engine.js";
 import { JobDetailsController, stampFactsStatus } from "./modules/job-details.js";
-import { cookieRetry, cookieRetryText, COOKIE_RETRY_WINDOW_MS, formatTimestamp, formatBytes, formatDurationSeconds, formatRelativeTime, isTypingInInput, cookieIndicatorState, sessionHealthLines, cookieFlickering, cookieIndicatorText, cookieCheckPending, cookieRecheckToast, cookieRefreshPreflightToast, cookieRefreshMechanismLabel, parkedCookiePlatforms, serverErrorMessage, reloginPromptTarget, canResumeJob, NAME_COLLATOR, streamUrl, isImportPlaceholderId, reinitializeDeletesText, sumReinitializePreviews, pendingAutoAction, pendingAutoActionText, isWaitLine, isAwaitingProcessing, queuedHold, queuedHoldText, CANCEL_STATUSES, REINIT_STATUSES, DELETE_STATUSES, WATCHED_STATUSES, isBackfillRetained, toastDuration } from "./modules/utils.js";
+import { cookieRetry, cookieRetryText, COOKIE_RETRY_WINDOW_MS, formatTimestamp, formatBytes, formatDurationSeconds, formatRelativeTime, isTypingInInput, cookieIndicatorState, sessionHealthLines, cookieFlickering, cookieIndicatorText, cookieCheckPending, cookieRecheckToast, cookieRefreshPreflightToast, cookieRefreshMechanismLabel, parkedCookiePlatforms, serverErrorMessage, reloginPromptTarget, canResumeJob, NAME_COLLATOR, streamUrl, isImportPlaceholderId, reinitializeDeletesText, sumReinitializePreviews, pendingAutoAction, pendingAutoActionText, isWaitLine, isAwaitingProcessing, queuedHold, queuedHoldText, CANCEL_STATUSES, REINIT_STATUSES, DELETE_STATUSES, WATCHED_STATUSES, isBackfillRetained, toastDuration, youtubeHelperAlert } from "./modules/utils.js";
 import { applyLogoutVisibility, bindLogout } from "./modules/logout.js";
 
 // TASK_STATUS_PRIORITY orders the Tasks list's status groups (_sortJobs).
@@ -111,8 +111,13 @@ export class MoomboxApp {
     this._wsStatusFresh = false;
     this._wsRefusedReachable = 0;
     this.autoCookieReloginRequired = null;
-    // Tri-state; see loadStatus. null = the server has no opinion.
-    this.sidecarHealthy = null;
+    // How the making of YouTube tokens and signatures is doing: the
+    // youtubeHelper field of the newest status answer (_applyAuthStatus).
+    // null = the server has no opinion.
+    this.youtubeHelper = null;
+    // One-shot timer for the check time that the helper's warning names
+    // (_armHelperCheck).
+    this._helperCheckTimer = null;
     // The backlog scheduler's holds (owner ruling R-D3): /api/status, the
     // initial_state snapshot and each admission_holds frame. null until read.
     this.admissionHolds = null;
@@ -513,7 +518,7 @@ export class MoomboxApp {
     if (warningsEl) {
       const activate = (target) => {
         const warning = target?.closest?.(".status-warning");
-        // Not every warning is a button. The sidecar alert carries no action
+        // Not every warning is a button. The YouTube helper's carries no action
         // (updateStatusBar leaves its data-action unset), so it is neither
         // focusable nor activatable — and saying so here is what lets the
         // keydown leave Space to the browser instead of swallowing the page
@@ -535,9 +540,10 @@ export class MoomboxApp {
     const warningsIconEl = document.getElementById("status-warnings-icon");
     if (warningsIconEl) {
       // Mirrors `activate` above, for the same reason: the icon stands in for
-      // whichever warning is first, and that warning may be the action-less
-      // sidecar alert. When it is, the icon is not a button (updateStatusBar
-      // strips its role/tabindex) and this must not claim the key either.
+      // whichever warning is first, and that warning may be the YouTube
+      // helper's, which has no action. When it is, the icon is not a button
+      // (updateStatusBar strips its role/tabindex) and this must not claim the
+      // key either.
       const trigger = () => {
         if (!warningsIconEl.dataset.action) return false;
         this.answerReloginPrompt(warningsIconEl.dataset.action);
@@ -783,11 +789,11 @@ export class MoomboxApp {
   }
 
   /**
-   * The sidecar's health and the active platforms come only from a whole
-   * status answer, so only the two status reads (loadStatus and
+   * The YouTube helper's state and the active platforms come only from a
+   * whole status answer, so only the two status reads (loadStatus and
    * _loadAuthStatus) take this number. The cookie writers above do not: a
    * poll or a Recheck that answers during a status read says nothing about
-   * the sidecar, and must not make that read's sidecar half be dropped (no
+   * the helper, and must not make that read's helper half be dropped (no
    * second status_changed frame would follow to correct it).
    */
   _nextHealthGen() {
@@ -807,10 +813,9 @@ export class MoomboxApp {
     }
     if (gens.health !== this._healthGen) return;
     this.activePlatforms = status.activePlatforms || {};
-    // Tri-state on purpose. `null` means the server published nothing —
-    // `[bgutils] use_sidecar = false` — and must read as "no opinion", not
-    // as a fault; only an explicit `healthy: false` raises the warning.
-    this.sidecarHealthy = status.botguardSidecar ? status.botguardSidecar.healthy === true : null;
+    // A server that sends no such field has no opinion. That must not read
+    // as a fault, and it does not leave an older answer's warning standing.
+    this.youtubeHelper = status.youtubeHelper || null;
   }
 
   async loadStatus() {
@@ -888,8 +893,8 @@ export class MoomboxApp {
 
   /**
    * The server's status_changed frame: cookie authentication, a re-login flag,
-   * the sidecar's health or the active cookie platforms (a Settings save in
-   * either UI) changed; that last is why _applyAuthStatus takes
+   * the YouTube helper's state or the active cookie platforms (a Settings
+   * save in either UI) changed; that last is why _applyAuthStatus takes
    * activePlatforms from the answer. The frame carries nothing; the status is
    * read again, so the badges are only ever drawn from an answer this tab
    * asked for. One read is in flight at a time, and frames that arrive during
@@ -1166,17 +1171,12 @@ export class MoomboxApp {
       warningItems.push({ action: "yt-relogin", label: "YT: Re-login" });
     if (!checkPending && twActive && this.autoCookieReloginRequired?.twitch)
       warningItems.push({ action: "tw-relogin", label: "TW: Re-login" });
-    // The BotGuard sidecar is an ALERT, not a status: while it is down,
-    // a signature-ciphered format is resolved by a learned sig spec or, last,
-    // the goja fallback, and a PO token mint fails, once the restart grace is
-    // spent (no goja fallback for a token). It carries
-    // no action — the supervisor is already retrying and there is nothing for
-    // the operator to click.
-    if (this.sidecarHealthy === false)
-      warningItems.push({
-        label: "PO tokens: sidecar down",
-        title: "The BotGuard sidecar is not running — PO tokens are unavailable, and signatures are left to the in-process goja solver. Moombox is retrying.",
-      });
+    // The YouTube helper's is an ALERT, not a status: it is there only while
+    // tokens or signatures cannot be made. It carries no action — Moombox
+    // checks again by itself and there is nothing for the operator to click.
+    const helperAlert = youtubeHelperAlert({ youtubeHelper: this.youtubeHelper });
+    if (helperAlert) warningItems.push(helperAlert);
+    this._armHelperCheck(helperAlert?.checkAt ?? null);
 
     if (warningsEl) {
       warningsEl.textContent = "";
@@ -1188,11 +1188,12 @@ export class MoomboxApp {
           // A clickable non-control: without these a keyboard user cannot
           // reach it and a screen reader announces it as text (#check-countdown
           // is the pattern this copies). Only the ACTIONABLE warnings get
-          // them — the sidecar alert below is a statement, and a Tab stop
-          // that does nothing is the failure this whole change removes.
+          // them — the YouTube helper's is a statement, and a Tab stop that
+          // does nothing is worse than none.
           span.setAttribute("role", "button");
           span.setAttribute("tabindex", "0");
         }
+        // As text, both of them: the title can quote an error from outside.
         span.title = w.title || "Click to re-login";
         span.textContent = w.label;
         warningsEl.appendChild(span);
@@ -1296,6 +1297,25 @@ export class MoomboxApp {
     if (refreshBtn) {
       refreshBtn.style.display = (ytActive || twActive) ? "" : "none";
     }
+  }
+
+  /**
+   * Draw the status bar again once the check time that the YouTube helper's
+   * warning names has passed; `ms` is null when it names none. A check that is
+   * due waits while Moombox is offline or on a rate-limit hold, and no frame
+   * says so: without the timer the page would go on naming the old time.
+   * Armed on every draw, so it always belongs to the text on screen.
+   */
+  _armHelperCheck(ms) {
+    clearTimeout(this._helperCheckTimer);
+    this._helperCheckTimer = null;
+    if (ms === null) return;
+    // +1 ms: a time is named while now < ms, so the draw lands just past it.
+    // Capped at setTimeout's 2^31-1 ms limit; an early fire arms again.
+    this._helperCheckTimer = setTimeout(() => {
+      this._helperCheckTimer = null;
+      this.updateStatusBar();
+    }, Math.min(ms - Date.now() + 1, 2 ** 31 - 1));
   }
 
   /**
