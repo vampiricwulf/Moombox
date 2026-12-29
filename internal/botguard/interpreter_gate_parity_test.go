@@ -1,4 +1,4 @@
-package youtube
+package botguard
 
 import (
 	"errors"
@@ -28,11 +28,11 @@ var (
 
 // TestInterpreterGateMatchesSidecar pins the two copies of the BotGuard
 // interpreter gate to each other: allowedInterpreterHosts and
-// staticScriptPathRe in watch_page.go, and ALLOWED_INTERPRETER_HOSTS and the
+// staticScriptPathRe in rule.go, and ALLOWED_INTERPRETER_HOSTS and the
 // pathname regex of assertGoogleHost in bgutil-sidecar/src/server.js. The
 // sidecar executes the interpreter it fetches, so the gate is a
-// code-execution boundary; both files say "keep in sync", and this test is
-// what fails when one side is edited alone.
+// code-execution boundary, and this test is what fails when one side is
+// edited alone.
 //
 // This is a text pin, not an execution pin (server.js cannot be loaded
 // without starting the sidecar; see
@@ -48,7 +48,7 @@ var (
 // character changed in either regex; either JS declaration renamed or
 // reformatted.
 func TestInterpreterGateMatchesSidecar(t *testing.T) {
-	const goFile = "internal/youtube/watch_page.go"
+	const goFile = "internal/botguard/rule.go"
 	const jsFile = "bgutil-sidecar/src/server.js"
 
 	sidecarDir := filepath.Join("..", "..", "bgutil-sidecar")

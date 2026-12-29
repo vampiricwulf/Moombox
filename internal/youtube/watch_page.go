@@ -9,11 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/vampiricwulf/Moombox/internal/botguard"
 	"github.com/vampiricwulf/Moombox/internal/cipher"
 	"github.com/vampiricwulf/Moombox/internal/constants"
 	"github.com/vampiricwulf/Moombox/internal/cookies"
@@ -73,7 +73,7 @@ var (
 	// PlayerResponse nil. That silently costs the watch page's
 	// ScheduledStartTime (the reschedule source) and its format pool, with
 	// nothing in the log to distinguish it from "the page had no player
-	// response". Same failure and same fix as ytAtNOpenRe below.
+	// response". Same failure and same fix as ytAtNOpenRe in internal/botguard.
 	//
 	// Order is load-bearing and unchanged: the `var` form, then the
 	// window-property form (whose `"]` means the bare anchor cannot match
@@ -83,79 +83,6 @@ var (
 		regexp.MustCompile(`window\["ytInitialPlayerResponse"\]\s*=\s*\{`),
 		regexp.MustCompile(`ytInitialPlayerResponse\s*=\s*\{`),
 	}
-	// ytAtNOpenRe locates the opening of a window.ytAtN(...) call. Only the
-	// call prefix is matched here; the object literal's extent is found by
-	// scanning balanced braces (utils.ScanBalancedJSONObject) rather than by a
-	// non-greedy regex. moonarchive's INITIAL_ATTESTATION_PATTERN uses the
-	// regex form, but a `})` sequence anywhere inside the opaque challenge
-	// payload truncates that match into an unbalanced fragment, which then
-	// fails to parse and is indistinguishable from "page had no challenge".
-	ytAtNOpenRe = regexp.MustCompile(`window\.ytAtN\(\s*\{`)
-)
-
-// staticScriptPathRe is the shape a genuine interpreter path takes: an
-// unreserved-character path ending in .js (observed
-// /js/th/qtyJVB4UpQW6ehm0Eb6anVy7Y_bU8GitWVbp9gjCikM.js). Percent-encoding is
-// excluded deliberately — see the call site — as are query and fragment
-// markers, which cannot appear in a path this alphabet allows.
-var staticScriptPathRe = regexp.MustCompile(`^/[A-Za-z0-9._~/-]+\.[Jj][Ss]$`)
-
-// allowedInterpreterHosts gates which hosts may serve a BotGuard interpreter
-// referenced by a page-sourced challenge. A challenge is executable code
-// once a sidecar fetches its interpreter, and watch-page HTML embeds
-// attacker-authored video metadata, so a challenge is only accepted when its
-// interpreter lives on a Google-owned host. (The challenge is not forwarded
-// anywhere today — owner ruling R1, see WatchPageResult.AttestationChallenge
-// — and the sidecar's assertGoogleHost would re-check it independently if
-// it were.)
-//
-// EXACT hosts only — never suffix matches, never patterns. An adversarial
-// review (2026-08-15) defeated both weaker forms:
-//
-//   - Suffix matching `.googleapis.com` / `.google.com` re-admitted the very
-//     user-content class it was meant to exclude: storage.googleapis.com and
-//     firebasestorage.googleapis.com serve anyone's uploaded bucket objects,
-//     and sites/script/drive.google.com host third-party content. Registering
-//     a bucket and pointing a video description at it reached
-//     new Function() end-to-end.
-//   - A "regional Google" pattern (^google\.[a-z]{2,3}(\.[a-z]{2})?$) matched
-//     SHAPE, not ownership: google.com.se is a live third-party site, as are
-//     google.co.nl and google.org.ru. Anyone can register one.
-//
-// So the rule is membership in this list and nothing else. Regional Google
-// domains are unsupported: the interpreter is served from a global host
-// (observed: www.google.com), and a genuinely-Google host missing here fails
-// closed — the challenge is dropped and the rejected host is named in the
-// reason string (atnBadInterpHost) so it can be added deliberately rather
-// than guessed at by a pattern.
-var allowedInterpreterHosts = []string{
-	"www.google.com",
-	"google.com",
-	"www.gstatic.com",
-	"ssl.gstatic.com",
-	"gstatic.com",
-	"s.ytimg.com",
-	"www.youtube.com",
-	"youtube.com",
-}
-
-// Attestation-challenge extraction outcomes. Every failure mode is distinct so
-// a silently-disabled feature is never mistaken for "YouTube sent no
-// challenge" — the whole point of the challenge plumbing is diagnosing 403s,
-// which a single catch-all reason would defeat.
-const (
-	atnOK             = "ok"
-	atnNoCall         = "no ytAtN call on page"
-	atnUnbalanced     = "ytAtN argument never closes"
-	atnJSConvert      = "JS-to-JSON conversion failed"
-	atnOuterParse     = "outer object is not JSON"
-	atnNoRKey         = "no R string key"
-	atnRParse         = "R payload is not JSON"
-	atnNoChallenge    = "no bgChallenge in R payload"
-	atnChallengeShape = "bgChallenge is not an object"
-	atnNoInterpURL    = "bgChallenge has no interpreterUrl (inline interpreterJavascript is refused from page-sourced challenges)"
-	atnBadInterpHost  = "bgChallenge interpreter host not allowed"
-	atnBadInterpPath  = "bgChallenge interpreter URL is not a static script"
 )
 
 // WatchPageResult contains data extracted from a YouTube watch page.
@@ -233,10 +160,11 @@ type WatchPageResult struct {
 	// restoring the path is a one-line call, and because the reason string
 	// beside it is the diagnostic a premiere's 403s would be read from.
 	AttestationChallenge string
-	// AttestationReason names WHY AttestationChallenge is empty (one of the
-	// atn* constants). A genuine absence and a silently-broken extractor both
-	// yield "", and this feature exists to diagnose 403s — so the two must be
-	// distinguishable in a log line.
+	// AttestationReason names WHY AttestationChallenge is empty
+	// (botguard.ChallengeFromPage). A genuine absence and a silently-broken
+	// extractor both yield "", and this feature exists to diagnose 403s — so
+	// the two must be distinguishable in a log line. It quotes nothing of the
+	// page but the name of a refused script host.
 	AttestationReason string
 }
 
@@ -305,7 +233,7 @@ func FetchWatchPage(ctx context.Context, videoID string, cookieHeader string) (*
 	// headers are built from (YtcfgData.LoginState).
 	ytcfg.LoginState = sessionAuth
 	chatContinuation, chatIsReplay, chatErr := extractChatContinuation(body)
-	attestationChallenge, attestationReason := extractAttestationChallenge(body)
+	attestationChallenge, attestationReason := botguard.ChallengeFromPage(body)
 
 	return &WatchPageResult{
 		reply:                reply.From("watch page", pageReplyClient, replyVerdict(sessionAuth)),
@@ -1223,152 +1151,4 @@ func FetchEmbedPage(ctx context.Context, videoID, cookieHeader string) (*EmbedPa
 		PlayerURL:          pagePlayerURL(html),
 		Ytcfg:              ytcfg,
 	}, nil
-}
-
-// extractAttestationChallenge pulls the BotGuard bgChallenge out of a watch
-// page's window.ytAtN(...) blob. The blob is a JS object literal whose "R"
-// key holds a JSON string; inside that is bgChallenge. Returns compact JSON
-// of bgChallenge, or "" on any miss/parse failure — absence is a normal
-// result, never an error (the challenge is diagnostic only today; see
-// WatchPageResult.AttestationChallenge).
-func extractAttestationChallenge(page []byte) (challenge, reason string) {
-	loc := ytAtNOpenRe.FindIndex(page)
-	if loc == nil {
-		return "", atnNoCall
-	}
-	// The regex ends on the literal '{'; rescan from there so the object's
-	// true extent comes from brace balancing, not from the first `})`.
-	obj, ok := utils.ScanBalancedJSONObject(page[loc[1]-1:])
-	if !ok {
-		return "", atnUnbalanced
-	}
-	// One small copy: the ytAtN literal is kilobytes, and utils.JSToJSON
-	// parses a string.
-	jsonStr, err := utils.JSToJSON(string(obj), nil, false)
-	if err != nil {
-		return "", atnJSConvert
-	}
-	var outer map[string]any
-	if json.Unmarshal([]byte(jsonStr), &outer) != nil {
-		return "", atnOuterParse
-	}
-	rStr, ok := outer["R"].(string)
-	if !ok {
-		return "", atnNoRKey
-	}
-	var r struct {
-		BgChallenge json.RawMessage `json:"bgChallenge"`
-	}
-	if json.Unmarshal([]byte(rStr), &r) != nil {
-		return "", atnRParse
-	}
-	if len(r.BgChallenge) == 0 {
-		return "", atnNoChallenge
-	}
-	canonical, reason := canonicalizeChallenge(r.BgChallenge)
-	if reason != atnOK {
-		return "", reason
-	}
-	return canonical, atnOK
-}
-
-// The origin rule canonicalizeChallenge enforces: a page-sourced challenge
-// must point its interpreter at a Google host. A challenge carrying inline
-// interpreterJavascript instead is REFUSED rather than honoured: bgutils-js
-// treats the two fields as interchangeable, but inline script from HTML we
-// scraped would be executed with no origin to check at all. Such a challenge
-// falls back to the sidecar's /att/get flow, whose response is a real YouTube
-// API result and may carry inline script safely.
-// canonicalizeChallenge validates a page-sourced challenge and REBUILDS it
-// from only the fields the sidecar actually consumes, rather than forwarding
-// the attacker-adjacent original.
-//
-// Rebuilding is the point. Forwarding the raw object made the Go gate's
-// guarantee false: Go's encoding/json matches field names case-insensitively
-// and lets the LAST match win, so a decoy `PRIVATEDONOTACCESS…` key placed
-// after the real one had Go validate www.google.com while the sidecar's
-// JSON.parse (case-sensitive, also last-wins) read a different host from the
-// same bytes. Every such parser differential — and any extra key, including
-// an inline interpreterJavascript riding alongside a valid URL — disappears
-// when the sidecar receives a freshly-marshaled object containing exactly the
-// three fields it uses and nothing else.
-//
-// Keys are looked up EXACTLY (case-sensitively) via a RawMessage map, so a
-// case-variant decoy is ignored rather than preferred.
-func canonicalizeChallenge(raw json.RawMessage) (canonical, reason string) {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
-		return "", atnChallengeShape
-	}
-
-	var program, globalName string
-	if json.Unmarshal(fields["program"], &program) != nil || program == "" {
-		return "", atnChallengeShape
-	}
-	// globalName is optional in bgutils-js's type; absence is not fatal.
-	_ = json.Unmarshal(fields["globalName"], &globalName)
-
-	rawURL, ok := fields["interpreterUrl"]
-	if !ok {
-		return "", atnNoInterpURL
-	}
-	var urlFields map[string]json.RawMessage
-	if json.Unmarshal(rawURL, &urlFields) != nil {
-		return "", atnChallengeShape
-	}
-	var value string
-	if json.Unmarshal(urlFields["privateDoNotAccessOrElseTrustedResourceUrlWrappedValue"], &value) != nil || value == "" {
-		return "", atnNoInterpURL
-	}
-	// YouTube ships this protocol-relative ("//host/path"); the sidecar
-	// prefixes "https:" before fetching, so parse it the same way.
-	u, err := url.Parse("https:" + value)
-	if err != nil || u.Hostname() == "" {
-		return "", atnBadInterpHost
-	}
-	if u.User != nil {
-		// Userinfo means the authority's host is not what a careless reader
-		// sees; refuse rather than reason about it.
-		return "", atnBadInterpHost + ": userinfo present"
-	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if !slices.Contains(allowedInterpreterHosts, host) {
-		return "", atnBadInterpHost + ": " + host
-	}
-	// An allowlisted host is NOT the same as Google-authored bytes. www.google.com
-	// serves JSONP endpoints that reflect an attacker-supplied callback back at
-	// HTTP 200 — e.g. /complete/search?client=firefox&jsonp=<payload> — and the
-	// sidecar executes whatever it fetches. That reached RCE through a fully
-	// "valid" allowlisted host with no redirect involved (adversarial review,
-	// round 2, 2026-08-15).
-	//
-	// The genuine interpreter is a static TrustedResourceUrl: a bare .js path
-	// with no query and no fragment (observed //www.google.com/js/th/<hash>.js).
-	// Requiring exactly that shape removes every reflection endpoint on the
-	// allowlisted hosts, since reflection needs a query to reflect.
-	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", atnBadInterpPath + ": carries a query or fragment"
-	}
-	// Validate the RAW (still-encoded) path, not the decoded one. Go decodes
-	// %3F into u.Path while JS keeps it encoded, so a URL like
-	// /complete/search%3Fjsonp=<payload>.js reads as a query-less .js path to
-	// Go and as a literal-percent path to the sidecar. That particular URL
-	// 404s at Google today, which is the only reason it is not exploitable —
-	// safety should not rest on the origin's decoding behaviour, so the
-	// allowed alphabet simply excludes '%' (adversarial review round 3).
-	if !staticScriptPathRe.MatchString(u.EscapedPath()) {
-		return "", atnBadInterpPath + ": " + u.EscapedPath()
-	}
-
-	out, err := json.Marshal(map[string]any{
-		"program":    program,
-		"globalName": globalName,
-		"interpreterUrl": map[string]string{
-			"privateDoNotAccessOrElseTrustedResourceUrlWrappedValue": value,
-		},
-	})
-	if err != nil {
-		return "", atnChallengeShape
-	}
-	return string(out), atnOK
 }
