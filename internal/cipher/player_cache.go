@@ -130,7 +130,7 @@ func NewPlayerCache(cacheDir string, logger interface {
 	pc := &PlayerCache{lastBody: make(map[string]string), logger: logger}
 	if cacheDir != "" {
 		pc.cacheDir = filepath.Join(cacheDir, playerCacheSubdir)
-		err := pc.makeFolder()
+		err := pc.tryFolder()
 		if err == nil {
 			return pc, nil
 		}
@@ -141,6 +141,22 @@ func NewPlayerCache(cacheDir string, logger interface {
 		return nil, fmt.Errorf("create cache dir: %w", err)
 	}
 	return pc, nil
+}
+
+// tryFolder makes the cache's folder if need be, and creates and deletes an empty file in
+// it: a folder that exists can still be closed to us. A full disk is no reason to go
+// elsewhere, because it has room again later. So nothing is written into the file.
+func (pc *PlayerCache) tryFolder() error {
+	if err := pc.makeFolder(); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(pc.cacheDir, "try-*.tmp")
+	if err != nil {
+		return err
+	}
+	_ = f.Close()
+	_ = utils.RemoveFile(f.Name()) // if it stays, Evict deletes it
+	return nil
 }
 
 // makeFolder creates the cache's folder, and the one above it, if they are not there.

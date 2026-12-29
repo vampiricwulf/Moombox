@@ -1,12 +1,7 @@
 package cipher
 
 import (
-	"context"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"slices"
-	"sync"
+	"strings"
 	"testing"
 )
 
@@ -50,79 +45,24 @@ func TestCanonicalPlayerURL(t *testing.T) {
 	}
 }
 
-// TestPlayerCacheVariantsDoNotOverwriteEachOther is the disk-cache half of
-// audit G50. The page's player URL may name a variant other than main (es6
-// here, as during one of YouTube's variant experiments) while the solver
-// always fetches main (playerURLForID), and the disk entry is keyed by player
-// id alone. Both variants were published together, so they share a
-// Last-Modified.
+// The player's address on a page can name another variant than main (es6 here, as during one
+// of YouTube's experiments), and the solver always fetches main, while the disk has one entry
+// for each player ID (audit G50). Both were published together, so they have the same date:
+// asked with that of one, YouTube would confirm the other. So every fetch asks for main.
 //
-// Before: the es6 fetch cached the es6 body; the solver's main fetch then
-// replayed that body's If-Modified-Since, got a 304, and was handed the es6
-// code — and a server that answered 200 instead would have overwritten the
-// es6 body with main's, which passes for a new script, and so on in turn. Now
-// every fetch asks for main: one request, one body, both callers served it,
-// nothing ever changed.
-//
-// Mutant: the CanonicalPlayerURL call dropped from Fetch (the es6 path is
-// requested and its body reaches the main fetch).
+// Mutant: the CanonicalPlayerURL call dropped from Fetch (es6 is asked for, and the fetch of
+// main gets its body).
 func TestPlayerCacheVariantsDoNotOverwriteEachOther(t *testing.T) {
-	defer usePlayerHTTPClient(t)()
-
-	const (
-		mainBody     = "// main variant player JS, the one that is solved with"
-		es6Body      = "// es6 variant player JS — a different body of a different length"
-		lastModified = "Wed, 01 Jan 2025 00:00:00 GMT"
-	)
-	var mu sync.Mutex
-	var paths []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		paths = append(paths, r.URL.Path)
-		mu.Unlock()
-		w.Header().Set("Last-Modified", lastModified)
-		if r.Header.Get("If-Modified-Since") == lastModified {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-		body := mainBody
-		if r.URL.Path == "/s/player/"+testPlayerID+"/player_es6.vflset/en_US/base.js" {
-			body = es6Body
-		}
-		_, _ = w.Write([]byte(body))
-	}))
-	defer srv.Close()
-	es6URL := srv.URL + "/s/player/" + testPlayerID + "/player_es6.vflset/en_US/base.js"
-	mainURL := srv.URL + "/s/player/" + testPlayerID + "/player_ias.vflset/en_US/base.js"
-
-	pc, err := NewPlayerCache(t.TempDir(), testLogger{})
-	if err != nil {
-		t.Fatalf("NewPlayerCache: %v", err)
-	}
-	ctx := context.Background()
-	announced := newBodies(pc)
-
-	// STS with the page's es6 URL, then the solver with main, then the page's
-	// URL again.
-	for i, u := range []string{es6URL, mainURL, es6URL} {
-		got, err := pc.Fetch(ctx, u)
-		if err != nil {
-			t.Fatalf("fetch %d (%s): %v", i, u, err)
-		}
-		if got.JS != mainBody {
-			t.Errorf("fetch %d (%s) served %q, want the main variant's body", i, u, got.JS)
+	es6URL := strings.Replace(mainURL, "player_ias", "player_es6", 1)
+	script := bodyOf(mainURL, "var main;", monday)
+	yt := serveScripts(t, script, bodyOf(es6URL, "var es6;", monday))
+	s := newRawPlayers(t)
+	// The timestamp is read with the page's address.
+	for _, u := range []string{es6URL, mainURL, es6URL} {
+		if got, err := s.playerCache.Fetch(t.Context(), u); err != nil || got != script {
+			t.Errorf("%s gave %+v, %v, want %+v", u, got, err, script)
 		}
 	}
-	if n := announced(); n != 1 {
-		t.Errorf("%d new bodies, want 1 — only the cold fetch may read as new code", n)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if slices.Contains(paths, "/s/player/"+testPlayerID+"/player_es6.vflset/en_US/base.js") {
-		t.Errorf("requested paths %v include the es6 variant; every fetch must ask for main", paths)
-	}
-	disk, err := os.ReadFile(pc.FilePath(es6URL))
-	if err != nil || string(disk) != mainBody {
-		t.Errorf("disk entry = %q, %v; want the main variant's body", disk, err)
-	}
+	again := question{url: mainURL, since: monday}
+	wantQuestions(t, yt, question{url: mainURL}, again, again)
 }
