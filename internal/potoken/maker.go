@@ -135,7 +135,7 @@ func (m *Maker) Mint(ctx context.Context, binding string, fresh bool) (string, e
 // a higher number than after.
 func (m *Maker) mint(ctx context.Context, binding string, after int) (string, error) {
 	m.mu.Lock()
-	from := source{gen: m.gen, route: m.route}
+	from := source{gen: m.gen}
 	m.mu.Unlock()
 
 	// The worker leaves when it has nothing to do. So the page of the minter is gone more
@@ -161,7 +161,7 @@ func (m *Maker) mint(ctx context.Context, binding string, after int) (string, er
 		case lost == nil && isLost(err):
 			lost = err
 		case no != nil && from.noRoute == nil && m.canTake(no.route.other(), from.data):
-			from.route, from.noRoute = no.route.other(), err
+			from.noRoute, from.route = err, no.route.other()
 		default:
 			if dataInDoubt(lost, err) {
 				m.useUp(from.data)
@@ -258,8 +258,8 @@ func (m *Maker) takeTurn(ctx context.Context) error {
 type source struct {
 	gen     int       // Maker.gen when the mint began
 	data    *homepage // nil until it is needed
-	route   route     // Maker.route when the mint began, or the other one if that has failed
-	noRoute error     // how it has failed; nil if it has not
+	noRoute error     // how the first route gave no integrity token; nil if that has not happened
+	route   route     // the other one, which is to be taken then
 }
 
 // attempt makes a token with a new minter.
@@ -334,15 +334,20 @@ func (m *Maker) newMinter(ctx context.Context, from *source) (mt *minter, err er
 			return nil, err
 		}
 	}
-	d, r := from.data, from.route
-	if !m.canTake(r, d) {
-		r = generateIT // which only stands in for the current one
-	}
 
+	// The current route is that of this moment: a link can have been refused since the mint
+	// began.
 	m.mu.Lock()
+	d, r := from.data, m.route
 	m.runs++
 	run := m.runs
 	m.mu.Unlock()
+	if from.noRoute != nil {
+		r = from.route
+	}
+	if !m.canTake(r, d) {
+		r = generateIT // which only stands in for the current one
+	}
 	began = time.Now()
 	in := wire.BotGuardIn{Program: d.Program, GlobalName: d.GlobalName, Binding: r.binding(d), Ytcfg: d.Ytcfg}
 	answer, err := m.host.BotGuard(ctx, page, in, d.interpreter)
@@ -352,7 +357,7 @@ func (m *Maker) newMinter(ctx context.Context, from *source) (mt *minter, err er
 	botGuardTook := time.Since(began)
 
 	began = time.Now()
-	integrityToken, life, err := m.exchange(ctx, r, d, answer)
+	integrityToken, life, err := m.exchange(ctx, r, from.noRoute == nil, d, answer)
 	if err != nil {
 		return nil, err
 	}

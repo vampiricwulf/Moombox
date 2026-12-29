@@ -100,6 +100,76 @@ func TestAnExchangeThatNeverAnswers(t *testing.T) {
 	}
 }
 
+// The other route has to have its turn before the caller's time is over, also when the first
+// one never answers. Otherwise nobody would ever find out that the other one works.
+func TestTheTimeOfTheFirstRoute(t *testing.T) {
+	const all = 10 * time.Second // that a route has at most
+	for _, silent := range []route{generateIT, attLog} {
+		for name, c := range map[string]struct {
+			has  time.Duration // the caller, 0 for no deadline
+			gets time.Duration // the first route
+		}{
+			"10 s":        {10 * time.Second, 5 * time.Second},
+			"9 s":         {9 * time.Second, 4500 * time.Millisecond},
+			"45 s":        {45 * time.Second, all},
+			"no deadline": {0, all},
+		} {
+			t.Run(fmt.Sprintf("%s, and %s is silent", name, silent), func(t *testing.T) {
+				inWorld(t, func(t *testing.T, w *world) {
+					if silent == attLog { // which has to be the current route for that
+						w.web.instead["GenerateIT"] = status(500)
+					}
+					w.wantToken(t, "the first mint", "video", false)
+					clear(w.web.instead)
+					w.maker.Drop()
+
+					// Nothing else takes any time, and the other route takes all that there is.
+					rest := all
+					if c.has > 0 {
+						rest = min(all, c.has-c.gets)
+					}
+					w.host.takes, w.web.did = nil, nil
+					w.web.takes = map[string]time.Duration{string(silent.other()): rest - time.Millisecond}
+					w.web.instead[string(silent)] = never(false)
+					ctx, cancel := t.Context(), context.CancelFunc(func() {})
+					if c.has > 0 {
+						ctx, cancel = context.WithTimeout(ctx, c.has)
+					}
+					defer cancel()
+					start := time.Now()
+					_, err := w.maker.Mint(ctx, "video", false)
+					if took, want := time.Since(start), c.gets+rest-time.Millisecond; err != nil || took != want {
+						t.Errorf("Mint gives %v after %v, want a token after %v", err, took, want)
+					}
+					w.wantWeb(t, "the mint", string(silent), string(silent.other()))
+
+					// The next one goes there at once.
+					w.maker.Drop()
+					w.wantToken(t, "the next mint", "video", false)
+					w.wantWeb(t, "the next mint", string(silent.other()))
+				})
+			})
+		}
+	}
+	t.Run("both never answer", func(t *testing.T) {
+		inWorld(t, func(t *testing.T, w *world) {
+			w.wantToken(t, "the first mint", "video", false)
+			w.host.takes, w.web.did = nil, nil
+			w.web.noRoute(never(false))
+			ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
+			defer cancel()
+			start := time.Now()
+			if _, err := w.maker.Mint(ctx, "video", true); err != context.DeadlineExceeded || time.Since(start) != 9*time.Second {
+				t.Errorf("Mint gives %v after %v, want the context's error after 9 s", err, time.Since(start))
+			}
+			w.wantWeb(t, "the mint", "GenerateIT", "att/log")
+			if !w.log.has("no integrity token by GenerateIT: no answer within 4.5 s") {
+				t.Errorf("the log does not say how long GenerateIT had: %q", w.log.lines)
+			}
+		})
+	})
+}
+
 // What the two routes ask BotGuard for and send to Google and YouTube.
 func TestWhatAttLogGets(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
@@ -245,10 +315,44 @@ func TestTheCurrentRoute(t *testing.T) {
 				w.maker.LinkRefused()
 			}
 		},
-		"a refusal while a mint is at work": func(t *testing.T, w *world) {
-			// The mint ends as it began, so its token is one more by the route that was refused.
+		"a refusal while the page opens": func(t *testing.T, w *world) {
 			fresh(t, w, "at first", "GenerateIT")
 			w.host.takes["open"] = 2 * time.Second
+			w.web.did = nil
+			done := beside(t, func() { w.wantToken(t, "the mint", "video", true) })
+			time.Sleep(time.Second)
+			w.maker.LinkRefused()
+			<-done
+			w.wantWeb(t, "the mint", "att/log")
+		},
+		"a refusal while the homepage loads": func(t *testing.T, w *world) {
+			fresh(t, w, "at first", "GenerateIT")
+			w.sleep(3 * time.Hour)
+			w.wantToken(t, "a token from the page that is held", "video", false)
+			w.web.takes["homepage"] = 2 * time.Second
+			w.web.did = nil
+			done := beside(t, func() { w.wantToken(t, "the mint", "video", true) })
+			time.Sleep(time.Second)
+			w.maker.LinkRefused()
+			<-done
+			w.wantWeb(t, "the mint", "homepage", "att/log")
+		},
+		"a refusal while BotGuard runs, and then the page is lost": func(t *testing.T, w *world) {
+			fresh(t, w, "at first", "GenerateIT")
+			w.host.takes["run"] = 2 * time.Second
+			w.host.fails["run 1.2"] = errWorkerGone
+			w.web.did, w.host.did = nil, nil
+			done := beside(t, func() { w.wantToken(t, "the mint", "video", true) })
+			time.Sleep(time.Second)
+			w.maker.LinkRefused()
+			<-done
+			w.wantWeb(t, "the mint", "att/log")
+			w.wantHost(t, "the mint", "close 1.1", "open 1.2", "run 1.2 homepage 1", "open 2.1", "run 2.1 homepage 1", "token 2.1", "close 2.1")
+		},
+		"a refusal while BotGuard runs": func(t *testing.T, w *world) {
+			// Its answer is for the route that was refused, and so its token is one more by that.
+			fresh(t, w, "at first", "GenerateIT")
+			w.host.takes["run"] = 2 * time.Second
 			w.web.did = nil
 			done := beside(t, func() { w.wantToken(t, "the mint", "video", true) })
 			time.Sleep(time.Second)
@@ -379,9 +483,9 @@ func TestTheOtherRouteIsNoWayOut(t *testing.T) {
 		},
 		"the caller leaves": func(t *testing.T, w *world) {
 			w.web.takes["GenerateIT"] = 5 * time.Second
-			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-			defer cancel()
-			if _, err := w.maker.Mint(ctx, "video", false); err != context.DeadlineExceeded {
+			ctx, cancel := context.WithCancel(t.Context())
+			time.AfterFunc(3*time.Second, cancel)
+			if _, err := w.maker.Mint(ctx, "video", false); err != context.Canceled {
 				t.Errorf("Mint gives %v, want the context's error", err)
 			}
 			w.wantWeb(t, "a mint", "homepage", "interpreter", "GenerateIT")

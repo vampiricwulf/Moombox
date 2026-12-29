@@ -601,6 +601,21 @@ func TestAMintThatFailsWithOldData(t *testing.T) {
 			})
 		})
 	}
+	t.Run("the next load is under way", func(t *testing.T) {
+		inWorld(t, func(t *testing.T, w *world) {
+			w.wantToken(t, "the first mint", "video", false)
+			w.sleep(3 * time.Hour)
+			w.web.instead["homepage"] = status(500)
+			w.wantToken(t, "with a homepage that cannot be read", "video", true)
+			clear(w.web.instead)
+			w.sleep(9 * time.Hour)
+			w.host.fails["open 1.3"] = fmt.Errorf("%w: exit status 1", jshost.ErrUnavailable)
+			err := w.wantNoToken(t, "nine hours later, without a worker", true)
+			if !errors.Is(err, jshost.ErrUnavailable) || strings.Contains(err.Error(), "homepage") {
+				t.Errorf("the error is %q, want the worker in it, and nothing that is nine hours old", err)
+			}
+		})
+	})
 	t.Run("the caller leaves", func(t *testing.T) {
 		inWorld(t, func(t *testing.T, w *world) {
 			w.wantToken(t, "the first mint", "video", false)

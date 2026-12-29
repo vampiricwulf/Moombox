@@ -547,7 +547,8 @@ func TestWaitingForTheTurn(t *testing.T) {
 }
 
 // A caller can leave at any moment. It gets its context's error at once and leaves no page
-// open (inWorld looks for one). What does not depend on it goes on.
+// open (inWorld looks for one). What does not depend on it goes on. (One whose time is only
+// running out is another matter for the routes: TestTheTimeOfTheFirstRoute.)
 func TestACallerThatLeaves(t *testing.T) {
 	for name, c := range map[string]struct {
 		slow string   // the step in which it leaves
@@ -574,10 +575,10 @@ func TestACallerThatLeaves(t *testing.T) {
 						<-r.Context().Done()
 					}
 				}
-				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-				defer cancel()
+				ctx, cancel := context.WithCancel(t.Context())
+				time.AfterFunc(3*time.Second, cancel)
 				start := time.Now()
-				if _, err := w.maker.Mint(ctx, "video", false); err != context.DeadlineExceeded || time.Since(start) != 3*time.Second {
+				if _, err := w.maker.Mint(ctx, "video", false); err != context.Canceled || time.Since(start) != 3*time.Second {
 					t.Errorf("Mint gives %v after %v, want the context's error after 3 s", err, time.Since(start))
 				}
 				w.settle(10 * time.Second)
@@ -595,8 +596,8 @@ func TestACallerThatLeaves(t *testing.T) {
 }
 
 // Whoever tells the maker something, or asks it something, is not held up by a mint, which
-// can take a minute. The mint goes on as it began. But what it makes is not kept when
-// somebody has had the minter let go meanwhile.
+// can take a minute. The mint goes on. But what it makes is not kept when somebody has had
+// the minter let go meanwhile.
 func TestNobodyWaitsForAMint(t *testing.T) {
 	for name, c := range map[string]struct {
 		call func(m *Maker)
