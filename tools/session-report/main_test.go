@@ -93,7 +93,7 @@ func TestWhoIsWho(t *testing.T) {
 	got := newSample(7, []member{
 		{6, "moombox", 1}, {7, "moombox", 20}, {8, "node.exe", 300}, {9, "ffmpeg", 4000}, {10, "FFprobe.exe", 50000},
 	})
-	if want := (sample{main: 20, helper: 301, helpers: 2, ffmpeg: 54000}); got != want {
+	if want := (sample{main: 20, helper: 301, helpers: 2, worker: 1, ffmpeg: 54000}); got != want {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
@@ -211,6 +211,19 @@ func TestPassAndFail(t *testing.T) {
 	}
 }
 
+// A part passes with a quarter of its samples, so the output says how many there were.
+func TestTheNumberOfSamples(t *testing.T) {
+	r := &report{whole: true, noPlayer: "there is none"}
+	if err := r.add(phase{name: "idle", took: 2 * time.Second}, slices.Repeat([]sample{{main: 3 << 20}}, 17)); err != nil {
+		t.Error(err)
+	}
+	var out strings.Builder
+	r.print(&out)
+	if n := (result{out: out.String()}).numbers(t, "idle"); len(n) != 10 || n[0] != 2 || n[1] != 17 || n[2] != 3 {
+		t.Errorf("the line has %v, want 2 seconds, 17 samples and 3 MB", n)
+	}
+}
+
 // With as many digits as its limit, a miss by little would look like a hit.
 func TestAMissByLittle(t *testing.T) {
 	for known, want := range map[time.Duration]string{
@@ -248,6 +261,12 @@ func TestEveryPhaseHasASample(t *testing.T) {
 		if samples, err := w.take(); err != nil || len(samples) == 0 || samples[0].main != 20 {
 			t.Errorf("got the samples %+v and the error %v", samples, err)
 		}
+	}
+	for range 1000 { // questions, which leave none
+		w.helped()
+	}
+	if samples, _ := w.take(); len(samples) > 500 {
+		t.Errorf("got %d samples of a moment", len(samples))
 	}
 }
 
@@ -380,10 +399,10 @@ type inMB struct{ median, highest float64 }
 func (r result) memory(t *testing.T, phase string) (main, helper, both, ffmpeg inMB) {
 	t.Helper()
 	n := r.numbers(t, phase)
-	if len(n) != 9 {
+	if len(n) != 10 || n[1] < 1 {
 		t.Fatalf("the phase %q has the numbers %v", phase, n)
 	}
-	return inMB{n[1], n[2]}, inMB{n[3], n[4]}, inMB{n[5], n[6]}, inMB{n[7], n[8]}
+	return inMB{n[2], n[3]}, inMB{n[4], n[5]}, inMB{n[6], n[7]}, inMB{n[8], n[9]}
 }
 
 // has checks that a text is in the output.
@@ -710,6 +729,22 @@ func TestAPlayerThatIsNone(t *testing.T) {
 	r := reportOn(t, t.Context(), "-player", "main_test.go")
 	r.has(t, "Went wrong\n\na player from a cold start: the script worker refuses player.prepare (script)")
 	a.wantNobody(t)
+}
+
+// That is a fault. A program from before the script worker says why it wants none.
+func TestAWorkerThatSaysNoHello(t *testing.T) {
+	for custom, want := range map[string]struct{ error, log string }{
+		crashing: {"the script worker says no hello (exit status 2)", "panic: " + secret},
+		silent:   {"the script worker says no hello", ""},
+	} {
+		newAudience(t, custom)
+		r := reportOn(t, t.Context(), "-keep", "-player", syntheticPlayer)
+		r.has(t, "Went wrong\n\na player from a cold start: "+want.error+"\n")
+		r.has(t, "not measured: "+want.error+"\n")
+		if log, err := os.ReadFile(filepath.Join(r.folder, "printed.txt")); err != nil || !strings.Contains(string(log), want.log) {
+			t.Errorf("the log says %q (%v), want %q", log, err, want.log)
+		}
+	}
 }
 
 func TestAProgramWithoutAWorkerMode(t *testing.T) {

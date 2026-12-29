@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"regexp"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -9,9 +11,12 @@ import (
 
 // older has Linux give what it gave before 4.5.
 func older(t *testing.T) {
-	original := anonymous
-	t.Cleanup(func() { anonymous = original })
-	anonymous = "NoSuchMemory"
+	original := read
+	t.Cleanup(func() { read = original })
+	read = func(id int, file string) ([]byte, error) {
+		text, err := original(id, file)
+		return regexp.MustCompile(`(?m)^RssAnon:.*\n`).ReplaceAll(text, nil), err
+	}
 }
 
 func TestTheMemoryInAStatus(t *testing.T) {
@@ -29,9 +34,13 @@ func TestTheMemoryInAStatus(t *testing.T) {
 	}
 }
 
-func TestAStatusThatCannotBeRead(t *testing.T) {
-	if got, err := memoryOf(1 << 23); err != errEnded { // no process has so high a number
+func TestWhatCannotBeRead(t *testing.T) {
+	const gone = 1 << 23 // no process has so high a number
+	if got, err := memoryOf(gone); err != errEnded {
 		t.Errorf("a process that is gone gives %d and the error %v", got, err)
+	}
+	if name, _, err := stat(gone); err != errEnded {
+		t.Errorf("a process that is gone gives the name %q and the error %v", name, err)
 	}
 	var limit unix.Rlimit
 	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &limit); err != nil {
@@ -40,12 +49,51 @@ func TestAStatusThatCannotBeRead(t *testing.T) {
 	if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &unix.Rlimit{Max: limit.Max}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := memoryOf(os.Getpid())
+	got, e1 := memoryOf(os.Getpid())
+	name, _, e2 := stat(os.Getpid())
 	if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &limit); err != nil {
 		t.Fatal(err)
 	}
-	if err == nil || err == errEnded {
-		t.Errorf("without a file to open this process has %d bytes, and the error is %v", got, err)
+	if e1 == nil || e1 == errEnded {
+		t.Errorf("without a file to open this process has %d bytes, and the error is %v", got, e1)
+	}
+	if e2 == nil || e2 == errEnded {
+		t.Errorf("without a file to open this process has the name %q, and the error is %v", name, e2)
+	}
+}
+
+func TestAProcessThatNobodyCanPlace(t *testing.T) {
+	cmd := somebody(t)
+	f, err := newFamily(cmd.Process)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := read
+	t.Cleanup(func() { read = original })
+	for _, c := range []struct {
+		name   string
+		id     int
+		stat   string
+		err    error
+		fails  bool
+		others int // of ours that are found all the same
+	}{
+		{"one that could be ours", cmd.Process.Pid, "", unix.EMFILE, true, 0},
+		{"one with a strange stat", cmd.Process.Pid, "1 2 3", nil, true, 0},
+		{"one that nobody but its owner may see", 1, "", unix.EPERM, false, 1},
+		{"one that has just ended", cmd.Process.Pid, "", errEnded, false, 0},
+		{"one that waits for its parent", cmd.Process.Pid, fmt.Sprintf("7 (moombox) Z %d", os.Getpid()), nil, false, 0},
+	} {
+		read = func(id int, file string) ([]byte, error) {
+			if id == c.id && file == "stat" {
+				return []byte(c.stat), c.err
+			}
+			return original(id, file)
+		}
+		members, err := f.members()
+		if (err != nil) != c.fails || len(members) != c.others {
+			t.Errorf("%s: got %+v and the error %v", c.name, members, err)
+		}
 	}
 }
 

@@ -41,10 +41,16 @@ func (f *family) members() (members []member, failed error) {
 	}
 	parents, names := map[int]int{}, map[int]string{}
 	for _, e := range entries {
-		if id, err := strconv.Atoi(e.Name()); err == nil {
-			if name, parent, ok := stat(id); ok {
-				parents[id], names[id] = parent, name
-			}
+		id, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue // no process
+		}
+		name, parent, err := stat(id)
+		switch {
+		case err == nil:
+			parents[id], names[id] = parent, name
+		case err != errEnded && !errors.Is(err, fs.ErrPermission): // those that we may not see are not ours
+			failed = fmt.Errorf("process %d: %w", id, err)
 		}
 	}
 	for id, name := range names {
@@ -63,20 +69,34 @@ func (f *family) members() (members []member, failed error) {
 	return members, failed
 }
 
-// stat returns the name of a process and the number of its parent, unless the process
-// has ended.
-func stat(id int) (name string, parent int, ok bool) {
+// read returns what a file about a process says. The tests let it say something else.
+var read = func(id int, file string) ([]byte, error) {
+	text, err := os.ReadFile(fmt.Sprintf("/proc/%d/%s", id, file))
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ESRCH) {
+		err = errEnded
+	}
+	return text, err
+}
+
+// stat returns the name of a process and the number of its parent.
+func stat(id int) (name string, parent int, err error) {
+	line, err := read(id, "stat")
+	if err != nil {
+		return "", 0, err
+	}
 	// 1234 (name) S 1233 ...: the name can have any character in it.
-	line, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", id))
 	begin, end := bytes.IndexByte(line, '('), bytes.LastIndexByte(line, ')')
-	if err != nil || begin < 0 || end < begin {
-		return "", 0, false
+	if begin < 0 || end < begin {
+		return "", 0, errors.New("its stat has no name")
 	}
 	var state string
-	if _, err := fmt.Sscan(string(line[end+1:]), &state, &parent); err != nil || state == "Z" || state == "X" {
-		return "", 0, false
+	if _, err := fmt.Sscan(string(line[end+1:]), &state, &parent); err != nil {
+		return "", 0, fmt.Errorf("its stat: %w", err)
 	}
-	return string(line[begin+1 : end]), parent, true
+	if state == "Z" || state == "X" {
+		return "", 0, errEnded // it is only waiting for its parent to notice
+	}
+	return string(line[begin+1 : end]), parent, nil
 }
 
 // descends reports whether a process comes from this one.
@@ -109,16 +129,9 @@ func (f *family) end() error {
 
 func (f *family) close() {}
 
-// anonymous is the name of the memory that a process has for itself, in its status. Linux
-// has it since 4.5. The tests ask for something that no Linux has.
-var anonymous = "RssAnon"
-
 // memoryOf returns how much memory a process has for itself, in bytes.
 func memoryOf(id int) (int64, error) {
-	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", id))
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ESRCH) {
-		return 0, errEnded
-	}
+	status, err := read(id, "status")
 	if err != nil {
 		return 0, err
 	}
@@ -126,13 +139,13 @@ func memoryOf(id int) (int64, error) {
 }
 
 func memoryIn(status []byte) (int64, error) {
-	if kB, err := strconv.ParseInt(field(status, anonymous), 10, 64); err == nil {
+	if kB, err := strconv.ParseInt(field(status, "RssAnon"), 10, 64); err == nil {
 		return kB << 10, nil
 	}
 	if state := field(status, "State"); state == "Z" || state == "X" {
 		return 0, errEnded // it is only waiting for its parent to notice
 	}
-	return 0, fmt.Errorf("its status has no %s", anonymous)
+	return 0, errors.New("this Linux does not tell the anonymous memory")
 }
 
 // field returns the first word after a name in the status of a process.

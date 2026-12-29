@@ -46,6 +46,46 @@ func TestWhoIsInTheJob(t *testing.T) {
 	}
 }
 
+// A virus scanner reads a program like this. What nobody has touched before then becomes
+// its private memory, among it 32 MB of Go's crypto library.
+func TestAReaderFromOutside(t *testing.T) {
+	if raceEnabled {
+		t.Skip("such a build brings in more than a released one")
+	}
+	cmd := somebody(t)
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_INFORMATION|windows.PROCESS_VM_READ, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(process)
+	var looks []int64
+	look := func() {
+		m, err := memoryIn(process)
+		if err != nil {
+			t.Fatal(err)
+		}
+		looks = append(looks, m)
+	}
+	look()
+	look()
+	if looks[0] > 32<<20 {
+		t.Skip("somebody else has read it already")
+	}
+	var region windows.MemoryBasicInformation
+	block := make([]byte, 1<<20)
+	for at := uintptr(0); windows.VirtualQueryEx(process, at, &region, unsafe.Sizeof(region)) == nil; at = region.BaseAddress + region.RegionSize {
+		const image = 0x1000000 // MEM_IMAGE
+		for o := uintptr(0); region.Type == image && o < region.RegionSize; o += uintptr(len(block)) {
+			windows.ReadProcessMemory(process, region.BaseAddress+o, &block[0], min(uintptr(len(block)), region.RegionSize-o), nil)
+		}
+	}
+	look()
+	look()
+	if first, _ := jump(looks); first != 2 {
+		t.Errorf("the process went from %d to %d MB, and nobody knows that step", looks[1]>>20, looks[2]>>20)
+	}
+}
+
 // reserve returns memory that nobody has used yet. That of Go could be what an earlier
 // test has left.
 func reserve(t *testing.T, size int) []byte {

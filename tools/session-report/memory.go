@@ -23,12 +23,19 @@ const samplesPerSecond = 20
 // sample is what the program, its helpers and FFmpeg have at one moment, in bytes.
 type sample struct {
 	main, helper, ffmpeg int64
-	helpers              int // how many there are
+	helpers              int   // how many there are
+	worker               int64 // what script workers have of helper; they are the same program as Moombox
 }
 
 // newSample sorts the members of a family. The helper is Node or the script worker: every
 // process that is not FFmpeg.
 func newSample(program int, members []member) (s sample) {
+	own := ""
+	for _, m := range members {
+		if m.id == program {
+			own = m.name
+		}
+	}
 	for _, m := range members {
 		switch name := strings.ToLower(m.name); {
 		case m.id == program:
@@ -38,6 +45,9 @@ func newSample(program int, members []member) (s sample) {
 		default:
 			s.helper += m.memory
 			s.helpers++
+			if m.name == own {
+				s.worker += m.memory
+			}
 		}
 	}
 	return s
@@ -69,7 +79,7 @@ func watch(program int, members func() ([]member, error)) *watcher {
 		tick := time.NewTicker(time.Second / samplesPerSecond)
 		defer tick.Stop()
 		for {
-			if _, err := w.look(); err != nil {
+			if err := w.keep(); err != nil {
 				return
 			}
 			select {
@@ -87,12 +97,10 @@ func (w *watcher) stop() {
 	<-w.done
 }
 
-// look takes a sample of this moment. That can fail because of a process that is just
+// look returns a sample of this moment. That can fail because of a process that is just
 // ending, so it tries for a second. Who sees nothing for so long misses too much: then all
-// looks after that fail, too.
+// looks after that fail, too. The caller holds the lock.
 func (w *watcher) look() (sample, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.blind != nil {
 		return sample{}, w.blind
 	}
@@ -106,7 +114,6 @@ func (w *watcher) look() (sample, error) {
 		case s.main == 0:
 			err = errors.New("the program is said to have none")
 		default:
-			w.samples = append(w.samples, s)
 			return s, nil
 		}
 		if err == errEnded || tries == samplesPerSecond {
@@ -117,10 +124,21 @@ func (w *watcher) look() (sample, error) {
 	}
 }
 
+// keep takes a sample of this moment.
+func (w *watcher) keep() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s, err := w.look()
+	if err == nil {
+		w.samples = append(w.samples, s)
+	}
+	return err
+}
+
 // take returns the samples since the last call, with one of this moment. With an error
 // some are missing.
 func (w *watcher) take() ([]sample, error) {
-	_, err := w.look()
+	err := w.keep()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	samples := w.samples
@@ -128,8 +146,11 @@ func (w *watcher) take() ([]sample, error) {
 	return samples, err
 }
 
-// helped reports whether a helper is running. With an error nobody knows.
+// helped reports whether a helper is running. With an error nobody knows. This look is
+// not kept: how many samples there are says how well the time was covered.
 func (w *watcher) helped() (bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	s, err := w.look()
 	return s.helpers > 0, err
 }

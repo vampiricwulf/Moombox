@@ -40,6 +40,8 @@ const (
 	shortLived   = "ends when it gets a stream"
 	stranger     = "has been running for long"
 	oldRelease   = "knows no script worker"
+	crashing     = "a script worker that crashes at its start"
+	silent       = "a script worker that ends without a word"
 )
 
 func TestMain(m *testing.M) {
@@ -48,9 +50,15 @@ func TestMain(m *testing.M) {
 		case "-config":
 			os.Exit(playMoombox(os.Args[2]))
 		case wire.Arg:
-			if os.Getenv(customVariable) == oldRelease {
+			switch os.Getenv(customVariable) {
+			case oldRelease:
 				fmt.Fprintln(os.Stderr, "flag provided but not defined: -js-worker")
 				os.Exit(2)
+			case crashing: // with the exit code of a panic, which is the same
+				fmt.Fprintln(os.Stderr, "panic:", secret)
+				os.Exit(2)
+			case silent:
+				os.Exit(0)
 			}
 			here("worker")
 			if err := overhear(); err != nil {
