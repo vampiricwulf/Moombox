@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
-	"time"
 )
 
 // mustMint asks for a token for each binding, one after the other.
@@ -23,16 +22,17 @@ func mustMint(t *testing.T, pp *PotProvider, bindings ...string) {
 // Everything goes, on both sides: no finished token is handed out again, for no binding,
 // and the maker drops what it makes new ones with. A refused link is one of the reasons,
 // because a finished token can be refused for the same one: it would wait here for hours
-// and then get another link refused. The maker is told what the reason is.
+// and then get another link refused. The maker is told what the reason is, and which link
+// was refused.
 //
 // Mutants: the finished tokens kept (no second mint), or those of other bindings; the
-// maker not told, or told the wrong reason, or both.
+// maker not told, or told the wrong reason, or both; the two times of the link swapped.
 func TestNoFinishedTokenStays(t *testing.T) {
 	for name, tc := range map[string]struct {
 		letGo func(*PotProvider)
 		told  string
 	}{
-		"LinkRefused":      {(*PotProvider).LinkRefused, "link refused"},
+		"LinkRefused":      {reportLink, linkReported},
 		"InvalidateCaches": {(*PotProvider).InvalidateCaches, "drop"},
 		"Cleanup":          {(*PotProvider).Cleanup, "drop"},
 	} {
@@ -63,54 +63,6 @@ func TestInvalidateIntegrityTokensKeepsFinishedTokens(t *testing.T) {
 	}
 }
 
-// The maker sees each token once, when it makes it. How old a refused link can be depends
-// on when its token was handed out, which can be hours later. So a report says when that was
-// done last with one that was finished already.
-//
-// Mutants: the time left out; also taken for a token that has just been made, be it the first
-// for its binding or a new one in place of a finished one; only the first hand-out noted.
-func TestAReportSaysWhenATokenWasLastHandedOut(t *testing.T) {
-	type request struct {
-		at      time.Duration
-		binding string
-		bypass  bool
-	}
-	for name, tc := range map[string]struct {
-		requests []request
-		want     time.Duration // -1 for never
-	}{
-		"nobody has asked":       {nil, -1},
-		"one that was just made": {[]request{{0, "a", false}}, -1},
-		"a finished one":         {[]request{{0, "a", false}, {time.Hour, "a", false}}, time.Hour},
-		"a finished one, twice":  {[]request{{0, "a", false}, {time.Hour, "a", false}, {2 * time.Hour, "a", false}}, 2 * time.Hour},
-		"two of them":            {[]request{{0, "a", false}, {0, "b", false}, {time.Hour, "a", false}, {2 * time.Hour, "b", false}}, 2 * time.Hour},
-		"a new one in its place": {[]request{{0, "a", false}, {time.Hour, "a", false}, {2 * time.Hour, "a", true}}, time.Hour},
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				maker := &fakeMaker{}
-				pp := NewPotProvider(maker, &testLogger{})
-				start := time.Now()
-				for _, r := range tc.requests {
-					time.Sleep(time.Until(start.Add(r.at)))
-					if _, err := pp.GeneratePoTokenString(context.Background(), r.binding, r.bypass); err != nil {
-						t.Fatalf("no token for %s: %v", r.binding, err)
-					}
-				}
-				time.Sleep(3 * time.Hour)
-				pp.LinkRefused()
-				want := time.Time{}
-				if tc.want >= 0 {
-					want = start.Add(tc.want)
-				}
-				if !maker.handedOut.Equal(want) {
-					t.Errorf("the maker hears of %v, want %v (the first request was at %v)", maker.handedOut, want, start)
-				}
-			})
-		})
-	}
-}
-
 // Letting go never makes anything: a mint would start a script worker, and Cleanup
 // runs while Moombox shuts down.
 //
@@ -119,11 +71,11 @@ func TestCleanupStartsNothing(t *testing.T) {
 	maker := &fakeMaker{}
 	pp := NewPotProvider(maker, &testLogger{})
 	mustMint(t, pp, "a")
-	pp.LinkRefused()
+	reportLink(pp)
 	pp.InvalidateIntegrityTokens()
 	pp.InvalidateCaches()
 	pp.Cleanup()
-	if got, want := maker.told(), []string{"mint a", "link refused", "drop", "drop", "drop"}; !slices.Equal(got, want) {
+	if got, want := maker.told(), []string{"mint a", linkReported, "drop", "drop", "drop"}; !slices.Equal(got, want) {
 		t.Errorf("the maker was told %q, want %q", got, want)
 	}
 }
@@ -138,7 +90,7 @@ func TestCleanupStartsNothing(t *testing.T) {
 // the provider's lock held (they hang, because nobody can ask in the meantime).
 func TestATokenFromBeforeIsHandedOutButNotKept(t *testing.T) {
 	for name, letGo := range map[string]func(*PotProvider){
-		"LinkRefused":               (*PotProvider).LinkRefused,
+		"LinkRefused":               reportLink,
 		"InvalidateCaches":          (*PotProvider).InvalidateCaches,
 		"InvalidateIntegrityTokens": (*PotProvider).InvalidateIntegrityTokens,
 	} {

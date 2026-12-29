@@ -59,9 +59,10 @@ type Maker struct {
 	gen    int     // how often others had it let go: Drop and LinkRefused
 	runs   int     // how many BotGuard runs have begun
 
-	route   route               // the current one, by which new integrity tokens come
-	changed time.Time           // when it became that; zero if it has always been
-	given   map[route]time.Time // when a token by each route was last handed out
+	// route is the current one, by which new integrity tokens come. It stays that until it
+	// gives none itself, or a refused link speaks against it.
+	route  route
+	tokens map[string]origin // where each token of the last hours comes from
 
 	data      *homepage     // what the maker knows of the homepage; nil until a load has gone well
 	usedUp    bool          // since the data came, a link was refused, or a mint has failed with it
@@ -99,7 +100,7 @@ func New(host ScriptHost, client *http.Client, logger interface {
 		now:    func() time.Time { return time.Now().Round(0) }, // Round takes off the reading for timers
 		turn:   make(chan struct{}, 1),
 		route:  generateIT,
-		given:  map[route]time.Time{},
+		tokens: map[string]origin{},
 	}
 }
 
@@ -294,7 +295,7 @@ func (m *Maker) makeToken(ctx context.Context, mt *minter, binding string) (stri
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.given[mt.route] = m.now()
+	m.remember(token, mt.route)
 	return token, nil
 }
 
@@ -368,7 +369,7 @@ func (m *Maker) newMinter(ctx context.Context, from *source) (mt *minter, err er
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if from.noRoute != nil { // the current route gave none, and this one did
-		m.takeRoute(r)
+		m.route = r
 	}
 	return &minter{page, integrityToken, r, m.now(), life, from.gen, run}, nil
 }
@@ -409,23 +410,16 @@ func (m *Maker) Drop() {
 // counts as used up: the minter goes, as with Drop, and the homepage is loaded again for the
 // next one. The current route changes if the refusal speaks against it.
 //
-// lastHandedOut is when the caller last handed out a token that it had kept, zero for never.
-// The maker has only seen that one being made.
-func (m *Maker) LinkRefused(lastHandedOut time.Time) {
+// token is the one that the link carried, since when the link has had it, and linkSince when
+// the link itself began.
+func (m *Maker) LinkRefused(token string, since, linkSince time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	by := m.route
-	if !lastHandedOut.After(m.changed) { // then it came by the route before
-		by = by.other()
-	}
-	if lastHandedOut.After(m.given[by]) {
-		m.given[by] = lastHandedOut
-	}
 	m.gen++
 	m.letGo()
 	m.usedUp = true
-	if m.routeInDoubt() {
-		m.takeRoute(m.route.other())
+	if m.speaksAgainstRoute(token, since, linkSince) {
+		m.route = m.route.other()
 	}
 }
 

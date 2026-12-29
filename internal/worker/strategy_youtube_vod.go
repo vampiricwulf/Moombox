@@ -442,6 +442,8 @@ func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	// the post-cipher-resolution URLs; these (not the raw Format.URL) are
 	// what the engine fetches.
 	if result.HasVideo && result.VideoPath != "" && videoResolved != "" {
+		result.VideoLink = holdLink(mediaLink{url: videoResolved, since: madeAt(videoInfo),
+			player: solvedBy(result.VideoFormat, videoInfo.PlayerURL), token: videoPoToken, tokenSince: linkNow()})
 		result.VideoDownloader = newSegmentDownloader(engine.DownloaderOptions{
 			BaseURL:             videoResolved,
 			OutputFile:          result.VideoPath,
@@ -452,12 +454,14 @@ func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 			SegmentWorkers:      job.Config.SegmentWorkers,
 			PoToken:             videoPoToken,
 			IsOnline:            isOnline,
-			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.VideoFormat, videoResolved, solver, vodRefreshMinter(potProvider), "VOD video"),
+			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.VideoFormat, result.VideoLink, solver, vodRefreshMinter(potProvider), "VOD video"),
 			Logger:              newScopedLogger(job.Logger, "jobID", job.Job.ID, "stream", "video"),
 		})
 	}
 
 	if result.HasAudio && result.AudioPath != "" && audioResolved != "" {
+		result.AudioLink = holdLink(mediaLink{url: audioResolved, since: madeAt(videoInfo),
+			player: solvedBy(result.AudioFormat, videoInfo.PlayerURL), token: audioPoToken, tokenSince: linkNow()})
 		result.AudioDownloader = newSegmentDownloader(engine.DownloaderOptions{
 			BaseURL:             audioResolved,
 			OutputFile:          result.AudioPath,
@@ -468,7 +472,7 @@ func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 			SegmentWorkers:      job.Config.SegmentWorkers,
 			PoToken:             audioPoToken,
 			IsOnline:            isOnline,
-			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.AudioFormat, audioResolved, solver, vodRefreshMinter(potProvider), "VOD audio"),
+			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.AudioFormat, result.AudioLink, solver, vodRefreshMinter(potProvider), "VOD audio"),
 			Logger:              newScopedLogger(job.Logger, "jobID", job.Job.ID, "stream", "audio"),
 		})
 	}
@@ -497,9 +501,11 @@ func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 				"jobID", job.Job.ID, "tokenLength", len(tok), "itBytes", itBytesAttr(tok, st.mint.binding))
 			if videoNeedsPot && result.VideoDownloader != nil {
 				result.VideoDownloader.SetPoToken(tok)
+				result.VideoLink.renew(mediaLink{token: tok, tokenSince: linkNow()})
 			}
 			if audioNeedsPot && result.AudioDownloader != nil {
 				result.AudioDownloader.SetPoToken(tok)
+				result.AudioLink.renew(mediaLink{token: tok, tokenSince: linkNow()})
 			}
 		}
 	}

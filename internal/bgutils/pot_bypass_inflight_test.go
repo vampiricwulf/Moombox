@@ -143,10 +143,10 @@ func TestAPairOfRefusalsLeavesNoRefusedToken(t *testing.T) {
 		}
 		expect("the token of both links", ask(ctx, t, pp, "ACCOUNT", false), "token-1")
 
-		pp.LinkRefused()
+		reportLink(pp)
 		video := ask(ctx, t, pp, "ACCOUNT", true)
 		synctest.Wait()
-		pp.LinkRefused()
+		reportLink(pp)
 		audio := ask(ctx, t, pp, "ACCOUNT", true)
 		synctest.Wait()
 		close(release)

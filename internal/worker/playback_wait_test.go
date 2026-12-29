@@ -703,7 +703,7 @@ func TestRefreshGvsCredentialsWaitsWithinItsBudget(t *testing.T) {
 							t.Errorf("refreshGvsCredentials panicked: %v", p)
 						}
 					}()
-					gotURL, gotToken = refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, nil, fake, "vd-123", "manifestless DASH audio")
+					gotURL, gotToken = refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, &linkHolder{}, fake, "vd-123", "manifestless DASH audio")
 					returnedAt = time.Since(start)
 				}()
 				<-done

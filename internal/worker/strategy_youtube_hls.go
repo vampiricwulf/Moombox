@@ -87,8 +87,9 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 		}
 		videoInfo, hlsURL, decrypted = cf, cf.HlsManifestURL, cf.HlsManifestURL
 	}
+	player := "" // that solved something in the URL
 	if decrypted != hlsURL {
-		hlsURL = decrypted
+		hlsURL, player = decrypted, videoInfo.HlsPlayerURL()
 		job.Logger.Debug("[Cipher] decrypted n-param in HLS manifest URL")
 	}
 
@@ -133,6 +134,9 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 		}
 	}
 
+	// Every playlist of this master, and each segment, is the same link to YouTube.
+	link := mediaLink{url: hlsURL, since: madeAt(videoInfo), player: player, token: hlsPoToken, tokenSince: linkNow()}
+
 	// Step 1: Fetch the HLS master playlist
 	job.Logger.Info("fetching HLS master playlist")
 	manifestData, statusCode, err := fetchURL(ctx, hlsURL)
@@ -140,7 +144,7 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 		return nil, fmt.Errorf("fetch HLS manifest: %w", err)
 	}
 	if statusCode == http.StatusForbidden || statusCode == http.StatusGone {
-		reportRefusedLink(job, potProvider, fmt.Sprintf("the HLS master playlist (HTTP %d)", statusCode))
+		reportRefusedLink(job, link, potProvider, fmt.Sprintf("the HLS master playlist (HTTP %d)", statusCode))
 	}
 	if statusCode != http.StatusOK {
 		return nil, fmt.Errorf("failed to fetch HLS manifest: HTTP %d", statusCode)
@@ -180,7 +184,7 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	// the PO token, status check and 403 hook every one of them shares.
 	// Reuses hlsPoToken from the master-URL step above; no need to mint
 	// twice.
-	newHlsDownloader := func(playlistURL, outputFile, stream string, startSeq int) *engine.SegmentDownloader {
+	newHlsDownloader := func(playlistURL, outputFile, stream string, startSeq int) (*engine.SegmentDownloader, *linkHolder) {
 		if hlsPoToken != "" {
 			playlistURL = strings.TrimRight(playlistURL, "/") + "/pot/" + hlsPoToken
 			what := "variant"
@@ -208,6 +212,7 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 				return observeYouTubeStatusProbe(job, info, err)
 			},
 		})
+		held := holdLink(link)
 		// Wire OnCipherFailure for HLS so a 403 burst invalidates POT /
 		// visitor data / cipher caches. The playlist URL has POT in its path
 		// so we can't hot-swap it mid-loop; return "" and let the next
@@ -221,13 +226,11 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 				tag = "HLS audio"
 			}
 			d.OnCipherFailure = func() string {
-				if !liveLinkOver(job, d, tag) {
-					invalidate403Caches(job, videoInfo.HlsPlayerURL(), players, potProvider, tag)
-				}
+				invalidate403Caches(job, held.refused(d), players, potProvider, tag)
 				return ""
 			}
 		}
-		return d
+		return d, held
 	}
 
 	result := &DownloadResult{
@@ -251,7 +254,7 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 			result.AdvertisedAudio = true
 			result.AudioItag = hlsItagOf(rendition.URI)
 			result.AudioPath = filepath.Join(job.StagingDir, hlsAudioFile)
-			result.AudioDownloader = newHlsDownloader(rendition.URI, result.AudioPath, "audio", job.AudioStartSeq)
+			result.AudioDownloader, result.AudioLink = newHlsDownloader(rendition.URI, result.AudioPath, "audio", job.AudioStartSeq)
 			noteAdvertisedAudio(result)
 			if err := waitForPlayback(ctx, job, videoInfo, videoInfo.HlsManifestAvailableAt, videoInfo.HlsManifestSource, "HLS"); err != nil {
 				return nil, fmt.Errorf("HLS: waiting out the pre-roll ad: %w", err)
@@ -316,12 +319,12 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 		}
 		videoStart, audioStart = levelFreshHlsPair(job, result.VideoPath, filepath.Join(job.StagingDir, hlsAudioFile), videoStart, audioStart)
 	}
-	result.VideoDownloader = newHlsDownloader(bestVariant.URL, result.VideoPath, "video", videoStart)
+	result.VideoDownloader, result.VideoLink = newHlsDownloader(bestVariant.URL, result.VideoPath, "video", videoStart)
 	if audioRendition != nil {
 		result.HasAudio = true
 		result.AudioItag = hlsItagOf(audioRendition.URI)
 		result.AudioPath = filepath.Join(job.StagingDir, hlsAudioFile)
-		result.AudioDownloader = newHlsDownloader(audioRendition.URI, result.AudioPath, "audio", audioStart)
+		result.AudioDownloader, result.AudioLink = newHlsDownloader(audioRendition.URI, result.AudioPath, "audio", audioStart)
 	}
 
 	// Kept beside the staged files for a finalize that has no result (a

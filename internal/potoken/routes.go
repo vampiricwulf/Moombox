@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 )
 
@@ -47,34 +48,48 @@ func (e *routeError) Error() string {
 	return fmt.Sprintf("no integrity token by %s: %v", e.route, e.why)
 }
 
-// takeRoute makes r the current route, if it is not. It stays that until it gives no
-// integrity token itself, or a refused link puts it in doubt. The caller holds m.mu.
-func (m *Maker) takeRoute(r route) {
-	if r != m.route {
-		m.route, m.changed = r, m.now()
-	}
+// origin is where a token comes from.
+type origin struct {
+	route route // by which its integrity token came
+	made  time.Time
 }
 
-// routeInDoubt reports whether a link that was refused just now speaks against the current
-// route. YouTube may have closed that, and then many links are refused one after the other.
-// The first of them has to lead to the other route, and none of the rest may lead back. So
-// there are three conditions:
+// remembered is how long the maker knows where a token comes from. Others keep tokens for up
+// to six hours before they go into a link, and it takes ten minutes at most until YouTube
+// has judged them there.
+const remembered = 6*time.Hour + 15*time.Minute
+
+// remember notes where a token comes from, and forgets those that nobody can report any
+// more. The caller holds m.mu.
+func (m *Maker) remember(token string, r route) {
+	maps.DeleteFunc(m.tokens, func(_ string, o origin) bool { return m.age(o.made) > remembered })
+	m.tokens[token] = origin{r, m.now()}
+}
+
+// speaksAgainstRoute reports whether a link that was refused just now speaks against the
+// current route. YouTube may have closed that, and then many links are refused one after the
+// other. The first of them has to lead to the other route, and none of the rest may lead
+// back. So what counts is the token that the link carried:
 //
-//   - The last token by the current route was handed out within the last 10 minutes. A link
-//     that has served for longer has had its token accepted, and has come to its own end.
-//   - None by the other route was handed out within the last minute. YouTube looks at the
-//     token of a link when the link is about 45 s old, so the refusal can be about that one.
-//   - The route has not changed within the last 30 s. YouTube can also refuse all links
-//     within a few seconds, however old they are, and then the second refusal comes right
-//     after the change. In a model with ten links that are refused within 5 s, 88 % of the
-//     cases lead back without this condition, with 15 more refused links and 86 s until all
-//     are good. With it none does, and that takes 4 s.
+//   - It came by the current route. One by the other route says nothing about this one,
+//     however late its link is refused, and GenerateIT also makes tokens when it only stands
+//     in for att/log. Nor does a token count that the maker does not know. It is from before
+//     Moombox was started.
+//   - The link is at least 30 s old. YouTube looks at the token when the link is about 45 s
+//     old, and from then on with every request. A younger link was refused for something
+//     else, and on an older one a new token is judged at once.
+//   - The link has had it for 10 minutes at most. After that it had been accepted, and it is
+//     the link that has come to its end.
+//
+// YouTube can also refuse all links at once, however old they are. Those that have had their
+// token for longer get one more by the closed route then, and that one counts.
 //
 // The caller holds m.mu.
-func (m *Maker) routeInDoubt() bool {
-	return m.age(m.given[m.route]) <= 10*time.Minute &&
-		m.age(m.given[m.route.other()]) > time.Minute &&
-		m.age(m.changed) > 30*time.Second
+func (m *Maker) speaksAgainstRoute(token string, since, linkSince time.Time) bool {
+	o, known := m.tokens[token]
+	return known && o.route == m.route &&
+		m.age(linkSince) >= 30*time.Second &&
+		m.age(since) <= 10*time.Minute
 }
 
 // canTake reports whether a route can be taken with this data. att/log wants YouTube's own

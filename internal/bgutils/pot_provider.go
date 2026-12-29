@@ -68,10 +68,9 @@ type PotProvider struct {
 	// mu guards the fields up to the counters. It is never held while the maker
 	// or the listener is called: a maker that takes its time must not hold up a
 	// caller whose token is finished.
-	mu            sync.Mutex
-	sessionCache  map[string]*SessionData
-	lastHandedOut time.Time // when a token was last handed out of sessionCache
-	inflight      map[string]*inflightEntry
+	mu           sync.Mutex
+	sessionCache map[string]*SessionData
+	inflight     map[string]*inflightEntry
 	// cacheGen counts the moments that outdate a mint under way: every
 	// LinkRefused, InvalidateCaches and InvalidateIntegrityTokens, and the start
 	// of every bypassCache mint. A mint that began before one of them is still
@@ -161,7 +160,6 @@ func (pp *PotProvider) GeneratePoToken(ctx context.Context, contentBinding strin
 
 	// Check session cache (unless bypassing)
 	if session, ok := pp.sessionCache[contentBinding]; ok && !bypassCache {
-		pp.lastHandedOut = time.Now()
 		pp.mu.Unlock()
 		pp.sessionHits.Add(1)
 		pp.logger.Debug("[PotProvider] session cache hit", "bindingLength", len(contentBinding))
@@ -324,20 +322,14 @@ func (pp *PotProvider) awaitMint(ctx context.Context, entry *inflightEntry) (ses
 	}
 }
 
-// LinkRefused tells the maker that YouTube refused a link: what the last tokens
-// were made from counts as used up. No finished token stays, for any binding: each
-// can be refused for the same reason, and could wait here for hours before it goes
-// into a link. The maker may make its tokens in another way by then, and that way
-// would get the blame. New tokens cost little: the next one needs a new BotGuard
-// run in any case, and those after it take milliseconds.
-//
-// The maker also hears when a finished token was last handed out, because it has
-// only seen that one being made.
-func (pp *PotProvider) LinkRefused() {
-	pp.mu.Lock()
-	lastHandedOut := pp.lastHandedOut
-	pp.mu.Unlock()
-	pp.maker.LinkRefused(lastHandedOut)
+// LinkRefused tells the maker that YouTube refused a link: which token that
+// carried, since when, and when the link itself began. What the last tokens were
+// made from counts as used up. No finished token stays, for any binding: each can
+// be refused for the same reason, and could wait here for hours before it goes
+// into a link. New ones cost little: the next one needs a new BotGuard run in any
+// case, and those after it take milliseconds.
+func (pp *PotProvider) LinkRefused(token string, since, linkSince time.Time) {
+	pp.maker.LinkRefused(token, since, linkSince)
 	pp.dropFinished()
 }
 

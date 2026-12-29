@@ -87,10 +87,10 @@ func (m sidecarMaker) Mint(ctx context.Context, binding string, fresh bool) (str
 	}
 	return m.sc.GeneratePlayerPoToken(ctx, binding, "")
 }
-func (m sidecarMaker) LinkRefused(time.Time) { m.Drop() }
-func (m sidecarMaker) Drop()                 { _ = m.sc.InvalidateIT(context.Background()) }
-func (m sidecarMaker) HoldsMinter() bool     { return false }
-func (m sidecarMaker) CanStart() bool        { return m.sc.IsHealthy() }
+func (m sidecarMaker) LinkRefused(string, time.Time, time.Time) { m.Drop() }
+func (m sidecarMaker) Drop()                                    { _ = m.sc.InvalidateIT(context.Background()) }
+func (m sidecarMaker) HoldsMinter() bool                        { return false }
+func (m sidecarMaker) CanStart() bool                           { return m.sc.IsHealthy() }
 
 // TestLivePortEndToEnd runs real jobs through a download worker wired as
 // cmd/moombox wires it (sidecar, PO tokens, the composite solver), in a temp

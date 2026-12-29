@@ -159,6 +159,11 @@ type VideoInfo struct {
 	DashManifestPlayerURL string `json:"dashManifestPlayerUrl,omitempty"`
 	HlsManifestPlayerURL  string `json:"hlsManifestPlayerUrl,omitempty"`
 
+	// ExtractedAt is when the extraction was over: since when there have been its
+	// URLs. Zero for an answer that is no whole extraction (finishExtraction).
+	// Never serialised.
+	ExtractedAt time.Time `json:"-"`
+
 	// DashManifestAvailableAt / HlsManifestAvailableAt are Format.AvailableAt
 	// for the manifest URL of the same kind: the pre-roll wait of the response
 	// that served it, which moves with the URL (and its source) wherever the
