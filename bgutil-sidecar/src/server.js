@@ -23,6 +23,17 @@ import { playersLoaded, solveCipher, startSweepTimer } from "./cipher.js";
 import { extractYtcfg, extractHomepageChallenge } from "./homepage.js";
 
 // ---------------------------------------------------------------------------
+// The time zone BotGuard is shown. One at zero offset from UTC spoils the
+// token: googlevideo refused most of those minted in UTC, which a container
+// with no TZ runs in, and Europe/London in winter and Africa/Abidjan gave the
+// same kind. So every host gets this one, whose offset is zero in no season,
+// rather than its own where that happens to work. Nothing else reads it: this
+// process shows no time to anyone. Node applies a TZ set at run time to Date
+// and Intl alike. Measurements: docs/spec/platform-services.md, Sidecar JS.
+// ---------------------------------------------------------------------------
+process.env.TZ = "America/New_York";
+
+// ---------------------------------------------------------------------------
 // One-time DOM bootstrap. Must run before any module that inspects globalThis
 // for a window/document. bgutils-js itself reads globalThis at create() time
 // (via its `globalObject` arg), but JSDOM's own internals (mutationobserver,
@@ -52,11 +63,18 @@ export function installDomGlobals() {
         location: dom.window.location,
         origin: dom.window.origin,
     });
+    // Defined whether or not there is one already: since v21 Node has a
+    // navigator of its own (a getter with no setter, so assigning throws).
+    // bgutil's setup, which this one follows, defines JSDOM's only where there
+    // is none (session_manager.ts:222-224 at 26475e9); that left BotGuard
+    // reading Node's, and googlevideo refused most of the tokens minted so.
+    Object.defineProperty(globalThis, "navigator", {
+        value: dom.window.navigator,
+        configurable: true,
+        writable: true,
+    });
 }
 installDomGlobals();
-if (!Reflect.has(globalThis, "navigator")) {
-    Object.defineProperty(globalThis, "navigator", { value: dom.window.navigator });
-}
 
 // ---------------------------------------------------------------------------
 // Constants. REQUEST_KEY is the long-stable API key YouTube uses for the WAA
