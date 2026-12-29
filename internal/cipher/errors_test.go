@@ -1,7 +1,6 @@
 package cipher
 
 import (
-	"context"
 	"errors"
 	"testing"
 )
@@ -13,8 +12,6 @@ func TestCipherSentinelsAreDistinct(t *testing.T) {
 	all := []error{
 		ErrExtractorMismatch,
 		ErrPlayerJSFetch,
-		ErrSigDecrypt,
-		ErrNDecrypt,
 		ErrInputRequired,
 	}
 	for i, a := range all {
@@ -26,20 +23,5 @@ func TestCipherSentinelsAreDistinct(t *testing.T) {
 				t.Errorf("sentinel aliasing: %v should not match %v", a, b)
 			}
 		}
-	}
-}
-
-// TestDecryptSignatureMissingPlayerURL covers the empty-input branch
-// at decrypt.go — must wrap ErrInputRequired so callers can match.
-func TestDecryptSignatureMissingPlayerURL(t *testing.T) {
-	s := &GojaResolver{}
-	_, err := s.DecryptSignature(context.Background(), SignatureRequest{
-		PlayerURL: "",
-	})
-	if err == nil {
-		t.Fatal("DecryptSignature with empty URL: want error, got nil")
-	}
-	if !errors.Is(err, ErrInputRequired) {
-		t.Errorf("want errors.Is(err, ErrInputRequired), got %v", err)
 	}
 }

@@ -133,11 +133,11 @@ func TestLivePortEndToEnd(t *testing.T) {
 		pot := bgutils.NewPotProvider(&bgutils.BgConfig{}, log)
 		pot.SetSidecar(sc)
 		yt := youtube.NewService(jar, log)
-		yt.PlayerAPI.SetCipherSolver(goja)
+		yt.PlayerAPI.SetPlayers(goja)
 		yt.PlayerAPI.SetJSChallengeSolvable(routed.ChallengesSolvable)
 		yt.PlayerAPI.SetPotProvider(pot)
 
-		w := NewDownloadWorker(db, yt, cfg, log, &DownloadWorkerDeps{CipherSolver: goja, RoutedCipherSolver: routed, PotProvider: pot})
+		w := NewDownloadWorker(db, yt, cfg, log, &DownloadWorkerDeps{Solver: routed, Players: goja, PotProvider: pot})
 		w.SetArchiveSlotsResolver(func(string) int { return cfg.Monitors.ArchiveSlots })
 		wctx, stop := context.WithCancel(ctx)
 		done := make(chan struct{})

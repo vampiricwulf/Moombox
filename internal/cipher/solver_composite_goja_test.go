@@ -39,41 +39,37 @@ func sigCountingGoja(t *testing.T, id string, answer func(string) (string, error
 }
 
 // TestRoutedResolveURLAsksGojaOncePerSignature: RoutedResolveURL leaves the
-// signature to the routed solver, which asks goja itself. A signature the
-// sidecar fails costs goja one ask whether goja answers it or not; it used to
-// cost two when goja failed too, once in the composite's place and once in
-// RoutedResolveURL's own (gojaSig).
+// signature to its solver, and the composite asks goja itself. A signature the
+// sidecar fails costs goja one ask, whether goja answers it or not.
 //
-// Mutants: RoutedResolveURL asking the goja resolver again after the routed
-// failure (two asks in the second row); the composite not asking goja (no
-// answer in the first).
+// Mutants: RoutedResolveURL asking its solver again after a failure (two asks
+// in the second row); the composite not asking goja (no answer in the first).
 func TestRoutedResolveURLAsksGojaOncePerSignature(t *testing.T) {
 	req := ResolveURLRequest{PlayerURL: nTestPlayerURL, StreamURL: "https://example.com/videoplayback", EncryptedSignature: "ABC", SignatureKey: "sig"}
 	side := &staticSolver{sigErr: fmt.Errorf("%w: ejs solve sig: no solutions", ErrPlayerJSStale)}
 
 	g, asked := sigCountingGoja(t, "cb017549", func(string) (string, error) { return "goja-sig", nil })
-	res, err := RoutedResolveURL(context.Background(), newCompositeSolverWith(side, g), g, req)
+	res, err := RoutedResolveURL(context.Background(), newCompositeSolverWith(side, g), req)
 	if err != nil || res.URL != "https://example.com/videoplayback?sig=goja-sig" || asked.Load() != 1 {
 		t.Errorf("goja answering: URL %v, err %v, goja asked %d times; want goja's signature from one ask", res, err, asked.Load())
 	}
 
 	g, asked = sigCountingGoja(t, "cb017549", func(string) (string, error) { return "", errors.New("goja: no solutions") })
-	_, err = RoutedResolveURL(context.Background(), newCompositeSolverWith(side, g), g, req)
+	_, err = RoutedResolveURL(context.Background(), newCompositeSolverWith(side, g), req)
 	if !errors.Is(err, ErrPlayerJSStale) || asked.Load() != 1 {
 		t.Errorf("goja failing too: err %v, goja asked %d times; want ErrPlayerJSStale after one ask", err, asked.Load())
 	}
 }
 
-// TestRoutedNAsksGojaOncePerChallenge: an n goes to the routed solver alone,
-// which asks goja itself, last. A challenge the sidecar fails costs goja one
-// ask at both entry points, whether goja answers or not; it used to cost two
-// when goja failed or answered with no answer, once in the composite and once
-// in solveN's own compile. A sidecar answer that is no answer (the exception
-// sentinel) goes on to goja inside the composite, once.
+// TestRoutedNAsksGojaOncePerChallenge: an n goes to the solver alone, and the
+// composite asks goja itself, last. A challenge the sidecar fails costs goja
+// one ask at both entry points, whether goja answers or not. A sidecar answer
+// that is no answer (the exception sentinel) goes on to goja inside the
+// composite, once.
 //
-// Mutants: solveN asking the goja resolver again after a routed failure (two
-// asks in the failing rows); the composite not checking the sidecar's answer
-// (the sentinel row installs it, goja never asked); the composite not
+// Mutants: solveN asking its solver again after a failure (two asks in the
+// failing rows); the composite not checking the sidecar's answer (the sentinel
+// row installs it, goja never asked); neither the composite nor solveN
 // checking goja's (the sentinel-from-goja row resolves).
 func TestRoutedNAsksGojaOncePerChallenge(t *testing.T) {
 	stale := fmt.Errorf("%w: ejs solve n: no solutions", ErrPlayerJSStale)
@@ -91,13 +87,13 @@ func TestRoutedNAsksGojaOncePerChallenge(t *testing.T) {
 	} {
 		for _, entry := range []struct {
 			name string
-			call func(Solver, *GojaResolver) (string, error)
+			call func(Solver) (string, error)
 		}{
-			{"RoutedDecryptNInURL", func(r Solver, g *GojaResolver) (string, error) {
-				return RoutedDecryptNInURL(context.Background(), r, g, nTestPlayerURL, "https://example.com/videoplayback?n="+nChallenge)
+			{"RoutedDecryptNInURL", func(r Solver) (string, error) {
+				return RoutedDecryptNInURL(context.Background(), r, nTestPlayerURL, "https://example.com/videoplayback?n="+nChallenge)
 			}},
-			{"RoutedResolveURL", func(r Solver, g *GojaResolver) (string, error) {
-				res, err := RoutedResolveURL(context.Background(), r, g, ResolveURLRequest{PlayerURL: nTestPlayerURL, StreamURL: "https://example.com/videoplayback?n=" + nChallenge})
+			{"RoutedResolveURL", func(r Solver) (string, error) {
+				res, err := RoutedResolveURL(context.Background(), r, ResolveURLRequest{PlayerURL: nTestPlayerURL, StreamURL: "https://example.com/videoplayback?n=" + nChallenge})
 				if res == nil {
 					return "", err
 				}
@@ -109,7 +105,7 @@ func TestRoutedNAsksGojaOncePerChallenge(t *testing.T) {
 				asked.Add(1)
 				return tc.goja(s)
 			})
-			got, err := entry.call(newCompositeSolverWith(tc.side, g), g)
+			got, err := entry.call(newCompositeSolverWith(tc.side, g))
 			switch {
 			case asked.Load() != 1:
 				t.Errorf("%s, %s: goja asked %d times, want once", tc.name, entry.name, asked.Load())

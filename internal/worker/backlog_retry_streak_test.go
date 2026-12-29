@@ -63,7 +63,7 @@ func TestBacklogRetryStreakEndsWithTheRun(t *testing.T) {
 		ffmpegPath, _ := requireFFmpegTools(t)
 		w, db := testWorkerSetup(t)
 		w.orchestrator.SetFfmpegPath(ffmpegPath)
-		w.orchestrator.routedCipher = stubCipherSolver{}
+		w.orchestrator.solver = stubCipherSolver{}
 		diskFullVodJob(t, db, "streak_done", 1)
 		startStreak(t, w, db, "streak_done")
 

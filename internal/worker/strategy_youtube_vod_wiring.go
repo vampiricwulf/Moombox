@@ -237,12 +237,12 @@ func (st *vodRefreshState) handOut(info *youtube.VideoInfo, f *youtube.Format, u
 // stream's vodRefreshState, which the token fallback steps from. The GVS
 // binding is resolved once, here, for the reason refreshGvsCredentials' doc
 // gives.
-func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, served youtube.Format, servedURL string, routedSolver cipher.Solver, cipherSolver *cipher.GojaResolver, potProvider gvsTokenMinter, tag string) func() (string, string) {
+func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, served youtube.Format, servedURL string, solver cipher.Solver, potProvider gvsTokenMinter, tag string) func() (string, string) {
 	binding, _ := gvsBinding(job, videoInfo)
 	st := newVodRefreshState(videoInfo, served, servedURL)
 	st.bindingGuessed = videoInfo != nil && videoInfo.GvsBindingGuessed
 	return func() (string, string) {
-		return refreshVodURL(ctx, job, videoInfo.PlayerURL, st, routedSolver, cipherSolver, potProvider, binding, tag)
+		return refreshVodURL(ctx, job, videoInfo.PlayerURL, st, solver, potProvider, binding, tag)
 	}
 }
 
@@ -339,7 +339,7 @@ func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.Vide
 // — an empty URL keeps the current one, an empty token the current token, and
 // the chunk's 403 then stands. st is the stream's state (vodURLRefresh), held
 // locked throughout.
-func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *vodRefreshState, routedSolver cipher.Solver, cipherSolver *cipher.GojaResolver, potProvider gvsTokenMinter, binding, tag string) (baseURL, poToken string) {
+func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *vodRefreshState, solver cipher.Solver, potProvider gvsTokenMinter, binding, tag string) (baseURL, poToken string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	refreshCtx, cancel := context.WithTimeout(ctx, credentialRefreshTimeoutFor(job.Config))
@@ -499,7 +499,7 @@ func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *v
 	if fresh.PlayerURL != "" {
 		playerURL = fresh.PlayerURL
 	}
-	resolved, err := resolveFormatURL(refreshCtx, f, routedSolver, cipherSolver, playerURL, job.Logger)
+	resolved, err := resolveFormatURL(refreshCtx, f, solver, playerURL, job.Logger)
 	if err != nil {
 		job.Logger.Warn("[POT] VOD URL refresh: URL re-resolve failed — keeping the current URL",
 			"jobID", job.Job.ID, "tag", tag, "itag", f.Itag, "err", err)

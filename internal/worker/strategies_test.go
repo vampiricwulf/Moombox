@@ -214,11 +214,10 @@ func TestRefreshGvsCredentialsDegradesWithoutAToken(t *testing.T) {
 			if token != "" {
 				t.Errorf("token = %q, want empty", token)
 			}
-			// No cipher solver is wired (routedSolver and cipherSolver both
-			// nil), so the URL half is also expected to come back empty here —
-			// this asserts the degrade path never panics and never fabricates
-			// a value, not that URL resolution specifically failed for this
-			// reason.
+			// No cipher solver is wired, so the URL half is also expected to
+			// come back empty here — this asserts the degrade path never
+			// panics and never fabricates a value, not that URL resolution
+			// specifically failed for this reason.
 			if baseURL != "" {
 				t.Errorf("baseURL = %q, want empty (no cipher solver wired)", baseURL)
 			}
@@ -255,16 +254,15 @@ func TestCredentialRefreshTimeoutFor(t *testing.T) {
 }
 
 // TestRefreshGvsCredentialsSkipsURLHalfWithoutSolver pins the gating fix:
-// with no cipher solver wired, resolveFormatURLByItag can only fail
-// (RoutedResolveURL requires a solver even for solver-less passthrough), so
-// refreshGvsCredentials must skip the whole URL half — including the
-// player-response re-fetch that exists solely to feed it — rather than
-// attempting and warning about work that cannot succeed on every single
-// refresh. The re-fetch is counted (refreshVideoInfo): with the gate gone it
-// runs once. This used to be a two-second bound on the call, from when the
-// re-fetch would have gone to the network; it no longer reaches one, so the
-// bound passed with the gate removed, and failed a correct run that was
-// descheduled for two seconds.
+// with no cipher solver wired, resolveFormatURLByItag fails for every URL that
+// carries a signature or an n, so refreshGvsCredentials must skip the whole
+// URL half — including the player-response re-fetch that exists solely to
+// feed it — rather than attempting and warning about work that cannot succeed
+// on every single refresh. The re-fetch is counted (refreshVideoInfo): with
+// the gate gone it runs once. This used to be a two-second bound on the call,
+// from when the re-fetch would have gone to the network; it no longer reaches
+// one, so the bound passed with the gate removed, and failed a correct run
+// that was descheduled for two seconds.
 //
 // Mutant: the URL half's solver gate dropped (the re-fetch runs).
 func TestRefreshGvsCredentialsSkipsURLHalfWithoutSolver(t *testing.T) {

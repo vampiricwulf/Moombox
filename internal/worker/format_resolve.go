@@ -55,8 +55,7 @@ func resolveFormatURLByItag(
 	ctx context.Context,
 	formats []youtube.Format,
 	itag int,
-	routed cipher.Solver,
-	goja *cipher.GojaResolver,
+	solver cipher.Solver,
 	playerURL string,
 	logger interface {
 		Warn(msg string, args ...any)
@@ -67,7 +66,7 @@ func resolveFormatURLByItag(
 			continue
 		}
 		f := &formats[i]
-		if f.EncryptedSig != "" && routed == nil && goja == nil {
+		if f.EncryptedSig != "" && solver == nil {
 			if _, loaded := cipherMissingWarnedURLs.LoadOrStore(playerURL, struct{}{}); !loaded {
 				warnLog(logger, "[Cipher] format requires sig decryption but no cipher solver is wired",
 					"playerURL", playerURL, "itag", itag)
@@ -75,7 +74,7 @@ func resolveFormatURLByItag(
 			return "", fmt.Errorf("cipher: format %d requires sig but no solver wired: %w", itag, cipher.ErrSidecarUnavailable)
 		}
 		// Solved by the player the format's own client was asked on.
-		return cipher.ResolveFormatURL(ctx, routed, goja, f.SolverPlayerURL(playerURL), cipher.ResolveFormatRequest{
+		return cipher.ResolveFormatURL(ctx, solver, f.SolverPlayerURL(playerURL), cipher.ResolveFormatRequest{
 			URL:          f.URL,
 			EncryptedSig: f.EncryptedSig,
 			SigKey:       f.SigKey,
@@ -101,6 +100,10 @@ func resolveFormatURLByItag(
 // orchestrator's challenge-free fallback acts on (setupWithFallback): the
 // live HLS playlist for a capture still on air, the formats that need no
 // player JS for a post-live one.
+//
+// Once ctx has ended, any failure comes back at once. The setup is over then,
+// and a format that needs nothing solved would have it succeed all the same,
+// with a stand-in that the whole capture is made of.
 func resolveManifestlessStream(
 	ctx context.Context,
 	formatPool []youtube.Format,
@@ -112,8 +115,7 @@ func resolveManifestlessStream(
 	qualityPref string,
 	prefer60fps bool,
 	preferHDR bool,
-	routed cipher.Solver,
-	goja *cipher.GojaResolver,
+	solver cipher.Solver,
 	playerURL string,
 	excluded map[int]bool,
 	logger interface {
@@ -121,11 +123,11 @@ func resolveManifestlessStream(
 		Info(msg string, args ...any)
 	},
 ) (string, *DashStreamInfo, error) {
-	resolved, err := resolveFormatURLByItag(ctx, formatPool, chosen.Itag, routed, goja, playerURL, logger)
+	resolved, err := resolveFormatURLByItag(ctx, formatPool, chosen.Itag, solver, playerURL, logger)
 	if err == nil {
 		return resolved, nil, nil
 	}
-	if f := formatByItag(formatPool, chosen.Itag); systemicResolveFailure(err, f, playerURL) {
+	if f := formatByItag(formatPool, chosen.Itag); ctx.Err() != nil || systemicResolveFailure(err, f, playerURL) {
 		return "", nil, fmt.Errorf("itag %d: %w", chosen.Itag, markChallengeFailure(err, f, playerURL))
 	}
 
@@ -153,7 +155,7 @@ func resolveManifestlessStream(
 		return "", nil, fmt.Errorf("re-selection produced no candidate after excluding itag %d: %w", chosen.Itag, err)
 	}
 
-	resolved, err = resolveFormatURLByItag(ctx, formatPool, retry.Itag, routed, goja, playerURL, logger)
+	resolved, err = resolveFormatURLByItag(ctx, formatPool, retry.Itag, solver, playerURL, logger)
 	if err != nil {
 		return "", nil, fmt.Errorf("re-selection itag %d also failed to resolve: %w", retry.Itag, markChallengeFailure(err, formatByItag(formatPool, retry.Itag), playerURL))
 	}
@@ -166,8 +168,7 @@ func resolveManifestlessStream(
 func resolveFormatURL(
 	ctx context.Context,
 	f *youtube.Format,
-	routed cipher.Solver,
-	goja *cipher.GojaResolver,
+	solver cipher.Solver,
 	playerURL string,
 	logger interface {
 		Warn(msg string, args ...any)
@@ -176,14 +177,14 @@ func resolveFormatURL(
 	if f == nil {
 		return "", fmt.Errorf("resolve format URL: nil format")
 	}
-	if f.EncryptedSig != "" && routed == nil && goja == nil {
+	if f.EncryptedSig != "" && solver == nil {
 		if _, loaded := cipherMissingWarnedURLs.LoadOrStore(playerURL, struct{}{}); !loaded {
 			warnLog(logger, "[Cipher] format requires sig decryption but no cipher solver is wired",
 				"playerURL", playerURL, "itag", f.Itag)
 		}
 		return "", fmt.Errorf("cipher: format %d requires sig but no solver wired: %w", f.Itag, cipher.ErrSidecarUnavailable)
 	}
-	return cipher.ResolveFormatURL(ctx, routed, goja, f.SolverPlayerURL(playerURL), cipher.ResolveFormatRequest{
+	return cipher.ResolveFormatURL(ctx, solver, f.SolverPlayerURL(playerURL), cipher.ResolveFormatRequest{
 		URL:          f.URL,
 		EncryptedSig: f.EncryptedSig,
 		SigKey:       f.SigKey,

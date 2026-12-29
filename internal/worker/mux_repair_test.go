@@ -978,7 +978,7 @@ func TestBacklogRepairWithoutSpaceGoesBackToQueued(t *testing.T) {
 	srv := serveWholeFile(t, buf.Bytes())
 
 	w, db := testWorkerSetup(t)
-	w.orchestrator.routedCipher = stubCipherSolver{}
+	w.orchestrator.solver = stubCipherSolver{}
 	w.processStreamFn = func(context.Context, *database.Job) (*StreamProcessResult, error) {
 		return &StreamProcessResult{ShouldDownload: true, IsVod: true,
 			VideoInfo: vodInfoAt(srv.URL, time.Now().Add(6*time.Hour).Unix(), buf.Len())}, nil

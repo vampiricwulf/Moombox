@@ -19,18 +19,15 @@ import (
 //
 // Audit reports/worker.md F49/Q9.
 type StrategyDeps struct {
-	// CipherSolver is the legacy *cipher.GojaResolver.  Kept for
-	// GetSts, InvalidateSolver, and any goja-internal operations that
-	// the cipher.Solver interface doesn't expose.  Sig/n-param URL
-	// decryption should use RoutedCipherSolver instead.
-	CipherSolver *cipher.GojaResolver
+	// Solver answers the signatures and n challenges of the stream URLs, for
+	// every strategy. It alone decides who is asked, and in which order. With
+	// none, only a URL that carries neither can be resolved.
+	Solver cipher.Solver
 
-	// RoutedCipherSolver is the composite cipher.Solver (sidecar
-	// primary, goja last), the one place that decides the solve order.
-	// Every strategy calls it for sig and n-param decryption; a signature
-	// is asked of it alone (cipher.RoutedResolveURL). nil falls back to
-	// CipherSolver directly (pre-sidecar behaviour).
-	RoutedCipherSolver cipher.Solver
+	// Players keeps the files of YouTube's players, and what was made from
+	// them. A strategy needs it for one thing: to drop those of the player
+	// whose URLs are refused (invalidate403Caches).
+	Players *cipher.GojaResolver
 
 	// PotProvider mints PO tokens for GVS (Google Video Server) requests.
 	// All YouTube strategies use it when non-nil.
@@ -219,19 +216,19 @@ func (manifestlessDashStrategyT) Kind() string { return "manifestless_dash" }
 func (hlsStrategyT) Kind() string              { return "hls" }
 
 func (vodStrategyT) Download(ctx context.Context, job *JobContext, info *youtube.VideoInfo, deps *StrategyDeps) (*DownloadResult, error) {
-	return DownloadVod(ctx, job, info, deps.RoutedCipherSolver, deps.CipherSolver, deps.PotProvider, deps.IsOnline)
+	return DownloadVod(ctx, job, info, deps.Solver, deps.PotProvider, deps.IsOnline)
 }
 
 func (dashStrategyT) Download(ctx context.Context, job *JobContext, info *youtube.VideoInfo, deps *StrategyDeps) (*DownloadResult, error) {
-	return DownloadDash(ctx, job, info, deps.RoutedCipherSolver, deps.CipherSolver, deps.PotProvider, deps.IsOnline)
+	return DownloadDash(ctx, job, info, deps.Solver, deps.Players, deps.PotProvider, deps.IsOnline)
 }
 
 func (manifestlessDashStrategyT) Download(ctx context.Context, job *JobContext, info *youtube.VideoInfo, deps *StrategyDeps) (*DownloadResult, error) {
-	return DownloadManifestlessDash(ctx, job, info, deps.RoutedCipherSolver, deps.CipherSolver, deps.PotProvider, deps.IsOnline)
+	return DownloadManifestlessDash(ctx, job, info, deps.Solver, deps.Players, deps.PotProvider, deps.IsOnline)
 }
 
 func (hlsStrategyT) Download(ctx context.Context, job *JobContext, info *youtube.VideoInfo, deps *StrategyDeps) (*DownloadResult, error) {
-	return DownloadHls(ctx, job, info, deps.RoutedCipherSolver, deps.CipherSolver, deps.PotProvider, deps.IsOnline)
+	return DownloadHls(ctx, job, info, deps.Solver, deps.Players, deps.PotProvider, deps.IsOnline)
 }
 
 // VodStrategy / DashStrategy / ManifestlessDashStrategy / HlsStrategy
@@ -318,14 +315,14 @@ type DownloadResult struct {
 //
 // `tag` is a short label included in the log line for triage (e.g. "DASH
 // video", "DASH audio", "HLS").
-func invalidate403Caches(job *JobContext, playerURL string, cipherSolver *cipher.GojaResolver, potProvider *bgutils.PotProvider, tag string) {
+func invalidate403Caches(job *JobContext, playerURL string, players *cipher.GojaResolver, potProvider *bgutils.PotProvider, tag string) {
 	job.Logger.Warn("[Cipher] "+tag+" 403 signal — invalidating solver and POT", "jobID", job.Job.ID, "playerURL", playerURL)
 	// A job that has no player URL compiled no solver to drop; "" names
 	// none, and InvalidateSolver would only hash it into a key nothing holds
 	// (and warn that "" is no player URL). The POT and visitor-data halves
 	// below apply with or without a player.
-	if cipherSolver != nil && playerURL != "" {
-		cipherSolver.InvalidateSolver(playerURL)
+	if players != nil && playerURL != "" {
+		players.InvalidateSolver(playerURL)
 	}
 	if potProvider != nil {
 		potProvider.InvalidateCaches()
@@ -526,13 +523,13 @@ func refreshGvsCredentials(
 	job *JobContext,
 	videoInfo *youtube.VideoInfo,
 	itag int,
-	routedSolver cipher.Solver,
-	cipherSolver *cipher.GojaResolver,
+	solver cipher.Solver,
+	players *cipher.GojaResolver,
 	potProvider gvsTokenMinter,
 	binding string,
 	tag string,
 ) (baseURL string, poToken string) {
-	return renewGvsCredentials(ctx, job, videoInfo, itag, routedSolver, cipherSolver, potProvider, binding, tag, true)
+	return renewGvsCredentials(ctx, job, videoInfo, itag, solver, players, potProvider, binding, tag, true)
 }
 
 // renewGvsCredentials is refreshGvsCredentials, and the live downloaders'
@@ -551,8 +548,8 @@ func renewGvsCredentials(
 	job *JobContext,
 	videoInfo *youtube.VideoInfo,
 	itag int,
-	routedSolver cipher.Solver,
-	cipherSolver *cipher.GojaResolver,
+	solver cipher.Solver,
+	players *cipher.GojaResolver,
 	potProvider gvsTokenMinter,
 	binding string,
 	tag string,
@@ -566,7 +563,7 @@ func renewGvsCredentials(
 	defer cancel()
 
 	if recovering {
-		invalidate403Caches(job, formatByItag(videoInfo.Formats, itag).SolverPlayerURL(videoInfo.PlayerURL), cipherSolver, asPotProvider(potProvider), tag)
+		invalidate403Caches(job, formatByItag(videoInfo.Formats, itag).SolverPlayerURL(videoInfo.PlayerURL), players, asPotProvider(potProvider), tag)
 	}
 
 	// Mint FIRST — before the URL half spends any of the shared refreshCtx
@@ -601,7 +598,7 @@ func renewGvsCredentials(
 		}
 	}
 
-	if routedSolver != nil || cipherSolver != nil {
+	if solver != nil {
 		formats := videoInfo.Formats
 		playerURL := videoInfo.PlayerURL
 		waitInfo := videoInfo
@@ -650,7 +647,7 @@ func renewGvsCredentials(
 			// fetch. Skip the URL install; the token half above still ran.
 			job.Logger.Warn("[POT] credential refresh: itag now resolves to a whole-file format (VOD processing finished mid-job) — skipping URL install to avoid feeding a non-segmented URL to the &sq loop",
 				"jobID", job.Job.ID, "tag", tag, "itag", itag)
-		} else if fresh, err := resolveFormatURLByItag(refreshCtx, formats, itag, routedSolver, cipherSolver, playerURL, job.Logger); err != nil {
+		} else if fresh, err := resolveFormatURLByItag(refreshCtx, formats, itag, solver, playerURL, job.Logger); err != nil {
 			job.Logger.Warn("[POT] credential refresh: URL re-resolve failed",
 				"jobID", job.Job.ID, "tag", tag, "err", err)
 		} else if freshSource := formatSourceByItag(formats, itag); tokenClassChanged(streamSource, freshSource) {

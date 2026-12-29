@@ -118,7 +118,7 @@ func TestRefreshVodURLServesTheSameFile(t *testing.T) {
 			served := youtube.Format{Itag: 137, URL: old, ContentLength: "1000", Source: tc.served}
 
 			gotURL, gotToken := refreshVodURL(context.Background(), job, "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js",
-				newVodRefreshState(nil, served, old), stubCipherSolver{}, nil, minter, "vodpot", "VOD video")
+				newVodRefreshState(nil, served, old), stubCipherSolver{}, minter, "vodpot", "VOD video")
 			if gotURL != tc.wantURL || gotToken != tc.wantToken {
 				t.Errorf("refreshVodURL = (%q, %q), want (%q, %q)", gotURL, gotToken, tc.wantURL, tc.wantToken)
 			}
@@ -161,7 +161,7 @@ func TestRefreshVodURLKeepsTheAudioTrack(t *testing.T) {
 	job.YT = youtube.NewService(nil, &discardLogger{})
 	served := youtube.Format{Itag: 140, URL: old, ContentLength: "1000", AudioTrackID: "en.4", Source: "tv_auth"}
 	if u, tok := refreshVodURL(context.Background(), job, "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js",
-		newVodRefreshState(nil, served, old), stubCipherSolver{}, nil, nil, "vodpot", "VOD audio"); u != "" || tok != "" {
+		newVodRefreshState(nil, served, old), stubCipherSolver{}, nil, "vodpot", "VOD audio"); u != "" || tok != "" {
 		t.Errorf("refreshVodURL = (%q, %q), want nothing — only the other track's copy is served", u, tok)
 	}
 }
@@ -276,8 +276,8 @@ func TestVodDownloadersWireRefreshAndConnectivity(t *testing.T) {
 			job.YT = youtube.NewService(nil, &discardLogger{})
 			info := &youtube.VideoInfo{PlayerURL: "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js", StreamStatus: youtube.StreamVOD, Formats: srv.formats(tc.expire)}
 			res, err := VodStrategy.Download(context.Background(), job, info, &StrategyDeps{
-				RoutedCipherSolver: stubCipherSolver{},
-				IsOnline:           func() bool { return !offline.Load() },
+				Solver:   stubCipherSolver{},
+				IsOnline: func() bool { return !offline.Load() },
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -343,7 +343,7 @@ func TestVodMissingPotStreamRefreshesItsURL(t *testing.T) {
 	job.Logger = discardLogger{} // two downloaders log at once
 	info := &youtube.VideoInfo{PlayerURL: "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js", StreamStatus: youtube.StreamVOD,
 		Formats: relabel(srv.formats(1), "web_creator", youtube.AuthLevelWebCreator)}
-	res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, func() bool { return true })
+	res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, &bgutils.PotProvider{}, func() bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}

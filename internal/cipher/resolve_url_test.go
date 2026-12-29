@@ -99,7 +99,7 @@ func TestRawQueryParam(t *testing.T) {
 }
 
 func TestNParamReplacementWithEncodedChars(t *testing.T) {
-	// Simulate the n-param replacement logic used in ResolveURL and decryptNParam.
+	// Simulate the n-param replacement logic used in RoutedResolveURL and RoutedDecryptNInURL.
 	// Verify that percent-encoded n-params in URLs are correctly matched and replaced.
 	tests := []struct {
 		name    string

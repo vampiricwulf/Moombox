@@ -193,7 +193,7 @@ func TestDownloadVodComposesTheMissingPotAndChallengeFreeDegrades(t *testing.T) 
 	job, logs := reextractJob(t)
 	solver := &challengeSolver{sigErr: fmt.Errorf("%w: the sidecar is not running", cipher.ErrSidecarUnavailable)}
 
-	res, err := DownloadVod(context.Background(), job, info, solver, nil, &bgutils.PotProvider{}, nil)
+	res, err := DownloadVod(context.Background(), job, info, solver, &bgutils.PotProvider{}, nil)
 	if err != nil {
 		t.Fatalf("DownloadVod = %v, want the visionos 247 and 251", err)
 	}
@@ -265,7 +265,7 @@ func TestDownloadVodGuessedRerunKeepsTheChallengeFreeDegrade(t *testing.T) {
 	job, logs := reextractJob(t)
 	solver := &challengeSolver{n: sentinelOf}
 
-	res, err := DownloadVod(context.Background(), job, info, solver, nil, &bgutils.PotProvider{}, nil)
+	res, err := DownloadVod(context.Background(), job, info, solver, &bgutils.PotProvider{}, nil)
 	if err != nil {
 		t.Fatalf("DownloadVod = %v, want the web_creator copies under the guessed token", err)
 	}

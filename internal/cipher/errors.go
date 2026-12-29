@@ -21,16 +21,6 @@ var (
 	// player.js file. Typically transient; consumer can retry with backoff.
 	ErrPlayerJSFetch = errors.New("failed to fetch player JS")
 
-	// ErrSigDecrypt signals a JS-execution failure inside DecryptSig. The
-	// signature solver ran but produced an error or panicked. Often
-	// indicates a cipher rotation that broke the extracted solver.
-	ErrSigDecrypt = errors.New("signature decrypt failed")
-
-	// ErrNDecrypt signals a JS-execution failure inside DecryptN. The
-	// n-param solver ran but produced an error or panicked. Same family
-	// as ErrSigDecrypt; often indicates cipher rotation.
-	ErrNDecrypt = errors.New("n-parameter decrypt failed")
-
 	// ErrInputRequired signals a programmer-error: the caller passed an
 	// empty player URL or stream URL where one is required.
 	ErrInputRequired = errors.New("required cipher input is missing")
@@ -66,8 +56,9 @@ var ErrPlayerJSStale = errors.New("cipher: player JS is stale or unsupported")
 // something that is not an answer (checkNResult), or there was no player or
 // no solver to ask, or the n does not percent-decode (errNUndecodable), or
 // the answer could not be put in the challenge's place.
-// RoutedResolveURL, GojaResolver.ResolveURL (and so ResolveFormatURL) and
-// RoutedDecryptNInURL return it, wrapping the cause.
+// RoutedResolveURL (and so ResolveFormatURL) and RoutedDecryptNInURL return
+// it, wrapping the cause. An n that went unanswered because the caller's own
+// context ended is not one of these: it fails with that context's error.
 //
 // It used to be no error at all: the URL went out with its n as YouTube sent
 // it, and a Warn said "downloads may be throttled". yt-dlp dropped that

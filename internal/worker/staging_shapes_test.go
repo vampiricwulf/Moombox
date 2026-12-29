@@ -90,7 +90,7 @@ func TestWholeFileVodSetsAsideEarlierLiveCapture(t *testing.T) {
 
 	body := append([]byte("\x00\x00\x00\x18ftypdash"), make([]byte, 1000)...)
 	srv := serveWholeFile(t, body)
-	res, err := DownloadVod(context.Background(), job, wholeFileVodInfo(srv, len(body)), stubCipherSolver{}, nil, nil, nil)
+	res, err := DownloadVod(context.Background(), job, wholeFileVodInfo(srv, len(body)), stubCipherSolver{}, nil, nil)
 	if err != nil {
 		t.Fatalf("DownloadVod: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestRestartMuxAfterWholeFileVodKeepsEveryEarlierCapture(t *testing.T) {
 
 	job, _ := db.GetJob("j-twoshapes")
 	jobCtx := w.buildJobContext(job)
-	res, err := DownloadVod(context.Background(), jobCtx, wholeFileVodInfo(srv, size), stubCipherSolver{}, nil, nil, nil)
+	res, err := DownloadVod(context.Background(), jobCtx, wholeFileVodInfo(srv, size), stubCipherSolver{}, nil, nil)
 	if err != nil {
 		t.Fatalf("DownloadVod: %v", err)
 	}

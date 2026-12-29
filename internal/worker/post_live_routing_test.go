@@ -91,7 +91,7 @@ func TestDownloadVodLeavesSegmentedFormatsOut(t *testing.T) {
 			job.Job.QualityPreference = tc.pref
 			info := segmentedVodInfo(tc.formats...)
 			before := slices.Clone(info.Formats)
-			res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, nil, nil)
+			res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, nil)
 			if !slices.EqualFunc(before, info.Formats, func(a, b youtube.Format) bool { return a.Itag == b.Itag && a.IsOTF == b.IsOTF }) {
 				t.Error("the extraction's own format list was filtered in place")
 			}
@@ -147,7 +147,7 @@ func TestVodMissingPotSwapNeverLandsOnASegmentedCopy(t *testing.T) {
 		fakeVodMint(t, "", mintErr)
 		info := segmentedVodInfo(winner, vodFormat(136, 1280, 720, h264, withLength), vodFormat(140, 0, 0, aac, withLength))
 		job, _ := vodPotJob(t)
-		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, &bgutils.PotProvider{}, nil)
 		if err != nil {
 			t.Fatalf("DownloadVod: %v", err)
 		}
@@ -160,7 +160,7 @@ func TestVodMissingPotSwapNeverLandsOnASegmentedCopy(t *testing.T) {
 		fakeVodMint(t, "", mintErr)
 		info := segmentedVodInfo(winner, vodFormat(140, 0, 0, aac, withLength))
 		job, _ := vodPotJob(t)
-		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, &bgutils.PotProvider{}, nil)
 		if err == nil {
 			t.Fatalf("DownloadVod = %+v (primary %+v), nil — want the job failed, not its audio archived alone", res, res.VideoFormat)
 		}
@@ -181,7 +181,7 @@ func TestVodMissingPotSwapNeverLandsOnASegmentedCopy(t *testing.T) {
 		audio := withLevel(vodFormat(140, 0, 0, aac, withLength, func(f *youtube.Format) { f.Source = "web_creator" }), youtube.AuthLevelWebCreator)
 		fakeCookieless(t, []youtube.Format{cookielessCopy(video), cookielessCopy(audio)}, nil)
 		job, logs := reextractJob(t)
-		res, err := DownloadVod(context.Background(), job, segmentedVodInfo(otf, video, audio), stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, segmentedVodInfo(otf, video, audio), stubCipherSolver{}, &bgutils.PotProvider{}, nil)
 		if err != nil {
 			t.Fatalf("DownloadVod: %v", err)
 		}
@@ -232,7 +232,7 @@ func TestDownloadVodNeverCountsATrackTurnedOffAsLost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			job, logs := vodPotJob(t)
 			job.Job.SelectedVideoItag, job.Job.SelectedAudioItag = tc.video, tc.audio
-			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), stubCipherSolver{}, nil, nil, nil)
+			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), stubCipherSolver{}, nil, nil)
 			if err != nil {
 				t.Fatalf("DownloadVod: %v — a track the job turned off is not lost", err)
 			}
@@ -325,7 +325,7 @@ func TestResumeInThePostLiveWindowContinuesTheLiveCapture(t *testing.T) {
 				t.Fatalf("strategy = %s, want manifestless_dash — the whole-file path sets the capture aside and fetches a fragment", strategy.Kind())
 			}
 			jobCtx := &JobContext{Job: job, DB: db, Config: &JobConfig{}, StagingDir: staging, Logger: discardLogger{}}
-			dl, err := strategy.Download(context.Background(), jobCtx, res.VideoInfo, &StrategyDeps{RoutedCipherSolver: stubCipherSolver{}})
+			dl, err := strategy.Download(context.Background(), jobCtx, res.VideoInfo, &StrategyDeps{Solver: stubCipherSolver{}})
 			if err != nil {
 				t.Fatalf("Download: %v", err)
 			}

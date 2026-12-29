@@ -29,14 +29,14 @@ func TestProbesStateTheRememberedPlayersSTS(t *testing.T) {
 		_, _ = io.WriteString(w, `var a={signatureTimestamp:20798,b:1};`)
 	}))
 	defer srv.Close()
-	solver, err := cipher.NewGojaResolver(t.TempDir(), noopLogger{})
+	players, err := cipher.NewGojaResolver(t.TempDir(), noopLogger{})
 	if err != nil {
 		t.Fatalf("NewGojaResolver: %v", err)
 	}
 
 	tr := serveBodies(t, nil)
 	p := newRetryTestAPI()
-	p.SetCipherSolver(solver)
+	p.SetPlayers(players)
 
 	if _, err := p.ProbeVideoStatusAuthenticated(context.Background(), "test1234567", "vd"); err != nil {
 		t.Fatalf("probe with no remembered player: %v", err)

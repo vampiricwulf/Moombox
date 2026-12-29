@@ -1502,26 +1502,26 @@ func qualityChangeQuiet(waiting bool, sinceLastSeg time.Duration) time.Duration 
 // while the challenges still could not be solved.
 func (o *DownloadOrchestrator) refreshDownload(ctx context.Context, jobCtx *JobContext, freshInfo *youtube.VideoInfo, isHls bool) (*DownloadResult, error) {
 	if isHls {
-		return DownloadHls(ctx, jobCtx, freshInfo, o.routedCipher, o.cipherSolver, o.potProvider, connIsOnline(o.conn))
+		return DownloadHls(ctx, jobCtx, freshInfo, o.solver, o.players, o.potProvider, connIsOnline(o.conn))
 	}
 	if jobCtx.Run.noJS() {
 		return noJSSetup(ctx, jobCtx, freshInfo, o.strategyDeps(), &cookielessReExtract{}, errNoJSRefresh, "no-JS refresh")
 	}
 	if HasManifestlessDashFormats(freshInfo.Formats) {
-		return DownloadManifestlessDash(ctx, jobCtx, freshInfo, o.routedCipher, o.cipherSolver, o.potProvider, connIsOnline(o.conn))
+		return DownloadManifestlessDash(ctx, jobCtx, freshInfo, o.solver, o.players, o.potProvider, connIsOnline(o.conn))
 	}
-	return DownloadDash(ctx, jobCtx, freshInfo, o.routedCipher, o.cipherSolver, o.potProvider, connIsOnline(o.conn))
+	return DownloadDash(ctx, jobCtx, freshInfo, o.solver, o.players, o.potProvider, connIsOnline(o.conn))
 }
 
-// strategyDeps is the StrategyDeps a setup outside ExecuteWithChat's own —
-// a refresh's, a path switch's — builds from: the orchestrator's solvers,
-// minter and connectivity, as ExecuteWithChat hands its setup.
+// strategyDeps is the StrategyDeps every setup builds from — the start's, a
+// refresh's, a path switch's: the orchestrator's solver, players, minter and
+// connectivity.
 func (o *DownloadOrchestrator) strategyDeps() *StrategyDeps {
 	return &StrategyDeps{
-		CipherSolver:       o.cipherSolver,
-		RoutedCipherSolver: o.routedCipher,
-		PotProvider:        o.potProvider,
-		IsOnline:           connIsOnline(o.conn),
+		Solver:      o.solver,
+		Players:     o.players,
+		PotProvider: o.potProvider,
+		IsOnline:    connIsOnline(o.conn),
 	}
 }
 

@@ -497,14 +497,10 @@ func (w *DownloadWorker) readConfig(fn func(*config.MoomboxConfig)) {
 // can pass a real *connectivity.Monitor or a fake without the two-func dance
 // (audit reports/worker.md F54).
 type DownloadWorkerDeps struct {
-	// CipherSolver is the legacy *GojaResolver; kept for GetSts,
-	// InvalidateSolver, and goja-internal call sites.
-	CipherSolver *cipher.GojaResolver
-
-	// RoutedCipherSolver is the composite cipher.Solver (sidecar
-	// primary, goja fallback) used for sig/n-param URL decryption in
-	// download strategies.  nil falls back to CipherSolver.
-	RoutedCipherSolver cipher.Solver
+	// Solver and Players are what the download strategies get under the same
+	// names (StrategyDeps).
+	Solver  cipher.Solver
+	Players *cipher.GojaResolver
 
 	PotProvider   *bgutils.PotProvider
 	TwitchService *twitch.Service
@@ -529,16 +525,16 @@ func NewDownloadWorker(
 	queue := NewJobQueue(cfg.Downloader.NumParallelDownloads)
 	queue.SetLogger(logger)
 
-	var cs *cipher.GojaResolver
-	var routedCs cipher.Solver
+	var solver cipher.Solver
+	var players *cipher.GojaResolver
 	var pp *bgutils.PotProvider
 	var tw *twitch.Service
 	var nm notifications.Sender
 	var conn Connectivity
 	var trims *TrimService
 	if deps != nil {
-		cs = deps.CipherSolver
-		routedCs = deps.RoutedCipherSolver
+		solver = deps.Solver
+		players = deps.Players
 		pp = deps.PotProvider
 		tw = deps.TwitchService
 		nm = deps.Notifier
@@ -574,7 +570,7 @@ func NewDownloadWorker(
 	// registries would compile, pass every registry unit test, and leave the
 	// broadcast reaching an always-empty map.
 	twitchChats := newTwitchChatRegistry()
-	orchestrator := NewDownloadOrchestrator(db, queue, cfg.Paths.FfmpegPath, logger, cs, routedCs, pp, nm, conn)
+	orchestrator := NewDownloadOrchestrator(db, queue, cfg.Paths.FfmpegPath, logger, players, solver, pp, nm, conn)
 	orchestrator.twitchChats = twitchChats
 	// One registry again, three holders: the stream processor and the
 	// orchestrator register the chat downloaders a run builds, and the worker
