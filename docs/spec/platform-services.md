@@ -1910,7 +1910,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 **JS-less Ranking**
 
-- The one production wire of `PlayerAPI.SetJSChallengeSolvable`: `cmd/moombox/jsless_wiring_callsite_test.go`.
+- The one production wire of `PlayerAPI.SetJSChallengeSolvable`: `TestJSLessRankingIsWiredToTheSolver`, `cmd/moombox/jsless_wiring_callsite_test.go`.
 - “While nobody can answer the player's JS…”: `TestJSLessIsDecidedOnTheExtractionsPlayer`, `internal/youtube/challenge_free_test.go`
 - “While the challenges can be solved, and with no…”: `TestJSLessExtractionRanksVisionOSFirst`, `TestCookielessFormatsRankJSLessly`, `internal/youtube/challenge_free_test.go`; `TestExecuteWithChatWarnsOfAJSLessExtraction`, `internal/worker/challenge_free_live_test.go`
 
@@ -2014,7 +2014,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 **The Challenge-Free Fallback**
 
-- “A resolve can fail for a reason every format…”: `TestSystemicResolveFailure`, `internal/worker/challenge_free_test.go`
+- “A resolve can fail for a reason every format…”: `TestSystemicResolveFailure`, `TestNoSolverWiredIsSystemic`, `internal/worker/challenge_free_test.go`
 - “A format whose URL needs no player JS (`Format.NeedsPlayerJS`…”: `TestHasNChallengeReadsBothForms`
 - VOD: `TestDownloadVodFallsBackToChallengeFreeFormats`, `internal/worker/challenge_free_test.go`
 - Live, from the start: `TestLiveChallengeFailureRecordsFromStartWithoutJS`
@@ -2112,7 +2112,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 - YouTube's homepage: `TestHomepageData`, `TestAFailedLoad`, `TestHowOftenTheHomepageIsLoaded`, `TestAHomepageThatMayBeToBlame`, `internal/potoken/homepage_test.go`; what is sent: `TestIdentity`, `TestTheClient`, `internal/potoken/routes_test.go`
 - Reading a challenge: `TestTextOnAPageStaysAsItIs`, `TestOnlyTheFirstChallengeCounts`, `TestAPageWithAHostileDescription`, `internal/botguard/page_test.go`
 - The two routes: `TestRoutes`, `TestTheCurrentRoute`, `TestTheTimeOfTheFirstRoute`, `TestAClosedRoute`, `internal/potoken/routes_test.go`
-- Who reports a refused link: `TestARefusedVideoLinkIsReported`, `TestARebuildAfterARefusalGetsANewToken`, `TestARefusedSetupReportsItsLink`, `TestARoutineRenewalIsNot`, `internal/worker/refused_link_test.go`
+- Who reports a refused link: `TestARefusedVideoLinkIsReported`, `TestARebuildAfterARefusalGetsANewToken`, `TestARefusedSetupReportsItsLink`, `TestARoutineRenewalIsNot`, and not at its end: `TestALiveLinkAtItsEndTakesNothingWithIt`, `internal/worker/refused_link_test.go`
 - What a report does to the finished tokens: `TestNoFinishedTokenStays`, `TestAReportSaysWhenATokenWasLastHandedOut`, `internal/bgutils/pot_invalidate_test.go`
 - `bypassCache`: `TestABypassMintNeverJoinsAnOrdinaryOne`, `TestAnOrdinaryMintJoinsABypassOneInFlight`, `internal/bgutils/pot_bypass_inflight_test.go`
 - The leader's trouble: `TestALeadersCancellationIsNotTheWaitersAnswer`, `internal/bgutils/pot_leader_cancel_test.go`; `TestAMintTimeoutIsTheWaitersAnswer`, `internal/bgutils/pot_leader_deadline_test.go`; `TestAWaiterWithTheTimeOutlivesALeaderWithout`, `internal/bgutils/pot_worker_outage_test.go`
@@ -2136,7 +2136,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 - “A GVS answer names the head itself, so the…”: pinned by `TestHlsVodRidesOutAOneOffRefusal` and `TestHeadlessRefusalIsBounded`, `internal/engine/downloader_hls_robust_test.go`
 - Worker half: `TestRefreshGvsCredentialsAdoptsTheFreshPlayerURL`
-- Worker half: `TestCipherFailureHooksNeedNoPlayerURL`; `TestRefreshGvsCredentialsRunsTheURLHalfAfterAMintThatFailed`, `internal/worker/refresh_mint_wait_test.go`
+- Worker half: `TestCipherFailureHooksNeedNoPlayerURL`, `TestARefusedURLReportsItsPlayer`, `internal/worker/player_url_refresh_test.go`; `TestRefreshGvsCredentialsRunsTheURLHalfAfterAMintThatFailed`, `internal/worker/refresh_mint_wait_test.go`
 - Renewal before expiry: `TestProactiveRefreshRenewsBeforeTheURLExpires`, `TestStartRunsTheProactiveRefresh`
 - Renewal before expiry: `TestManifestlessLiveDownloadersRenewBeforeExpiry`, `internal/worker/live_url_renewal_test.go`
 
