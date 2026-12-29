@@ -68,9 +68,10 @@ type PotProvider struct {
 	// mu guards the fields up to the counters. It is never held while the maker
 	// or the listener is called: a maker that takes its time must not hold up a
 	// caller whose token is finished.
-	mu           sync.Mutex
-	sessionCache map[string]*SessionData
-	inflight     map[string]*inflightEntry
+	mu            sync.Mutex
+	sessionCache  map[string]*SessionData
+	lastHandedOut time.Time // when a token was last handed out of sessionCache
+	inflight      map[string]*inflightEntry
 	// cacheGen counts the moments that outdate a mint under way: every
 	// LinkRefused, InvalidateCaches and InvalidateIntegrityTokens, and the start
 	// of every bypassCache mint. A mint that began before one of them is still
@@ -160,6 +161,7 @@ func (pp *PotProvider) GeneratePoToken(ctx context.Context, contentBinding strin
 
 	// Check session cache (unless bypassing)
 	if session, ok := pp.sessionCache[contentBinding]; ok && !bypassCache {
+		pp.lastHandedOut = time.Now()
 		pp.mu.Unlock()
 		pp.sessionHits.Add(1)
 		pp.logger.Debug("[PotProvider] session cache hit", "bindingLength", len(contentBinding))
@@ -326,8 +328,14 @@ func (pp *PotProvider) awaitMint(ctx context.Context, entry *inflightEntry) (ses
 // into a link. The maker may make its tokens in another way by then, and that way
 // would get the blame. New tokens cost little: the next one needs a new BotGuard
 // run in any case, and those after it take milliseconds.
+//
+// The maker also hears when a finished token was last handed out, because it has
+// only seen that one being made.
 func (pp *PotProvider) LinkRefused() {
-	pp.maker.LinkRefused()
+	pp.mu.Lock()
+	lastHandedOut := pp.lastHandedOut
+	pp.mu.Unlock()
+	pp.maker.LinkRefused(lastHandedOut)
 	pp.dropFinished()
 }
 

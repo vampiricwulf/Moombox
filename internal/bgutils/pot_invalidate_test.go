@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 // mustMint asks for a token for each binding, one after the other.
@@ -59,6 +60,54 @@ func TestInvalidateIntegrityTokensKeepsFinishedTokens(t *testing.T) {
 	mustMint(t, pp, "a", "b")
 	if got, want := maker.told(), []string{"mint a", "drop", "mint b"}; !slices.Equal(got, want) {
 		t.Errorf("the maker was told %q, want %q", got, want)
+	}
+}
+
+// The maker sees each token once, when it makes it. How old a refused link can be depends
+// on when its token was handed out, which can be hours later. So a report says when that was
+// done last with one that was finished already.
+//
+// Mutants: the time left out; also taken for a token that has just been made, be it the first
+// for its binding or a new one in place of a finished one; only the first hand-out noted.
+func TestAReportSaysWhenATokenWasLastHandedOut(t *testing.T) {
+	type request struct {
+		at      time.Duration
+		binding string
+		bypass  bool
+	}
+	for name, tc := range map[string]struct {
+		requests []request
+		want     time.Duration // -1 for never
+	}{
+		"nobody has asked":       {nil, -1},
+		"one that was just made": {[]request{{0, "a", false}}, -1},
+		"a finished one":         {[]request{{0, "a", false}, {time.Hour, "a", false}}, time.Hour},
+		"a finished one, twice":  {[]request{{0, "a", false}, {time.Hour, "a", false}, {2 * time.Hour, "a", false}}, 2 * time.Hour},
+		"two of them":            {[]request{{0, "a", false}, {0, "b", false}, {time.Hour, "a", false}, {2 * time.Hour, "b", false}}, 2 * time.Hour},
+		"a new one in its place": {[]request{{0, "a", false}, {time.Hour, "a", false}, {2 * time.Hour, "a", true}}, time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				maker := &fakeMaker{}
+				pp := NewPotProvider(maker, &testLogger{})
+				start := time.Now()
+				for _, r := range tc.requests {
+					time.Sleep(time.Until(start.Add(r.at)))
+					if _, err := pp.GeneratePoTokenString(context.Background(), r.binding, r.bypass); err != nil {
+						t.Fatalf("no token for %s: %v", r.binding, err)
+					}
+				}
+				time.Sleep(3 * time.Hour)
+				pp.LinkRefused()
+				want := time.Time{}
+				if tc.want >= 0 {
+					want = start.Add(tc.want)
+				}
+				if !maker.handedOut.Equal(want) {
+					t.Errorf("the maker hears of %v, want %v (the first request was at %v)", maker.handedOut, want, start)
+				}
+			})
+		})
 	}
 }
 

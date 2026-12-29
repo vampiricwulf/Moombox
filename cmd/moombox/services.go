@@ -704,10 +704,10 @@ type noTokenMaker struct{}
 func (noTokenMaker) Mint(context.Context, string, bool) (string, error) {
 	return "", jshost.ErrUnavailable
 }
-func (noTokenMaker) LinkRefused()      {}
-func (noTokenMaker) Drop()             {}
-func (noTokenMaker) HoldsMinter() bool { return false }
-func (noTokenMaker) CanStart() bool    { return false }
+func (noTokenMaker) LinkRefused(time.Time) {}
+func (noTokenMaker) Drop()                 {}
+func (noTokenMaker) HoldsMinter() bool     { return false }
+func (noTokenMaker) CanStart() bool        { return false }
 
 func (s *runState) initServices(logLevelOverride string) error {
 	if !s.useTUI {

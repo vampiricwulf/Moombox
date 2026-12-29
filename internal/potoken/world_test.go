@@ -150,6 +150,9 @@ func beside(t *testing.T, f func()) (done chan struct{}) {
 	return done
 }
 
+// noneKept is what LinkRefused is told when nobody has been handed a token that was kept.
+var noneKept time.Time
+
 // harmful is what may be in no log line and in no error: a secret, or an address.
 var harmful = regexp.MustCompile(`SECRET|://|/js/|\.js|\d+\.\d+\.\d+\.\d+|:443`)
 

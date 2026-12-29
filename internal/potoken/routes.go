@@ -60,10 +60,10 @@ func (m *Maker) takeRoute(r route) {
 // The first of them has to lead to the other route, and none of the rest may lead back. So
 // there are three conditions:
 //
-//   - The last token by the current route was made within the last 10 minutes. A link that
-//     has served for longer has had its token accepted, and has come to its own end.
-//   - None by the other route was made within the last minute. YouTube looks at the token of
-//     a link when the link is about 45 s old, so the refusal can be about that one.
+//   - The last token by the current route was handed out within the last 10 minutes. A link
+//     that has served for longer has had its token accepted, and has come to its own end.
+//   - None by the other route was handed out within the last minute. YouTube looks at the
+//     token of a link when the link is about 45 s old, so the refusal can be about that one.
 //   - The route has not changed within the last 30 s. YouTube can also refuse all links
 //     within a few seconds, however old they are, and then the second refusal comes right
 //     after the change. In a model with ten links that are refused within 5 s, 88 % of the

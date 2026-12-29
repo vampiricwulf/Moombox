@@ -22,8 +22,9 @@ type fakeMaker struct {
 	down  atomic.Bool // no script worker can be started
 	holds atomic.Bool // a minter is held
 
-	mu    sync.Mutex
-	calls []string
+	mu        sync.Mutex
+	calls     []string
+	handedOut time.Time // what the last report of a refused link said
 }
 
 func (m *fakeMaker) note(call string) {
@@ -51,8 +52,11 @@ func (m *fakeMaker) Mint(ctx context.Context, binding string, fresh bool) (strin
 	return "token-for-" + binding, nil
 }
 
-func (m *fakeMaker) LinkRefused() {
+func (m *fakeMaker) LinkRefused(lastHandedOut time.Time) {
 	m.note("link refused")
+	m.mu.Lock()
+	m.handedOut = lastHandedOut
+	m.mu.Unlock()
 	if m.whileTold != nil {
 		m.whileTold()
 	}

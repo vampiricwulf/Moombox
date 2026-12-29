@@ -319,7 +319,7 @@ func TestHomepageData(t *testing.T) {
 			w.wantToken(t, "the first mint", "video", false)
 			time.Sleep(5 * time.Minute)
 			for i := range 5 {
-				w.maker.LinkRefused()
+				w.maker.LinkRefused(noneKept)
 				w.wantToken(t, fmt.Sprintf("after refusal %d", i+1), "video", true)
 				time.Sleep(10 * time.Second)
 			}
@@ -343,7 +343,7 @@ func TestHomepageData(t *testing.T) {
 		},
 		"a refused link right after the start": func(t *testing.T, w *world) {
 			w.wantToken(t, "the first mint", "video", false)
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			w.wantToken(t, "after the refusal", "video", true)
 			if n := w.web.count("homepage"); n != 1 {
 				t.Errorf("%d requests for the homepage within a minute, want one", n)
@@ -359,7 +359,7 @@ func TestHomepageData(t *testing.T) {
 			w.web.takes["homepage"] = 2 * time.Second
 			done := beside(t, func() { w.wantToken(t, "the mint", "video", false) })
 			time.Sleep(time.Second)
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			<-done
 			time.Sleep(time.Minute)
 			w.wantToken(t, "the next mint", "video", false)
@@ -457,7 +457,7 @@ func TestAFailedLoad(t *testing.T) {
 			w.web.instead["homepage"] = redirect("https://www.google.com/sorry/index")
 			w.web.instead["GenerateIT"] = status(503)
 			sleepUntil(2*time.Hour - 5*time.Minute)
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			w.web.did = nil
 			w.wantToken(t, "after a refused link and a captcha", "video", true)
 			w.wantWeb(t, "after a refused link and a captcha", "homepage", "GenerateIT", "att/log")
@@ -694,7 +694,7 @@ func TestHowOftenTheHomepageIsLoaded(t *testing.T) {
 			w.web.instead["GenerateIT"] = status(429)
 			w.wantToken(t, "the refusal", "video", false)
 			clear(w.web.instead)
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			time.Sleep(time.Minute)
 			w.web.did = nil
 			w.wantToken(t, "a minute later", "video", false)
@@ -914,7 +914,7 @@ func TestPlayerURL(t *testing.T) {
 		"its age": func(t *testing.T, w *world) {
 			start := time.Now()
 			player(t, w, "at first", 1)
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			w.sleep(2*time.Hour - time.Since(start))
 			player(t, w, "after two hours and a refused link", 1)
 			w.sleep(time.Second)

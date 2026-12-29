@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vampiricwulf/Moombox/internal/bgutils"
 	"github.com/vampiricwulf/Moombox/internal/constants"
 	"github.com/vampiricwulf/Moombox/internal/jshost"
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
@@ -233,36 +235,36 @@ func TestTheCurrentRoute(t *testing.T) {
 	eachInWorld(t, map[string]func(t *testing.T, w *world){
 		"refused links": func(t *testing.T, w *world) {
 			fresh(t, w, "at first", "GenerateIT")
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			fresh(t, w, "after a refusal", "att/log")
 			fresh(t, w, "after that", "att/log")
 			w.host.workerEnds()
 			fresh(t, w, "with another worker", "att/log")
 			w.sleep(24 * time.Hour)
 			fresh(t, w, "a day later", "att/log")
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			fresh(t, w, "after a refusal of att/log's", "GenerateIT")
 			w.sleep(24 * time.Hour)
 			fresh(t, w, "another day later", "GenerateIT")
 		},
 		"it does not take a fresh token": func(t *testing.T, w *world) {
 			fresh(t, w, "at first", "GenerateIT")
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			w.web.did = nil
 			w.wantToken(t, "an ordinary mint after the refusal", "video", false)
 			w.wantWeb(t, "an ordinary mint after the refusal", "att/log")
 		},
 		"several refusals before the next token": func(t *testing.T, w *world) {
 			fresh(t, w, "at first", "GenerateIT")
-			w.maker.LinkRefused()
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
+			w.maker.LinkRefused(noneKept)
 			w.sleep(time.Minute + time.Second)
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			w.maker.Drop()
 			fresh(t, w, "after three", "att/log")
 		},
 		"before the first token": func(t *testing.T, w *world) {
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			fresh(t, w, "the first", "GenerateIT")
 		},
 		"dropping the page": func(t *testing.T, w *world) {
@@ -275,38 +277,86 @@ func TestTheCurrentRoute(t *testing.T) {
 		"a token by the current route within ten minutes": func(t *testing.T, w *world) {
 			fresh(t, w, "at first", "GenerateIT")
 			w.sleep(10*time.Minute + time.Second)
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			fresh(t, w, "after a refusal that is later", "GenerateIT")
 			w.sleep(5 * time.Minute)
 			w.wantToken(t, "a token from the same page", "visitor", false)
 			w.sleep(10 * time.Minute)
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			fresh(t, w, "after a refusal ten minutes after the last token", "att/log")
 		},
 		"none by the other one within a minute": func(t *testing.T, w *world) {
 			fresh(t, w, "at first", "GenerateIT")
 			last := time.Now()
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			fresh(t, w, "after a refusal", "att/log")
 			w.sleep(time.Minute - time.Since(last))
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			fresh(t, w, "after one a minute after GenerateIT's last token", "att/log")
 			w.sleep(time.Second)
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			fresh(t, w, "after a later one", "GenerateIT")
 		},
 		"no change within half a minute": func(t *testing.T, w *world) {
 			fresh(t, w, "at first", "GenerateIT")
 			w.sleep(8 * time.Minute)
 			change := time.Now()
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			fresh(t, w, "after a refusal", "att/log")
 			w.sleep(30*time.Second - time.Since(change))
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			fresh(t, w, "after one half a minute after the change", "att/log")
 			w.sleep(time.Second)
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			fresh(t, w, "after a later one", "GenerateIT")
+		},
+
+		// The maker sees a token when it makes it. Somebody can keep it and hand it out later.
+		"a kept token within ten minutes": func(t *testing.T, w *world) {
+			for _, c := range []struct {
+				ago  time.Duration
+				want string
+			}{{10*time.Minute + time.Second, "GenerateIT"}, {10 * time.Minute, "att/log"}} {
+				fresh(t, w, "at first", "GenerateIT")
+				w.sleep(3 * time.Hour)
+				w.maker.LinkRefused(w.maker.now().Add(-c.ago))
+				fresh(t, w, fmt.Sprintf("after a refusal %v after it was handed out", c.ago), c.want)
+			}
+		},
+		"a kept token by the other one within a minute": func(t *testing.T, w *world) {
+			fresh(t, w, "at first", "GenerateIT")
+			w.sleep(3 * time.Hour)
+			handedOut := w.maker.now()
+			w.sleep(5 * time.Second)
+			w.maker.LinkRefused(handedOut)
+			fresh(t, w, "after a refusal", "att/log")
+			w.sleep(time.Minute - w.maker.now().Sub(handedOut))
+			w.maker.LinkRefused(handedOut)
+			fresh(t, w, "after one a minute after GenerateIT's last token", "att/log")
+			w.sleep(time.Second)
+			w.maker.LinkRefused(handedOut)
+			fresh(t, w, "after a later one", "GenerateIT")
+		},
+		"a kept token that two refusals speak of": func(t *testing.T, w *world) {
+			// It was by GenerateIT, and att/log has not made one yet that could be refused.
+			fresh(t, w, "at first", "GenerateIT")
+			w.sleep(3 * time.Hour)
+			handedOut := w.maker.now()
+			w.maker.LinkRefused(handedOut)
+			w.sleep(5 * time.Minute)
+			w.maker.LinkRefused(handedOut)
+			fresh(t, w, "after both", "att/log")
+		},
+		"a kept token from before a change without a refusal": func(t *testing.T, w *world) {
+			fresh(t, w, "at first", "GenerateIT")
+			w.sleep(3 * time.Hour)
+			handedOut := w.maker.now()
+			w.web.instead["GenerateIT"] = status(500)
+			fresh(t, w, "without GenerateIT", "GenerateIT", "att/log")
+			clear(w.web.instead)
+			w.sleep(45 * time.Second)
+			w.maker.LinkRefused(handedOut)
+			fresh(t, w, "after a refusal, which can be about GenerateIT's token", "att/log")
 		},
 
 		"one that gives no integrity token": func(t *testing.T, w *world) {
@@ -314,7 +364,7 @@ func TestTheCurrentRoute(t *testing.T) {
 			fresh(t, w, "at first", "GenerateIT", "att/log")
 			clear(w.web.instead)
 			fresh(t, w, "when GenerateIT works again", "att/log")
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			fresh(t, w, "after a refusal right after the change", "att/log")
 			w.web.instead["att/log"] = status(500)
 			fresh(t, w, "without att/log", "att/log", "GenerateIT")
@@ -328,7 +378,7 @@ func TestTheCurrentRoute(t *testing.T) {
 				w.wantNoToken(t, "without both", true)
 				clear(w.web.instead)
 				fresh(t, w, "when both work again", current)
-				w.maker.LinkRefused()
+				w.maker.LinkRefused(noneKept)
 			}
 		},
 		"a refusal while the page opens": func(t *testing.T, w *world) {
@@ -337,7 +387,7 @@ func TestTheCurrentRoute(t *testing.T) {
 			w.web.did = nil
 			done := beside(t, func() { w.wantToken(t, "the mint", "video", true) })
 			time.Sleep(time.Second)
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			<-done
 			w.wantWeb(t, "the mint", "att/log")
 		},
@@ -349,7 +399,7 @@ func TestTheCurrentRoute(t *testing.T) {
 			w.web.did = nil
 			done := beside(t, func() { w.wantToken(t, "the mint", "video", true) })
 			time.Sleep(time.Second)
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			<-done
 			w.wantWeb(t, "the mint", "homepage", "att/log")
 		},
@@ -360,7 +410,7 @@ func TestTheCurrentRoute(t *testing.T) {
 			w.web.did, w.host.did = nil, nil
 			done := beside(t, func() { w.wantToken(t, "the mint", "video", true) })
 			time.Sleep(time.Second)
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			<-done
 			w.wantWeb(t, "the mint", "att/log")
 			w.wantHost(t, "the mint", "close 1.1", "open 1.2", "run 1.2 homepage 1", "open 2.1", "run 2.1 homepage 1", "token 2.1", "close 2.1")
@@ -372,31 +422,31 @@ func TestTheCurrentRoute(t *testing.T) {
 			w.web.did = nil
 			done := beside(t, func() { w.wantToken(t, "the mint", "video", true) })
 			time.Sleep(time.Second)
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			<-done
 			w.wantWeb(t, "the mint", "GenerateIT")
 			w.sleep(45 * time.Second)
 			fresh(t, w, "after it", "att/log")
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			fresh(t, w, "after a refusal of its token", "att/log")
 		},
 		"a page that is lost after the answer": func(t *testing.T, w *world) {
 			fresh(t, w, "at first", "GenerateIT")
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			w.host.fails["token 1.2"] = errWorkerGone
 			fresh(t, w, "after a refusal", "att/log", "att/log")
 		},
 
 		"GenerateIT stands in for att/log": func(t *testing.T, w *world) {
 			fresh(t, w, "at first", "GenerateIT")
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			fresh(t, w, "after a refusal", "att/log")
 			w.sleep(3 * time.Hour)
 			w.wantToken(t, "att/log's last token, from the page that is held", "video", false)
 			w.web.instead["homepage"] = status(500)
 			fresh(t, w, "with a homepage that is too old", "GenerateIT")
 			w.sleep(45 * time.Second)
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			clear(w.web.instead)
 			time.Sleep(time.Minute)
 			fresh(t, w, "with a new one, after a refusal of GenerateIT's", "att/log")
@@ -404,7 +454,7 @@ func TestTheCurrentRoute(t *testing.T) {
 		"a homepage without a challenge": func(t *testing.T, w *world) {
 			w.web.homepage = func(n int) string { return strings.Replace(homepageWith(n, "a"), `"challenge"`, `"other"`, 1) }
 			fresh(t, w, "at first", "GenerateIT")
-			w.maker.LinkRefused()
+			w.maker.LinkRefused(noneKept)
 			fresh(t, w, "after a refusal", "GenerateIT")
 			w.web.instead["GenerateIT"] = status(500)
 			w.web.did = nil
@@ -416,6 +466,9 @@ func TestTheCurrentRoute(t *testing.T) {
 
 // YouTube closes a route, and refuses every link with a token by it. Many links can be refused
 // one after the other, and after the first of them nobody may get such a token any more.
+//
+// The links get their tokens from the provider, as all of Moombox does. Each has one made for
+// itself, or the provider has kept one for three hours that is good for all of them.
 func TestAClosedRoute(t *testing.T) {
 	type link struct {
 		asks  time.Duration // for its token
@@ -437,51 +490,60 @@ func TestAClosedRoute(t *testing.T) {
 	} {
 		for _, closed := range []route{generateIT, attLog} {
 			for _, run := range []time.Duration{200 * time.Millisecond, 5 * time.Second} {
-				t.Run(fmt.Sprintf("%s, %s, runs of %v", name, closed, run), func(t *testing.T) {
-					inWorld(t, func(t *testing.T, w *world) {
-						if closed == attLog {
-							w.web.instead["GenerateIT"] = status(500)
-						}
-						w.wantToken(t, "the first mint, long before", "video", false)
-						clear(w.web.instead)
-						time.Sleep(time.Hour)
-						w.host.takes["run"] = run
-
-						// by makes a token and returns the route by which it came.
-						by := func(who string, fresh bool) route {
-							ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-							defer cancel()
-							token, err := w.maker.Mint(ctx, who, fresh)
-							if err != nil {
-								t.Errorf("%s: Mint gives %v, want a token", who, err)
+				for _, kept := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s, %s, runs of %v, a kept token %v", name, closed, run, kept), func(t *testing.T) {
+						inWorld(t, func(t *testing.T, w *world) {
+							provider := bgutils.NewPotProvider(w.maker, slog.New(slog.DiscardHandler))
+							// by gets a token for binding and returns the route by which it came.
+							by := func(binding string, fresh bool) route {
+								ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+								defer cancel()
+								token, err := provider.GeneratePoTokenString(ctx, binding, fresh)
+								if err != nil {
+									t.Errorf("no token for %s: %v", binding, err)
+								}
+								_, token, _ = strings.Cut(token, " integrity token by ")
+								r, _, _ := strings.Cut(token, " for ")
+								return route(r)
 							}
-							_, token, _ = strings.Cut(token, " integrity token by ")
-							r, _, _ := strings.Cut(token, " for ")
-							return route(r)
-						}
-						var all []chan struct{}
-						for i, l := range links {
-							who := fmt.Sprintf("link %d", i+1)
-							all = append(all, beside(t, func() {
-								time.Sleep(l.asks)
-								if r := by(who, l.fresh); r != closed {
-									t.Errorf("%s begins with a token by %s, want one by the route that will be closed", who, r)
+							if closed == attLog {
+								w.web.instead["GenerateIT"] = status(500)
+							}
+							by("the account", false)
+							clear(w.web.instead)
+							time.Sleep(2 * time.Hour)
+							by("somebody else", true) // so that the homepage is not too old when the links begin
+							time.Sleep(time.Hour)
+							w.host.takes["run"] = run
+
+							var all []chan struct{}
+							for i, l := range links {
+								who := fmt.Sprintf("link %d", i+1)
+								binding := who
+								if kept && !l.fresh {
+									binding = "the account"
 								}
-								time.Sleep(l.lives)
-								w.maker.LinkRefused()
-								if r := by(who, true); r == closed {
-									t.Errorf("%s was refused, and its new token comes by %s again", who, r)
-								}
-							}))
-						}
-						for _, done := range all {
-							<-done
-						}
-						if r := by("the next one", true); r == closed {
-							t.Errorf("after all that the next token comes by %s", r)
-						}
+								all = append(all, beside(t, func() {
+									time.Sleep(l.asks)
+									if r := by(binding, l.fresh); r != closed {
+										t.Errorf("%s begins with a token by %s, want one by the route that will be closed", who, r)
+									}
+									time.Sleep(l.lives)
+									provider.LinkRefused()
+									if r := by(binding, true); r == closed {
+										t.Errorf("%s was refused, and its new token comes by %s again", who, r)
+									}
+								}))
+							}
+							for _, done := range all {
+								<-done
+							}
+							if r := by("the next one", true); r == closed {
+								t.Errorf("after all that the next token comes by %s", r)
+							}
+						})
 					})
-				})
+				}
 			}
 		}
 	}

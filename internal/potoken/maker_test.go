@@ -268,7 +268,7 @@ func TestFreshTokens(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 			defer cancel()
 			if refused {
-				w.maker.LinkRefused()
+				w.maker.LinkRefused(noneKept)
 			}
 			asked := time.Now()
 			token, err := w.maker.Mint(ctx, binding, true)
@@ -604,7 +604,7 @@ func TestNobodyWaitsForAMint(t *testing.T) {
 		kept bool
 	}{
 		"Drop":        {(*Maker).Drop, false},
-		"LinkRefused": {(*Maker).LinkRefused, false},
+		"LinkRefused": {func(m *Maker) { m.LinkRefused(noneKept) }, false},
 		"HoldsMinter": {func(m *Maker) { m.HoldsMinter() }, true},
 		"CanStart":    {func(m *Maker) { m.CanStart() }, true},
 	} {
@@ -636,7 +636,7 @@ func TestNobodyWaitsForAMint(t *testing.T) {
 
 // Drop and LinkRefused close the page at once.
 func TestWhatIsLetGo(t *testing.T) {
-	for name, letGo := range map[string]func(m *Maker){"Drop": (*Maker).Drop, "LinkRefused": (*Maker).LinkRefused} {
+	for name, letGo := range map[string]func(m *Maker){"Drop": (*Maker).Drop, "LinkRefused": func(m *Maker) { m.LinkRefused(noneKept) }} {
 		t.Run(name, func(t *testing.T) {
 			eachInWorld(t, map[string]func(t *testing.T, w *world){
 				"when nobody mints": func(t *testing.T, w *world) {
@@ -750,7 +750,7 @@ func TestTheLogKeepsSecrets(t *testing.T) {
 							t.Errorf("there is an error and a token: %v, %s", err, token)
 						}
 					}
-					w.maker.LinkRefused()
+					w.maker.LinkRefused(noneKept)
 					time.Sleep(time.Minute)
 				}
 				if url, err := w.maker.PlayerURL(t.Context()); err != nil {

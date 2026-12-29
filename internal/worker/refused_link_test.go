@@ -68,10 +68,10 @@ func (m *recordingMaker) Mint(ctx context.Context, binding string, fresh bool) (
 	}
 	return fmt.Sprintf("token-for-%s-%d", binding, n), nil
 }
-func (m *recordingMaker) LinkRefused()      { m.note("link refused") }
-func (m *recordingMaker) Drop()             { m.note("drop") }
-func (m *recordingMaker) HoldsMinter() bool { return false }
-func (m *recordingMaker) CanStart() bool    { return true }
+func (m *recordingMaker) LinkRefused(time.Time) { m.note("link refused") }
+func (m *recordingMaker) Drop()                 { m.note("drop") }
+func (m *recordingMaker) HoldsMinter() bool     { return false }
+func (m *recordingMaker) CanStart() bool        { return true }
 
 // refreshesMintNothing gives the whole-file refreshes of a test a minter that takes the
 // reports of refused links and must not be asked for a token: the streams under test

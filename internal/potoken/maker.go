@@ -61,7 +61,7 @@ type Maker struct {
 
 	route   route               // the current one, by which new integrity tokens come
 	changed time.Time           // when it became that; zero if it has always been
-	given   map[route]time.Time // when the last token by each route was made
+	given   map[route]time.Time // when a token by each route was last handed out
 
 	data      *homepage     // what the maker knows of the homepage; nil until a load has gone well
 	usedUp    bool          // since the data came, a link was refused, or a mint has failed with it
@@ -408,9 +408,19 @@ func (m *Maker) Drop() {
 // LinkRefused tells the maker that YouTube has refused a link. What its token was made from
 // counts as used up: the minter goes, as with Drop, and the homepage is loaded again for the
 // next one. The current route changes if the refusal speaks against it.
-func (m *Maker) LinkRefused() {
+//
+// lastHandedOut is when the caller last handed out a token that it had kept, zero for never.
+// The maker has only seen that one being made.
+func (m *Maker) LinkRefused(lastHandedOut time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	by := m.route
+	if !lastHandedOut.After(m.changed) { // then it came by the route before
+		by = by.other()
+	}
+	if lastHandedOut.After(m.given[by]) {
+		m.given[by] = lastHandedOut
+	}
 	m.gen++
 	m.letGo()
 	m.usedUp = true
