@@ -12,15 +12,15 @@ import (
 
 // TestEjsPortPinMatchesVendoredEjs: the port names the ejs it mirrors, and
 // that must be the ejs the sidecar runs. Bumping the vendored ejs without
-// bringing the port in line (and checking it with TestEjsPortVectors) fails
-// here.
+// bringing the port in line (and checking it with TestEjsPortVectors in
+// internal/jsworker) fails here.
 func TestEjsPortPinMatchesVendoredEjs(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "..", "bgutil-sidecar", "vendor", "ejs", "VERSION"))
 	if err != nil {
 		t.Fatalf("read the vendored ejs pin: %v", err)
 	}
 	if got := strings.TrimSpace(string(b)); got != ejsPortVersion {
-		t.Errorf("bgutil-sidecar/vendor/ejs/VERSION is %s, the Go port mirrors %s: port the ejs change (internal/cipher/extractor.go), run TestEjsPortVectors, then move ejsPortVersion",
+		t.Errorf("bgutil-sidecar/vendor/ejs/VERSION is %s, the Go port mirrors %s: port the ejs change (internal/cipher/extractor.go), run TestEjsPortVectors (internal/jsworker), then move ejsPortVersion",
 			got, ejsPortVersion)
 	}
 }

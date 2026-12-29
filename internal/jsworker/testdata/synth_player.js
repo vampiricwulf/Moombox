@@ -1,0 +1,16 @@
+var _yt_player={};(function(g){var window=this;
+g.inh=function(a,b){a.prototype=Object.create(b.prototype);a.prototype.constructor=a};
+var Base=function(){};
+Base.prototype.set=function(k,v){this.p[k]=v;return this};
+Base.prototype.get=function(k){return this.p[k]};
+Base.prototype.clone=function(){return this};
+var U=function(a,b){this.u=a;this.p={};this.raw=b};
+g.inh(U,Base);
+var nx=function(a){return a.split("").reverse().join("")+"_n"};
+var sx=function(a){a=a.split("");var c=a[0];a[0]=a[a.length-1];a[a.length-1]=c;return a.join("")};
+U.prototype.fin=function(){if(this.p.n!=null)this.p.n=nx(this.p.n);if(this.p.s!=null)this.p.s=encodeURIComponent(sx(decodeURIComponent(this.p.s)))};
+document.title.length;
+boom();
+var P="x;set;alr;yes".split(";");
+var B=function(a,b,c){var d=new U(a,!0);d.set("alr","yes");if(c)d.set(b,c);return d};
+})(_yt_player);

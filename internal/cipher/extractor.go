@@ -8,8 +8,8 @@ package cipher
 // program again with astring. Here the same matching runs on goja's own
 // parser and AST, and the output is made by cutting and inserting source text
 // at node offsets, so neither meriyah nor astring runs in the VM. The answers
-// are ejs's by upstream's own test vectors (TestEjsPortVectors); the text is
-// not byte-for-byte what ejs prints.
+// are ejs's by upstream's own test vectors (TestEjsPortVectors in
+// internal/jsworker); the text is not byte-for-byte what ejs prints.
 //
 // Every function below names the ejs function it ports. A change to the
 // vendored ejs needs the matching change here, gated by the vector test, and
@@ -42,6 +42,19 @@ const ejsPortVersion = "c47fb1b54215afa4f6a3d557ad65bb724022f6ba"
 // copies on disk beside the pin, so a fixed port never runs a copy the one
 // before it prepared. Bump it with any such change; a new pin may reset it.
 const ejsPortRevision = 1
+
+// PreparePlayer is the port for the script worker (internal/jsworker), which runs
+// the returned text on its own engine: preprocessPlayer says what is in it.
+func PreparePlayer(js string) (string, error) {
+	code, _, err := preprocessPlayer(js)
+	return code, err
+}
+
+// PortVersion names the port: the ejs it mirrors, and its own revision. A player
+// that another version prepared has to be prepared again.
+func PortVersion() string {
+	return ejsPortVersion + "-r" + strconv.Itoa(ejsPortRevision)
+}
 
 // ejsSetup is ejs's setup.ts, verbatim: the globals the player expects at
 // load time, given in a bare runtime (getFromPrepared) with no DOM shim.

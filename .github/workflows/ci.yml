@@ -338,8 +338,8 @@ jobs:
         # pinned checksum pass: a failed download is a warning and the test
         # skips, so a YouTube outage or a retired player URL never turns the
         # run red. The Go side runs in the windows shards that run
-        # internal/bgutils/sidecar or internal/cipher (see "Fetch the
-        # real-player cipher fixture" there).
+        # internal/bgutils/sidecar, internal/jsassets or internal/jsworker
+        # (see "Fetch the real-player cipher fixture" there).
         timeout-minutes: 3
         continue-on-error: true
         run: |
@@ -535,11 +535,13 @@ jobs:
       - name: Fetch the real-player cipher fixture
         # The Go tests that send a real child a real YouTube player
         # (internal/bgutils/sidecar: the "solve cipher" round trip and the
-        # prepared-player store) and the gate of the goja fallback's port of
-        # ejs (internal/cipher: TestEjsPortVectors) read
+        # prepared-player store) and the gates of what prepares a player for
+        # the script worker (internal/jsworker: TestEjsPortVectors for the Go
+        # port of ejs, TestEjsVectors for ejs; internal/jsassets:
+        # TestEjsPreparesARealPlayer) read
         # internal/cipher/testdata/player_cb017549.js, which is YouTube's
         # code and gitignored. They run with it only in the windows shards
-        # whose packages include either package, as test-shard.sh says, so
+        # whose packages include one of these, as test-shard.sh says, so
         # moving a package keeps this step with it. It runs after the embed
         # blobs are in place because test-shard.sh lists a rest shard with
         # go list ./..., which fails without them. The switch that turns
@@ -555,8 +557,8 @@ jobs:
             echo "::warning title=Cipher fixture::could not list this shard's packages; the real-player cipher tests skip in this run"
             exit 0
           }
-          if ! grep -qE '/internal/(bgutils/sidecar|cipher)$' <<<"$pkgs"; then
-            echo "this shard runs neither internal/bgutils/sidecar nor internal/cipher"
+          if ! grep -qE '/internal/(bgutils/sidecar|jsassets|jsworker)$' <<<"$pkgs"; then
+            echo "this shard runs none of internal/bgutils/sidecar, internal/jsassets and internal/jsworker"
             exit 0
           fi
           if bash .github/scripts/fetch-cipher-fixture.sh; then

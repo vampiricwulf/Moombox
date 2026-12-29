@@ -31,7 +31,7 @@ Moombox vendors two upstream JS libraries into the BotGuard sidecar:
 The sidecar's V8 path is the **primary** cipher (ejs) and BotGuard (bgutils-js) implementation in v2.6.16+. The Go-side `internal/cipher/` and `internal/bgutils/` packages are the **fallback** when the sidecar is disabled or down — they reimplement the same algorithms in goja. `internal/cipher/extractor.go` is a Go port of the vendored ejs solver itself (owner ruling RV-12), pinned by `ejsPortVersion`.
 
 **Dual-update obligation:** When upstream ships a fix:
-- **ejs fix** → re-vendor `bgutil-sidecar/vendor/ejs/` to the new commit, bump `VERSION`, run `node build.mjs` to regenerate the bundle, **and port the same change into `internal/cipher/extractor.go`** (a standing cost the owner accepted, RV-12): move `ejsPortVersion` to the new pin, add upstream's new test pairs to `internal/cipher/ejs_vectors.json`, and pass `TestEjsPortVectors`. Goja is the last solver asked, for an n and a signature alike, after the sidecar on the main and the tv variant, the sig spec and the sidecar's readiness grace (`compositeSolver`, the one place that decides the order).
+- **ejs fix** → re-vendor `bgutil-sidecar/vendor/ejs/` to the new commit, bump `VERSION`, run `node build.mjs` to regenerate the bundle, **and port the same change into `internal/cipher/extractor.go`** (a standing cost the owner accepted, RV-12): move `ejsPortVersion` to the new pin, add upstream's new test pairs to `internal/cipher/ejs_vectors.json`, and pass `TestEjsPortVectors` (`internal/jsworker/vectors_test.go`). Goja is the last solver asked, for an n and a signature alike, after the sidecar on the main and the tv variant, the sig spec and the sidecar's readiness grace (`compositeSolver`, the one place that decides the order).
 - **bgutils-js fix** → bump pin in `bgutil-sidecar/package.json`, run `npm install`, run `node build.mjs`. Consider porting to `internal/bgutils/botguard.go` and friends.
 - **yt-dlp fix** → port to `internal/youtube/` or `internal/twitch/`. No sidecar mirror.
 
@@ -61,7 +61,7 @@ yt-dlp paths are under `yt_dlp/` in the upstream repo. The YouTube extractor is 
 |---------------|-------------|----------------|----------------|
 | `preprocessPlayer`, `modifyPlayer`, `getSolutions`, `multiTry` (`solvers.ts`), `extract` and the pool matchers (`nsig.ts`), `setupNodes` (`setup.ts`) | `bgutil-sidecar/vendor/ejs/` (bundled via esbuild) | `internal/cipher/extractor.go` | The Go port: each function named after the ejs one it mirrors, on goja's parser and AST |
 | `getFromPrepared` | `bgutil-sidecar/vendor/ejs/` (bundled via esbuild) | `internal/cipher/solver.go` | Runs the prepared player in a bare goja runtime, 10-slot LRU cache (`solverCacheSize`) |
-| Upstream test pairs (`src/yt/solver/test/tests.ts`) | — | `internal/cipher/ejs_vectors.json`, `TestEjsPortVectors` | The port's gate; bodies from `.github/scripts/fetch-ejs-vector-players.sh` |
+| Upstream test pairs (`src/yt/solver/test/tests.ts`) | — | `internal/cipher/ejs_vectors.json`, `TestEjsPortVectors` in `internal/jsworker/vectors_test.go` | The port's gate, on the script worker's engine; `TestEjsVectors` beside it asks ejs itself; bodies from `.github/scripts/fetch-ejs-vector-players.sh` |
 
 The sidecar runs ejs in V8 (Node.js). The `internal/cipher/` goja implementation is the fallback path when `use_sidecar = false` or the sidecar process is down. Vendored source pinned to commit SHA in `bgutil-sidecar/vendor/ejs/VERSION`.
 
@@ -190,7 +190,7 @@ cd bgutil-sidecar && node build.mjs
 # 7. Run the cipher test suite and the port's gate over the vector bodies:
 cd D:/Git/Moombox && go test -count=1 ./internal/cipher/...
 bash .github/scripts/fetch-ejs-vector-players.sh main tv es6 tcl   # or no args for all, ~800 MB
-go test -count=1 -timeout 30m -v -run TestEjsPortVectors ./internal/cipher/
+go test -count=1 -timeout 30m -v -run TestEjsPortVectors ./internal/jsworker/
 MOOMBOX_LIVE_CIPHER_TEST=1 go test -count=1 -timeout 180s -run "TestSidecarSolver" ./internal/cipher/...
 #    TestSidecarSolverGojaParity compares the port with the sidecar's ejs on
 #    every testdata fixture, for n and for signatures ('%' and the synthetic
