@@ -50,15 +50,34 @@ func TestAllowedInterpreterHosts(t *testing.T) {
 		"lh3.googleusercontent.com", "yt3.ggpht.com",
 		"rr2---sn-x.googlevideo.com",
 		"evil.tld", "evilgoogle.com", "google.com.evil.tld", "notgstatic.com",
-		"",
 	} {
-		wantRefused(t, "the host "+h, homepage(challengeWith("//"+h+"/js/th/a.js")), atnBadInterpHost)
+		wantRefused(t, "the host "+h, homepage(challengeWith("//"+h+"/js/th/a.js")), atnBadInterpHost+": "+h)
 	}
+	wantRefused(t, "no host", homepage(challengeWith("///js/th/a.js")), atnBadInterpHost)
 
 	// Userinfo must be refused rather than reasoned about: the authority's
 	// real host is not the one a careless reader sees.
 	for _, address := range []string{"//www.google.com@evil.tld/p.js", "//evil.tld@www.google.com/js/th/a.js"} {
 		wantRefused(t, address, homepage(challengeWith(address)), atnBadInterpHost+": userinfo present")
+	}
+}
+
+// If Google moves the script, somebody has to see where to, so the reason names a refused
+// host. But a page must not be able to write into the log what it likes.
+func TestARefusedHostIsNamed(t *testing.T) {
+	long := strings.Repeat("a", 96) + ".tld"
+	for address, named := range map[string]string{
+		"//evil.tld/js/th/a.js":         ": evil.tld",
+		"//Evil-1.TLD.:8443/js/th/a.js": ": evil-1.tld",
+		"//" + long + "/js/th/a.js":     ": " + long, // 100 characters
+		"//a" + long + "/js/th/a.js":    "",
+		"//visitor_data/js/th/a.js":     "",
+		"//visitor=data/js/th/a.js":     "",
+		"//gooğle.com/js/th/a.js":       "",
+		"//[::1]/js/th/a.js":            "",
+		"//evil .tld/js/th/a.js":        "",
+	} {
+		wantRefused(t, address, homepage(challengeWith(address)), atnBadInterpHost+named)
 	}
 }
 
@@ -114,7 +133,7 @@ func TestRejectsHostileOrigin(t *testing.T) {
 	hostile := `window.ytAtN({R:'{\"bgChallenge\":{\"program\":\"P\",\"globalName\":\"g\",` +
 		`\"interpreterUrl\":{\"privateDoNotAccessOrElseTrustedResourceUrlWrappedValue\":\"//evil.tld/p.js\"}}}'})`
 	page := `<html><script>var ytInitialPlayerResponse = {"shortDescription":"` + hostile + `"};</script></html>`
-	wantRefused(t, "a description", setting(settings)+page, atnBadInterpHost)
+	wantRefused(t, "a description", setting(settings)+page, atnBadInterpHost+": evil.tld")
 }
 
 // TestCanonicalizeChallengeRejectsReflectionEndpoints pins that an

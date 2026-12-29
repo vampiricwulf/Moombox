@@ -2,7 +2,9 @@
 // comes before every token, and decides which script may be fetched and run for it.
 //
 // A page has the visitor data and a challenge in it, and neither may get into the log. So
-// no error and no reason that this package gives quotes anything of a page.
+// no error and no reason that this package gives quotes anything of a page, with one
+// exception: the name of a refused script host (hostNameRe), because somebody has to see
+// it if Google moves the script.
 package botguard
 
 import (

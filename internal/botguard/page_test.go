@@ -85,7 +85,8 @@ func wantGenuine(t *testing.T, name, page string) {
 }
 
 // wantRefused checks that neither function gives anything of a page's challenge away, and
-// that both say why. The reasons are fixed texts, so nothing of the page is in them.
+// that both say why. It compares the whole reason, because nothing of the page may be in
+// it but the name of a refused host.
 func wantRefused(t *testing.T, name, page, reason string) {
 	t.Helper()
 	if got, why := ChallengeFromPage([]byte(page)); got != "" || why != reason {
@@ -198,7 +199,7 @@ func TestTextThatLooksLikeACall(t *testing.T) {
 // one further on is most likely not YouTube's, so it is not tried.
 func TestOnlyTheFirstChallengeCounts(t *testing.T) {
 	refused := challengeWith("//evil.tld/p.js")
-	wantRefused(t, "a second challenge", homepage(refused)+homepage(genuine), atnBadInterpHost)
+	wantRefused(t, "a second challenge", homepage(refused)+homepage(genuine), atnBadInterpHost+": evil.tld")
 }
 
 // A call that never ends is read to the end of the page, and a description can have

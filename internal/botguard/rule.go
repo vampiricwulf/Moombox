@@ -45,10 +45,9 @@ var staticScriptPathRe = regexp.MustCompile(`^/[A-Za-z0-9._~/-]+\.[Jj][Ss]$`)
 // So the rule is membership in this list and nothing else. Regional Google
 // domains are unsupported: the interpreter is served from a global host
 // (observed: www.google.com), and a genuinely-Google host missing here fails
-// closed — the challenge is dropped, and the reason says that it was the host
-// (atnBadInterpHost) without naming it, since nothing of a page gets into the
-// log. Look at a page for it, and add it deliberately rather than have a
-// pattern guess at it.
+// closed — the challenge is dropped and the rejected host is named in the
+// reason string (atnBadInterpHost) so it can be added deliberately rather
+// than guessed at by a pattern.
 var allowedInterpreterHosts = []string{
 	"www.google.com",
 	"google.com",
@@ -60,8 +59,10 @@ var allowedInterpreterHosts = []string{
 	"youtube.com",
 }
 
-// hostNameRe is what a host name looks like that is written in ASCII.
-var hostNameRe = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
+// hostNameRe is what a host has to look like to be compared with the list, and to be named
+// when it is refused. A page can have any text in the place of a host, and that must not
+// get into the log.
+var hostNameRe = regexp.MustCompile(`^[A-Za-z0-9.-]{1,100}$`)
 
 // checkedChallenge is a challenge that canonicalizeChallenge has let through.
 type checkedChallenge struct {
@@ -149,7 +150,7 @@ func canonicalizeChallenge(raw json.RawMessage) (checked checkedChallenge, reaso
 	}
 	host = strings.ToLower(host)
 	if !slices.Contains(allowedInterpreterHosts, host) {
-		return checkedChallenge{}, atnBadInterpHost
+		return checkedChallenge{}, atnBadInterpHost + ": " + host
 	}
 	// An allowlisted host is NOT the same as Google-authored bytes. www.google.com
 	// serves JSONP endpoints that reflect an attacker-supplied callback back at

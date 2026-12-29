@@ -164,7 +164,7 @@ type WatchPageResult struct {
 	// (botguard.ChallengeFromPage). A genuine absence and a silently-broken
 	// extractor both yield "", and this feature exists to diagnose 403s — so
 	// the two must be distinguishable in a log line. It quotes nothing of the
-	// page.
+	// page but the name of a refused script host.
 	AttestationReason string
 }
 
