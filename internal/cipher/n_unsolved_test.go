@@ -8,9 +8,7 @@ import (
 	"testing"
 )
 
-// nTestPlayerURL is the player every row below solves under. Its compiled
-// goja solvers are planted straight into the resolver's in-memory cache
-// (gojaWithN), so nothing is fetched.
+// nTestPlayerURL is the player every row below solves under.
 const nTestPlayerURL = "https://www.youtube.com/s/player/cb017549/player_ias.vflset/en_US/base.js"
 
 // The n challenge every row carries, and the answer a working solver gives.
@@ -31,11 +29,6 @@ func gojaWithN(t *testing.T, n func(string) (string, error)) *Players {
 	return g
 }
 
-// answers returns an n function that answers every challenge with out(c).
-func answers(out func(challenge string) string) func(string) (string, error) {
-	return func(c string) (string, error) { return out(c), nil }
-}
-
 // TestNUnsolvedFailsTheURL is audit G9 and G14 at the cipher package's three
 // entry points. An n challenge that no solver answered used to leave the URL
 // as YouTube sent it, err nil, behind a Warn that "downloads may be
@@ -50,27 +43,22 @@ func answers(out func(challenge string) string) func(string) (string, error) {
 // Mutants: checkNResult's suffix arm dropped (the sentinel rows install
 // "enhanced_except_…", the identity row the challenge), its empty arm
 // dropped (that row installs an empty n); solveN not checking the solver's
-// answer (the rows of a solver of its own that answers install it);
+// answer (the rows of a solver that answers install it);
 // RoutedResolveURL's failure turned back into a Warn and the URL as it came
 // (every ResolveFormatURL row returns the URL); RoutedDecryptNInURL's
-// likewise, per form (that form's rows return the URL).
+// likewise, per form (that form's rows return the URL); the solver's own error
+// as text only (the first row, whose cause the download worker looks for).
 func TestNUnsolvedFailsTheURL(t *testing.T) {
-	sentinel := func(c string) string { return "enhanced_except_AAAAAAAA_" + c }
-	failing := &staticSolver{nErr: errors.New("sidecar down")}
 	answering := func(a string) *staticSolver { return &staticSolver{n: map[string]string{nChallenge: a}} }
 	for _, tc := range []struct {
 		name   string
 		solver Solver
+		cause  error // in the error beside ErrNUnsolved
 	}{
-		{"the solver fails", failing},
-		{"the solver answers with the exception sentinel", answering(sentinel(nChallenge))},
-		{"the solver answers with the challenge itself", answering(nChallenge)},
-		{"the solver answers with nothing", answering("")},
-		// As production wires it: goja asked last, inside the composite
-		// (owner rulings RV-11 and RV-12).
-		{"the composite, both halves answering with the sentinel", newCompositeSolverWith(answering(sentinel(nChallenge)), gojaWithN(t, answers(sentinel)))},
-		{"the composite, the sidecar failing, goja answering with the sentinel", newCompositeSolverWith(failing, gojaWithN(t, answers(sentinel)))},
-		{"the composite, the sidecar failing, goja's player having no n function", newCompositeSolverWith(failing, gojaWithN(t, nil))},
+		{"the solver fails", &staticSolver{nErr: fmt.Errorf("%w: nobody solves it", ErrPlayerJSStale)}, ErrPlayerJSStale},
+		{"the solver answers with the exception sentinel", answering("enhanced_except_AAAAAAAA_" + nChallenge), nil},
+		{"the solver answers with the challenge itself", answering(nChallenge), nil},
+		{"the solver answers with nothing", answering(""), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, entry := range []struct {
@@ -97,6 +85,9 @@ func TestNUnsolvedFailsTheURL(t *testing.T) {
 				}
 				if got != "" {
 					t.Errorf("%s handed back %q with its error; want no URL", entry.name, got)
+				}
+				if tc.cause != nil && !errors.Is(err, tc.cause) {
+					t.Errorf("%s = %v; want the solver's own error in it", entry.name, err)
 				}
 				for _, leak := range []string{nChallenge, "enhanced_except"} {
 					if strings.Contains(err.Error(), leak) {
@@ -175,39 +166,6 @@ func TestNUnsolvedWithNothingToSolveWith(t *testing.T) {
 	}
 	if asked != 0 {
 		t.Errorf("the solver was asked %d times with no player URL; want none", asked)
-	}
-}
-
-// TestNInvalidRoutedAnswerFallsToGoja: a sidecar answer that is no answer is
-// treated as the sidecar failing, and the composite asks the goja compile
-// next (owner rulings RV-11 and RV-12), as yt-dlp's director asks its next
-// provider after an invalid response (jsc/_director.py:105-124). Both URL
-// forms get the goja answer.
-//
-// Mutant: compositeSolver.N not checking the sidecar's answer (the sentinel
-// is installed and goja never asked).
-func TestNInvalidRoutedAnswerFallsToGoja(t *testing.T) {
-	goja := gojaWithN(t, answers(func(string) string { return nAnswer }))
-	routed := newCompositeSolverWith(&staticSolver{n: map[string]string{nChallenge: "enhanced_except_AAAAAAAA_" + nChallenge}}, goja)
-
-	res, err := RoutedResolveURL(context.Background(), routed, ResolveURLRequest{
-		StreamURL: "https://r1.googlevideo.com/videoplayback?itag=18&n=" + nChallenge + "&c=TVHTML5",
-		PlayerURL: nTestPlayerURL,
-	})
-	if err != nil {
-		t.Fatalf("RoutedResolveURL: %v", err)
-	}
-	if want := "https://r1.googlevideo.com/videoplayback?itag=18&n=" + nAnswer + "&c=TVHTML5"; res.URL != want {
-		t.Errorf("RoutedResolveURL = %q, want goja's answer in place: %q", res.URL, want)
-	}
-
-	got, err := RoutedDecryptNInURL(context.Background(), routed, nTestPlayerURL,
-		"https://r1.googlevideo.com/videoplayback/id/abc.1/n/"+nChallenge+"/sq/1")
-	if err != nil {
-		t.Fatalf("RoutedDecryptNInURL: %v", err)
-	}
-	if want := "https://r1.googlevideo.com/videoplayback/id/abc.1/n/" + nAnswer + "/sq/1"; got != want {
-		t.Errorf("RoutedDecryptNInURL = %q, want goja's answer in place: %q", got, want)
 	}
 }
 

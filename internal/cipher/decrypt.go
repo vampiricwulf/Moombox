@@ -24,7 +24,7 @@ import (
 // an unsigned one, and the caller can act on the error. So does an n in the
 // query, with ErrNUnsolved; see solveN for what counts as an answer. When
 // solver fails once ctx has ended, either fails with ctx's error instead
-// (unsolvedN says why).
+// (outOfTime).
 func RoutedResolveURL(ctx context.Context, solver Solver, req ResolveURLRequest) (*ResolveURLResponse, error) {
 	if req.StreamURL == "" {
 		return nil, fmt.Errorf("stream URL: %w", ErrInputRequired)
@@ -47,11 +47,11 @@ func RoutedResolveURL(ctx context.Context, solver Solver, req ResolveURLRequest)
 	if req.EncryptedSignature != "" {
 		decryptedSig, err := solver.Sig(ctx, playerID, req.EncryptedSignature)
 		if err != nil {
+			what := "signature (player " + playerID + ")"
 			if ctx.Err() != nil {
-				// As for an n: unsolvedN says why.
-				return nil, fmt.Errorf("cipher: routed sig: %w (%v)", ctx.Err(), err)
+				return nil, outOfTime(ctx, what, err)
 			}
-			return nil, fmt.Errorf("cipher: routed sig: %w", err)
+			return nil, fmt.Errorf("cipher: %s: %w", what, err)
 		}
 		sigKey := req.SignatureKey
 		if sigKey == "" {
@@ -110,17 +110,15 @@ func RoutedResolveURL(ctx context.Context, solver Solver, req ResolveURLRequest)
 // and RoutedDecryptNInURL, which hand its error to unsolvedN. An answer that
 // checkNResult says is no answer counts as solver failing. It is checked here
 // for a solver that hands on whatever the player's n function returned. The
-// solver's own cause stays the wrapped one (ErrPlayerJSStale,
-// ErrSolverUnavailable).
+// error is the solver's as it came (ErrPlayerJSStale, ErrSolverUnavailable).
 func solveN(ctx context.Context, solver Solver, playerID, challenge string) (string, error) {
 	dec, err := solver.N(ctx, playerID, challenge)
 	if err == nil {
 		err = checkNResult(challenge, dec)
 	}
 	if err != nil {
-		slog.Debug("cipher: routed n-param decryption failed",
-			"player", playerID, "err", err)
-		return "", fmt.Errorf("routed n: %w", err)
+		slog.Debug("cipher: n-param decryption failed", "player", playerID, "err", err)
+		return "", err
 	}
 	return dec, nil
 }
@@ -128,17 +126,25 @@ func solveN(ctx context.Context, solver Solver, playerID, challenge string) (str
 // unsolvedN is the error of a URL whose n solveN got no answer for, because of
 // err. where says which n it is. It wraps ErrNUnsolved, on which a download
 // gives up every format of the player, and a live capture its path, to which it
-// can return once in a run.
-//
-// A caller whose own context has ended gets that context's error instead, with
-// err as text only. It has run out of time, which says nothing about the
-// player, and err can claim otherwise: a solver that was waiting for something
-// reports that it could not have it.
+// can return once in a run. A caller whose own context has ended gets that
+// context's error instead (outOfTime).
 func unsolvedN(ctx context.Context, where string, err error) error {
 	if ctx.Err() != nil {
-		return fmt.Errorf("cipher: n challenge (%s): %w (%v)", where, ctx.Err(), err)
+		return outOfTime(ctx, "n challenge ("+where+")", err)
 	}
 	return fmt.Errorf("%w (%s): %w", ErrNUnsolved, where, err)
+}
+
+// outOfTime is the error for a caller whose own context has ended without an
+// answer to its challenge, which what names. It is that context's error, with
+// err, the solver's, as text only. The caller has run out of time, which says
+// nothing about the player, and err can claim otherwise: a solver that was
+// waiting for something reports that it could not have it.
+func outOfTime(ctx context.Context, what string, err error) error {
+	if err == ctx.Err() { // the solver has nothing to add
+		return fmt.Errorf("cipher: %s: %w", what, err)
+	}
+	return fmt.Errorf("cipher: %s: %w (%v)", what, ctx.Err(), err)
 }
 
 // RoutedDecryptNInURL solves the n challenge of rawURL in both forms a

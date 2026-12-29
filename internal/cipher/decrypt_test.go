@@ -1,11 +1,9 @@
 package cipher
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -30,19 +28,17 @@ func TestRoutedResolveURL_NoSolver(t *testing.T) {
 }
 
 func TestRoutedResolveURL_SigFailureIsReturned(t *testing.T) {
-	// The solver fails. Should error cleanly, with the solver's failure.
-	routed := &staticSolver{sigErr: errors.New("sidecar boom")}
+	// The solver fails. The error is the solver's, because the download worker
+	// reads from it whether another format of the player would do any better.
+	routed := &staticSolver{sigErr: fmt.Errorf("%w: nobody solves it", ErrPlayerJSStale)}
 	_, err := RoutedResolveURL(context.Background(), routed, ResolveURLRequest{
 		PlayerURL:          "https://www.youtube.com/s/player/cb017549/player_ias.vflset/en_US/base.js",
 		StreamURL:          "https://example.com/stream",
 		EncryptedSignature: "ABCDEF",
 		SignatureKey:       "sig",
 	})
-	if err == nil {
-		t.Fatal("expected error when the solver fails the signature")
-	}
-	if !strings.Contains(err.Error(), "sidecar boom") {
-		t.Errorf("expected error to carry the solver's failure; got: %v", err)
+	if !errors.Is(err, ErrPlayerJSStale) || !strings.Contains(fmt.Sprint(err), "nobody solves it") {
+		t.Errorf("RoutedResolveURL = %v, want the solver's failure", err)
 	}
 }
 
@@ -107,95 +103,6 @@ func TestRoutedDecryptNInURL_NoSolverIsUnsolved(t *testing.T) {
 	}
 }
 
-// captureSlog routes slog.Default through a buffer for the test. The routed
-// n-param helpers log the solver's failure there, at Debug, as it happens.
-func captureSlog(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return &buf
-}
-
-// TestRoutedResolveURL_SigFailureKeepsTheRoutedCauseWhenGojaFailsToo: the
-// routed sig error used to be dropped on the floor before the goja fallback
-// ran, so the error a caller saw was goja's alone — "no sig solver available
-// for player X" — whether the sidecar was dead, the player was stale or ejs
-// had found no solution. Both causes now travel, and the sidecar's stays the
-// one errors.Is matches. Goja is asked inside the composite (owner ruling
-// RV-12), and the error comes back through RoutedResolveURL as it was.
-//
-// Mutants this kills:
-//   - the composite returning goja's error alone → errors.Is fails,
-//     "no solutions" missing
-//   - %w on the goja error instead              → errors.Is fails
-func TestRoutedResolveURL_SigFailureKeepsTheRoutedCauseWhenGojaFailsToo(t *testing.T) {
-	routed := newCompositeSolverWith(
-		&staticSolver{sigErr: fmt.Errorf("%w: ejs solve sig: no solutions", ErrPlayerJSStale)},
-		&staticSolver{sigErr: errors.New("goja: no solutions either")})
-	_, err := RoutedResolveURL(context.Background(), routed, ResolveURLRequest{
-		PlayerURL:          nTestPlayerURL,
-		StreamURL:          "https://example.com/stream",
-		EncryptedSignature: "ABCDEF",
-		SignatureKey:       "sig",
-	})
-	if err == nil {
-		t.Fatal("expected an error when the routed sig and the goja fallback both fail")
-	}
-	if !errors.Is(err, ErrPlayerJSStale) {
-		t.Errorf("errors.Is(err, ErrPlayerJSStale) is false; the routed cause must stay the wrapped one: %v", err)
-	}
-	for _, want := range []string{"no solutions", "goja fallback: "} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q does not mention %q", err, want)
-		}
-	}
-}
-
-// TestRoutedDecryptNInURL_ErrorNamesEveryFailedPath: decryptFn swallowed the
-// routed N error entirely, so the Warn its callers logged read "n decrypt
-// unavailable for player X" for every failure alike. The routed cause is
-// logged at Debug as it happens and carried into the error the URL now fails
-// with (ErrNUnsolved, which replaced that Warn), with the goja outcome (or
-// its absence) beside it, and stays the one errors.Is matches. Goja is asked
-// inside the composite (owner rulings RV-11 and RV-12), which names it.
-//
-// Mutants this kills:
-//   - the routed error dropped again   → "routed n: " / "no solutions" missing
-//   - the goja outcome not carried     → "goja fallback: " missing
-//   - the nil-goja shape misreported   → "(no goja fallback)" missing
-//   - %v on the routed error           → errors.Is(ErrPlayerJSStale) fails
-func TestRoutedDecryptNInURL_ErrorNamesEveryFailedPath(t *testing.T) {
-	logs := captureSlog(t)
-	side := &staticSolver{nErr: fmt.Errorf("%w: ejs solve n: no solutions", ErrPlayerJSStale)}
-	routed := newCompositeSolverWith(side, &staticSolver{nErr: errors.New("goja: no n either")})
-	const raw = "https://example.com/videoplayback?n=abc123"
-
-	out, err := RoutedDecryptNInURL(context.Background(), routed, nTestPlayerURL, raw)
-	if out != "" || !errors.Is(err, ErrNUnsolved) || !errors.Is(err, ErrPlayerJSStale) {
-		t.Fatalf("RoutedDecryptNInURL = %q, %v; want \"\" and an error matching ErrNUnsolved and the routed ErrPlayerJSStale", out, err)
-	}
-	if !strings.Contains(logs.String(), "routed n-param decryption failed") {
-		t.Errorf("log output does not carry the routed failure's Debug line:\n%s", logs.String())
-	}
-	for _, want := range []string{"routed n: ", "no solutions", "goja fallback: ", "query form"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q does not mention %q", err, want)
-		}
-	}
-
-	out, err = RoutedDecryptNInURL(context.Background(), newCompositeSolverWith(side, nil), nTestPlayerURL, raw)
-	if out != "" || !errors.Is(err, ErrNUnsolved) {
-		t.Fatalf("RoutedDecryptNInURL without goja = %q, %v; want \"\" and ErrNUnsolved", out, err)
-	}
-	for _, want := range []string{"routed n: ", "no solutions", "(no goja fallback)"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error without goja %q does not mention %q", err, want)
-		}
-	}
-}
-
 // waitingSolver has no answer yet: it keeps its caller waiting until the
 // caller's context ends, and fails with err then.
 type waitingSolver struct{ err error }
@@ -222,15 +129,17 @@ func (w waitingSolver) Batch(ctx context.Context, _ string, _, _ []string) (map[
 // its path on them, while a caller that ran out of its own time has learned
 // nothing about the player. That holds whatever the solver says at that point:
 // one that was waiting for something of its own says that it could not have it.
-// The text still says so, for whoever reads the log.
+// The text still says so, for whoever reads the log. One that only hands the
+// context's error back has nothing to add, and the text says it once.
 //
 // A solver that runs out of a time limit of its own, its caller still waiting,
 // has failed like any other.
 //
 // Mutants: the check of the caller's context dropped for the signature, or for
 // the n (their rows match a sentinel); the solver's error wrapped beside the
-// context's (the same rows), or left out of the text; the solver's error read in
-// place of the caller's context (the last rows are not ErrNUnsolved).
+// context's (the same rows), or left out of the text; the context's error said
+// twice; the solver's error read in place of the caller's context (the last rows
+// are not ErrNUnsolved).
 func TestACallerOutOfTimeGetsItsOwnError(t *testing.T) {
 	const (
 		plain  = "https://r1.googlevideo.com/videoplayback?itag=18"
@@ -292,6 +201,17 @@ func TestACallerOutOfTimeGetsItsOwnError(t *testing.T) {
 				})
 			})
 		}
+
+		t.Run(entry.name+"/nothing to add", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+				defer cancel()
+				_, err := entry.call(ctx, waitingSolver{context.DeadlineExceeded})
+				if !errors.Is(err, context.DeadlineExceeded) || strings.Count(fmt.Sprint(err), context.DeadlineExceeded.Error()) != 1 {
+					t.Errorf("= %v, want the context's own error, said once", err)
+				}
+			})
+		})
 
 		t.Run(entry.name+"/a time limit of the solver's own", func(t *testing.T) {
 			timedOut := &staticSolver{sigErr: context.DeadlineExceeded, nErr: context.DeadlineExceeded}

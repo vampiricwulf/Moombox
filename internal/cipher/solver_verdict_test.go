@@ -1,9 +1,11 @@
 package cipher
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +14,16 @@ import (
 
 	"github.com/vampiricwulf/Moombox/internal/bgutils/sidecar"
 )
+
+// captureSlog routes slog.Default through a buffer for the test.
+func captureSlog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
 
 // TestBrokenPlayerIsEvictedOncePerWindow: ejs throws preparing both bodies
 // of a player. Every solve used to evict the player's caches, refetch its
