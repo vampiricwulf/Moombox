@@ -304,6 +304,9 @@ func TestHomepageData(t *testing.T) {
 			if n := w.web.count("homepage"); n != 3 {
 				t.Errorf("%d requests for the homepage without another refusal, want three", n)
 			}
+			if n := w.web.count("interpreter"); n != 1 {
+				t.Errorf("%d requests for Google's script, want one: a refused link says nothing about it", n)
+			}
 		},
 		"a refused link right after the start": func(t *testing.T, w *world) {
 			w.wantToken(t, "the first mint", "video", false)
@@ -625,8 +628,9 @@ func TestALoadIsShared(t *testing.T) {
 	})
 }
 
-// When a mint fails for good, and the challenge of the homepage may be the reason, the next
-// one gets another homepage. Otherwise a bad one would cost all tokens for two hours.
+// When a mint fails for good, and the homepage or Google's script may be the reason, the next
+// one gets both of them anew. Otherwise a bad homepage would cost all tokens for two hours,
+// and a bad copy of the script for as long as Google does not give it another address.
 func TestAHomepageThatMayBeToBlame(t *testing.T) {
 	noFunction := wire.NewError(wire.KindScript, "no token function")
 	tooLong := wire.NewError(wire.KindTime, "asking BotGuard did not finish")
@@ -650,15 +654,21 @@ func TestAHomepageThatMayBeToBlame(t *testing.T) {
 			noAnswer(web)
 		}, blamed: true},
 
-		"the second attempt works":             {fails: map[string]error{"run 1.1": noFunction}, succeed: true},
-		"the other route works":                {web: noAnswer, succeed: true},
-		"the worker ends, twice":               {fails: map[string]error{"run 1.1": errWorkerGone, "run 2.1": errWorkerGone}},
-		"the page is closed, twice":            {fails: map[string]error{"run 1.1": notOpen, "run 1.2": notOpen}},
-		"one route fails, and then the worker": {fails: map[string]error{"run 1.2": errWorkerGone, "run 2.1": errWorkerGone}, web: noAnswer},
-		"the page does not open":               {fails: map[string]error{"open 1.1": noFunction}},
-		"no worker can be started":             {fails: map[string]error{"open 1.1": fmt.Errorf("%w: exit status 1", jshost.ErrUnavailable)}},
-		"Moombox closes":                       {fails: map[string]error{"run 1.1": jshost.ErrClosed}},
-		"the caller leaves":                    {limit: 500 * time.Millisecond}, // while BotGuard runs
+		"BotGuard ends the worker, twice":     {fails: map[string]error{"run 1.1": errWorkerGone, "run 2.1": errWorkerGone}, blamed: true},
+		"the token ends it, twice":            {fails: map[string]error{"token 1.1": errWorkerGone, "token 2.1": errWorkerGone}, blamed: true},
+		"one route fails, and BotGuard twice": {fails: map[string]error{"run 1.2": errWorkerGone, "run 2.1": errWorkerGone}, web: noAnswer, blamed: true},
+
+		"the second attempt works":            {fails: map[string]error{"run 1.1": noFunction}, succeed: true},
+		"the other route works":               {web: noAnswer, succeed: true},
+		"the worker ends once":                {fails: map[string]error{"run 1.1": errWorkerGone, "run 2.1": notOpen}},
+		"the second worker ends":              {fails: map[string]error{"run 1.1": notOpen, "run 1.2": errWorkerGone}},
+		"it ends once, and then cannot start": {fails: map[string]error{"run 1.1": errWorkerGone, "open 2.1": fmt.Errorf("%w: exit status 1", jshost.ErrUnavailable)}},
+		"it ends while pages open, twice":     {fails: map[string]error{"open 1.1": errWorkerGone, "open 2.1": errWorkerGone}},
+		"the page is closed, twice":           {fails: map[string]error{"run 1.1": notOpen, "run 1.2": notOpen}},
+		"the page does not open":              {fails: map[string]error{"open 1.1": noFunction}},
+		"no worker can be started":            {fails: map[string]error{"open 1.1": fmt.Errorf("%w: exit status 1", jshost.ErrUnavailable)}},
+		"Moombox closes":                      {fails: map[string]error{"run 1.1": jshost.ErrClosed}},
+		"the caller leaves":                   {limit: 500 * time.Millisecond}, // while BotGuard runs
 	} {
 		t.Run(name, func(t *testing.T) {
 			inWorld(t, func(t *testing.T, w *world) {
@@ -687,12 +697,48 @@ func TestAHomepageThatMayBeToBlame(t *testing.T) {
 				}
 				time.Sleep(time.Until(start.Add(time.Minute)))
 				w.wantToken(t, "a minute later", "video", true)
-				if n := w.web.count("homepage"); n != 2 && c.blamed || n != 1 && !c.blamed {
-					t.Errorf("%d requests for the homepage, want another one: %v", n, c.blamed)
+				want := 1
+				if c.blamed {
+					want = 2
+				}
+				if n, scripts := w.web.count("homepage"), w.web.count("interpreter"); n != want || scripts != want {
+					t.Errorf("%d requests for the homepage and %d for the script, want %d of each", n, scripts, want)
 				}
 			})
 		})
 	}
+	t.Run("Google's script was something else", func(t *testing.T) {
+		inWorld(t, func(t *testing.T, w *world) {
+			w.web.instead["interpreter"] = text("<html>")
+			w.wantNoToken(t, "with the page of a filter", false)
+
+			// That is not forgotten when the next loads fail. Their callers have left before
+			// BotGuard could fail once more.
+			for what, answer := range map[string]http.HandlerFunc{"homepage": status(500), "interpreter": status(404)} {
+				clear(w.web.instead)
+				w.web.instead[what] = answer
+				time.Sleep(time.Minute)
+				ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+				if _, err := w.maker.Mint(ctx, "video", false); err != context.DeadlineExceeded {
+					t.Errorf("without the %s Mint gives %v, want the context's error", what, err)
+				}
+				cancel()
+			}
+			time.Sleep(time.Minute)
+			clear(w.web.instead)
+			w.wantToken(t, "with Google's script", "video", false)
+			if n := w.web.count("homepage"); n != 4 {
+				t.Errorf("%d requests for the homepage, want four", n)
+			}
+
+			n := w.web.count("interpreter")
+			w.sleep(3 * time.Hour)
+			w.wantToken(t, "with the next homepage", "video", true)
+			if again := w.web.count("interpreter") - n; again != 0 {
+				t.Errorf("%d requests for a script that is good, want none", again)
+			}
+		})
+	})
 	t.Run("a newer one has come", func(t *testing.T) {
 		inWorld(t, func(t *testing.T, w *world) {
 			start := time.Now()

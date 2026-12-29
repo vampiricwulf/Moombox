@@ -103,12 +103,14 @@ func (m *Maker) awaitHomepage(ctx context.Context, loading <-chan struct{}) (*ho
 	return m.data, nil
 }
 
-// useUp has the homepage loaded again for the next minter, if d is still the last data.
+// useUp has the homepage loaded again for the next minter, after a mint has failed with d,
+// and Google's script with it. What came for that the last time can have been something else,
+// like the page of a filter. If there is newer data than d, that gets its chance.
 func (m *Maker) useUp(d *homepage) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.data.loaded.Equal(d.loaded) {
-		m.usedUp = true
+	if m.data == d {
+		m.usedUp, m.badScript = true, true
 	}
 }
 
@@ -130,6 +132,9 @@ func (m *Maker) mayLoad() bool {
 // for it have left, and what comes of it is kept. The caller holds m.mu.
 func (m *Maker) load() {
 	last, began, over := m.data, m.now(), make(chan struct{})
+	if m.badScript {
+		last = nil
+	}
 	m.loading, m.loadBegan = over, began
 	go func() {
 		var d *homepage
@@ -151,14 +156,14 @@ func (m *Maker) loaded(d *homepage, err error) {
 	defer m.mu.Unlock()
 	m.loading, m.loadErr = nil, err
 	if err == nil {
-		m.data, m.usedUp = d, false
+		m.data, m.usedUp, m.badScript = d, false, false
 	} else if _, ok := errors.AsType[tooMany](err); ok {
 		m.captcha = m.now()
 	}
 }
 
-// readHomepage loads the homepage, and the script that it names if that is not the one of
-// the last data.
+// readHomepage loads the homepage, and the script that it names. If that is the one of last,
+// it is taken over from there. last can be nil.
 func (m *Maker) readHomepage(last *homepage, began time.Time) (d *homepage, err error) {
 	start := time.Now()
 	defer func() {

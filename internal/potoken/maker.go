@@ -65,6 +65,7 @@ type Maker struct {
 
 	data      *homepage     // what the maker knows of the homepage; nil until a load has gone well
 	usedUp    bool          // since the data came, a link was refused, or a mint has failed with it
+	badScript bool          // a mint has failed with it, and that may be the fault of Google's script
 	loading   chan struct{} // closed when the load under way is over; nil if there is none
 	loadBegan time.Time     // the last load
 	loadErr   error         // what the last load failed with; nil if it went well
@@ -145,7 +146,7 @@ func (m *Maker) mint(ctx context.Context, binding string, after int) (string, er
 
 	// Two things are worth another page, each of them once: a page that was of no use, and
 	// a route that gave no integrity token. So a mint opens three pages at most.
-	lost := false
+	var lost error // how the first page was lost
 	for {
 		token, err := m.attempt(ctx, binding, &from)
 		if err == nil || ctx.Err() != nil {
@@ -153,12 +154,12 @@ func (m *Maker) mint(ctx context.Context, binding string, after int) (string, er
 		}
 		no, _ := errors.AsType[*routeError](err)
 		switch {
-		case isLost(err) && !lost:
-			lost = true
+		case lost == nil && isLost(err):
+			lost = err
 		case no != nil && from.noRoute == nil && m.canTake(no.route.other(), from.data):
 			from.route, from.noRoute = no.route.other(), err
 		default:
-			if dataInDoubt(err) {
+			if dataInDoubt(lost, err) {
 				m.useUp(from.data)
 			}
 			if from.noRoute != nil {
@@ -186,11 +187,15 @@ func pageFailed(err error) bool {
 	return ok || errors.Is(err, jshost.ErrGone)
 }
 
-// dataInDoubt reports whether err may be the fault of the homepage: BotGuard could not cope
-// with the challenge on it, or no route gave an integrity token for the answer.
-func dataInDoubt(err error) bool {
+// dataInDoubt reports whether a mint may have failed because of the homepage: BotGuard could
+// not cope with the challenge on it, or no route gave an integrity token for the answer. err
+// is how the mint has ended, and lost how it has lost its first page, nil if it has not.
+func dataInDoubt(lost, err error) bool {
 	if e, ok := errors.AsType[*wire.Error](err); ok {
 		return e.Kind != wire.KindNotLoaded // which only says that the page is gone
+	}
+	if errors.Is(err, jshost.ErrGone) {
+		return errors.Is(lost, jshost.ErrGone) // one worker can end by chance, two hardly do
 	}
 	_, ok := errors.AsType[*routeError](err)
 	return ok

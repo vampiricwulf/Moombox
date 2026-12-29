@@ -410,6 +410,12 @@ func (h *fakeHost) BotGuard(ctx context.Context, p jshost.PageID, in wire.BotGua
 	if err := h.work(ctx, "run", p, " homepage "+number); err != nil {
 		return "", err
 	}
+	if !strings.HasPrefix(page.interpreter, "SECRET script ") { // but the page of a filter, say
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		delete(h.pages, p)
+		return "", wire.NewError(wire.KindScript, "SyntaxError: unexpected token in expression: '<'")
+	}
 	answer, err := json.Marshal(fakeAnswer{p, in.Program, in.Binding})
 	if err != nil {
 		h.t.Errorf("the binding %s is no JSON", in.Binding)
