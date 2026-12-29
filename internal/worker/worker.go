@@ -1685,9 +1685,10 @@ func (w *DownloadWorker) processJob(ctx context.Context, jobID string) {
 				job = fresh
 				continue
 			}
-			// A backlog VOD that ran out of disk waits in Queued for the space
-			// instead of ending in Error (requeueBacklogAfterDiskFull).
-			requeued, err := w.requeueBacklogAfterDiskFull(job, dlErr)
+			// A backlog VOD that ran out of disk, or that no script worker could
+			// be started for, waits in Queued instead of ending in Error
+			// (requeueBacklogAfterDownload).
+			requeued, err := w.requeueBacklogAfterDownload(job, dlErr)
 			if !requeued {
 				w.setJobError(job, err)
 			}

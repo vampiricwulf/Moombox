@@ -19,13 +19,14 @@ var (
 	ErrInputRequired = errors.New("required cipher input is missing")
 )
 
-// ErrSolverUnavailable signals that nobody can solve anything at the moment: no
-// script worker can be started, or the caller has no solver at all. A signature
-// that a learned pattern answers does not fail with it. The download worker
-// reads it as a failure every format of the player shares
-// (systemicResolveFailure, internal/worker/challenge_free.go): while it lasts,
-// only formats that need no player JS are left.
-var ErrSolverUnavailable = errors.New("cipher: the solver is not available")
+// ErrSolverUnavailable signals that nobody can solve anything at the moment,
+// because no script worker can be started. A signature that a learned pattern
+// answers does not fail with it. The download worker reads it as a failure
+// every format of the player shares (systemicResolveFailure,
+// internal/worker/challenge_free.go): while it lasts, only formats that need no
+// player JS are left. Its text ends up in the job's error, for an operator, who
+// knows the script worker as the YouTube helper.
+var ErrSolverUnavailable = errors.New("the YouTube helper is not available")
 
 // ErrPlayerJSStale signals that no way leads to an answer (WorkerSolver):
 // neither the port of ejs nor ejs itself can solve the challenge with the

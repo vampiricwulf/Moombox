@@ -453,7 +453,9 @@ missing then.
 If there is no such copy, the job fails and stays in `Error`. Once the warning
 has gone, **Resume** keeps what was already recorded and continues, for example
 with a stream that still runs. **Reinitialize** discards it and starts over, so
-use that only if nothing was recorded (see [Jobs](jobs.md#error)).
+use that only if nothing was recorded (see [Jobs](jobs.md#error)). A backlog VOD
+does not fail at once when the helper cannot be started: it goes back to
+`Queued` and is [retried up to three times](jobs.md#backlog-retries).
 
 If the helper cannot be started at all, a download first waits up to a minute
 for it. The job's log says which path it took and why.
