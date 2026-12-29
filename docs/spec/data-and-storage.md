@@ -1768,44 +1768,33 @@ Beside the log sits `<log name>-crash.log` (`moombox-crash.log` for the default 
 
 ---
 
-## BotGuard Sidecar Cache (`%LOCALAPPDATA%/Moombox/sidecar/`)
+## Players on Disk (`Moombox/players`)
 
-Moombox extracts the embedded Node.js binary and BotGuard sidecar payload to a per-user cache directory on first launch. This is the only on-disk artifact Moombox produces outside its working directory.
-
-### Path
-
-`os.UserCacheDir() + "/Moombox/sidecar"`. On Windows: `%LOCALAPPDATA%/Moombox/sidecar`. Chosen over `%TEMP%` because Defender heuristics treat `%TEMP%` extractions of executables as more suspicious than `%LOCALAPPDATA%`.
-
-### Contents
+To answer YouTube's challenges Moombox runs YouTube's own video player (platform-services.md § Cipher Solver). It keeps what it needs for that in the user's own cache folder: `%LOCALAPPDATA%\Moombox\players` on Windows, `~/.cache/Moombox/players` on Linux (`CompiledDir`, `internal/cipher/compiled_store.go`), and with that on the volume in the Docker image, where `HOME` is `/data`. The temporary folder would not do, because on Linux it belongs to all users, and the script worker runs what lies here.
 
 ```
-%LOCALAPPDATA%/Moombox/sidecar/
-├── moombox-sidecar[.exe]            (the Node binary: at v24.24.0, ~91 MB on Windows and ~123-127 MB on Linux, extracted from the platform's gzipped ~36-46 MB node-<goos>-<goarch>.gz)
-├── package.json
-├── package-lock.json
-├── version.txt                      (the embedded Node manifest + "sidecar@<sha256 of sidecar.tar.gz>" — cache-invalidation key)
-├── src/
-│   ├── server.js                    (~900 lines, JSON-RPC server)
-│   ├── cipher.js                    (ejs signature/n solving)
-│   ├── homepage.js                  (homepage challenge extraction)
-│   └── player-store.js              (the players' disk store; MOOMBOX_SIDECAR_PLAYER_DIR)
-├── vendor/                          (the vendored ejs solver)
-├── node_modules/                    (production deps: bgutils-js, jsdom, transitives — ~19 MB)
-└── players/                         (the players the sidecar has prepared, player-store.js; MOOMBOX_SIDECAR_PLAYER_DIR)
+Moombox/players/
+├── <player>-<main|tv>-<tag>.qjs     a compiled player
+└── player_cache/
+    ├── <key>.js                     a player's main script, as YouTube sent it
+    ├── <key>.meta.json              the record of that script
+    └── <key>.sigspec.json           the signature patterns learned from the player, by length
 ```
 
-All told the first extraction is roughly 110 MB on Windows, ~146 MB on linux-amd64 and ~142 MB on linux-arm64; the operator docs say "roughly 115-150 MB" so the figure survives a Node pin bump.
+Moombox creates missing folders for their owner alone (`utils.MkdirOwnerOnly`), and leaves one that is there as it is. Everything in here is made again when it is missing. If the system names no cache folder, compiled players are not kept, and the scripts go to the temporary folder. Tokens and YouTube's homepage are never written to disk.
 
-### Lifecycle
+**A compiled player** has three parts: the SHA-256 of everything after the first line, a line of JSON, and the code. The JSON says which script the player was made from (its address, YouTube's date and its SHA-256), who prepared it, when YouTube last confirmed that script, and the four versions that the code depends on: the engine's, the port's, ejs's and that of the text around the player (`PlayerFormat`). `<tag>` stands for these four. So each version has files of its own, and two releases that share the folder, as during an update, do not take each other's.
 
-- **First launch:** `extractIfNeeded(cacheDir)` creates the dir, applies `utils.ApplyUserOnlyDACL` to tighten permissions to current-user-only (the directory is always Moombox's own), gunzips the platform's `node-<goos>-<goarch>.gz` into `moombox-sidecar[.exe]`, gunzip+tar-extracts `sidecar.tar.gz` using stdlib `archive/tar` + `compress/gzip` (no system tar required), writes `version.txt` last.
-- **Subsequent launches:** Compares the on-disk `version.txt` against the stamp `buildCacheStamp` computes: the embedded `bgembed.Version` (the Node pin) plus `sidecar@<sha256>` of the embedded tarball. The tarball hash is what makes a sidecar JS change a mismatch; `Version` alone does not move with it. On match AND key files present, skips extraction. On mismatch (Node version bump, sidecar JS update), deletes the old `version.txt`, then re-extracts the whole payload, removing what the dir held under each top-level name the tarball writes (`src`, `node_modules`, `vendor`, the manifests) so nothing from the previous payload is left behind. Files the tarball does not name are left alone.
-- **Tar-slip defense:** Rejects any tar entry whose target path escapes `cacheDir`.
-- **DACL hoist:** Runs even on cache-hit so users upgrading from v2.5.x (whose pre-existing dir was created with the looser inherited ACL) get the tightened DACL on the next launch.
+The engine believes what it loads, and damaged code can crash it or make it read memory at random. So a file that is not exactly what was written counts as missing, and is deleted. This is against damage only (security.md § Script from the Network). Files are written whole and put in their place by a rename, so nobody needs a lock, neither several goroutines nor two Moomboxes.
 
-### Cleanup
+**A script's record** has the `Last-Modified` and `ETag` that came with it, for the next conditional GET, and its length and SHA-256. `<key>` is a digest of the player's ID and its family (`CacheKey`, `internal/cipher/player_cache.go`), so addresses with another locale share the entry. A script that is empty or does not match its record counts as missing. A record from an older version may have no digest; the script is used then, and the digest is added. Without a date from YouTube the script is asked for in full and compared. The file's own date is no substitute: every answer renews it, so it can be later than that of a newer script, and YouTube would confirm the outdated one. When a script is replaced, what was made from the old one is deleted first and the record is written last. A program that ends in between then leaves nothing old beside a record of the new.
 
-Not currently auto-cleaned. The cache survives Moombox uninstall — operators wanting to reclaim the ~100 MB can manually delete the dir. A `moombox uninstall-data` CLI subcommand is planned but not in v2.6.0.
+**What is deleted, and when.** Both rules run at the start and every 24 hours:
+
+- Compiled players that nobody has asked for in 7 days (`CompiledStore.Sweep`), those of other versions among them, and what an interrupted write has left. Asking for one renews its date.
+- Scripts, records and patterns that YouTube has not confirmed for 24 hours (`PlayerCache.Evict`). Older ones count as missing anyway.
+
+**What older versions have left** goes once at every start, in the background (`cmd/moombox/node_leftovers.go`): the unpacked files of the Node helper in `Moombox/sidecar` in the same cache folder, 110 to 150 MB, and the scripts that used to be in the temporary folder. Nothing else in these places is touched, and a failure is no more than a Debug line.
 
 ---
 
