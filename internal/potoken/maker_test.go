@@ -14,13 +14,19 @@ import (
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/jshost"
+	"github.com/vampiricwulf/Moombox/internal/jsworker"
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
 	"github.com/vampiricwulf/Moombox/internal/treeguard"
 )
 
 // TestMain runs the package's tests through treeguard.Run, which fails the run when they
-// leave a file in this directory.
-func TestMain(m *testing.M) { os.Exit(treeguard.Run(m)) }
+// leave a file in this directory. For the live test the program is also the script worker.
+func TestMain(m *testing.M) {
+	if jsworker.Requested(os.Args) {
+		os.Exit(jsworker.Main("live test", os.Args))
+	}
+	os.Exit(treeguard.Run(m))
+}
 
 // From nothing to a token. The page and the homepage are asked for at the same moment, and
 // each step gets what the ones before it gave.
