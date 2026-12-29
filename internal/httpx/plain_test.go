@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -17,16 +18,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"regexp"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/vampiricwulf/Moombox/internal/httpx/httpxtest"
 )
 
 // harmful is what must not be in these texts: an address, or a piece of one.
-var harmful = regexp.MustCompile(`://|\.js|\d+\.\d+\.\d+\.\d+|:(443|\d{5})\b|youtube|login`)
+var harmful = regexp.MustCompile(`://|\.js|\d+\.\d+\.\d+\.\d+|:(443|\d{5})\b|youtube|login|player|db8|operator|office|10\.0`)
 
 // Why a request failed gets into the log, into both interfaces and into webhooks. So it has
 // to be readable, and it must not tell which addresses had a part in it.
@@ -47,6 +49,15 @@ func TestPlain(t *testing.T) {
 		return &http.Client{Transport: &http.Transport{Proxy: proxy}}
 	}
 
+	hostThatSays := func(answer string) string {
+		u, _ := url.Parse(says(t, answer))
+		return u.Host
+	}
+	refuses := func(status string) error { // a proxy, on the transport that the program has
+		return get(t, throughProxy(t, hostThatSays("HTTP/1.1 "+status+"\r\n\r\n")), "https://player.invalid/player.js")
+	}
+	const hidden = "not shown, because it has an address in it"
+
 	for name, c := range map[string]struct {
 		err    error
 		says   string
@@ -55,11 +66,11 @@ func TestPlain(t *testing.T) {
 		"nobody listens":                           {get(t, &http.Client{}, "http://"+nobody+"/player.js"), "refused", true},
 		"closed without an answer":                 {get(t, &http.Client{}, says(t, "")), "EOF", true},
 		"closed in the middle of it":               {get(t, &http.Client{}, says(t, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nvar")), "unexpected EOF", true},
-		"reset":                                    {brokenConnection(), syscall.ECONNRESET.Error(), true},
+		"reset":                                    {httpxtest.BrokenConnection(), syscall.ECONNRESET.Error(), true},
 		"no answer in time":                        {get(t, &http.Client{Timeout: 50 * time.Millisecond}, silent(t, false)), "no answer in time", true},
 		"no end of the answer in time":             {get(t, &http.Client{Timeout: 50 * time.Millisecond}, silent(t, true)), "no answer in time", true},
 		"a time limit further down":                {&net.OpError{Op: "dial", Net: "tcp", Addr: youtube, Err: context.DeadlineExceeded}, "no answer in time", true},
-		"no such name":                             {noSuchName(), "cannot be looked up", true},
+		"no such name":                             {httpxtest.NoSuchName(), "cannot be looked up", true},
 		"a certificate by nobody that we know":     {get(t, trusts(&tls.Config{RootCAs: x509.NewCertPool()}), secure.URL), "unknown authority", true},
 		"one by somebody with the name of another": {unknownAuthority(), "is signed by an unknown authority", true},
 		"a certificate for another name":           {get(t, trusts(&tls.Config{RootCAs: known, ServerName: "www.youtube.com"}), secure.URL), "for another name", true},
@@ -70,18 +81,37 @@ func TestPlain(t *testing.T) {
 			get(t, trusts(&tls.Config{RootCAs: known, ServerName: "example.com", Time: func() time.Time { return time.Date(2126, 1, 2, 3, 4, 5, 0, time.UTC) }}), secure.URL),
 			"expired or is not yet valid: current time 2126-01-02T03:04:05Z is after ", true},
 		"an expired certificate, as Windows says it": {badCertificate(x509.Expired, ""), "expired or is not yet valid", true},
-		"a proxy that is not there":                  {get(t, proxied(http.ProxyURL(&url.URL{Scheme: "http", Host: nobody})), "https://"+nobody), "refused", true},
+		"a connection that has gone silent":          {silentConnection(t), "connection lost", true},
+		"a proxy that is not there":                  {get(t, proxied(http.ProxyURL(&url.URL{Scheme: "http", Host: nobody})), "https://"+nobody), "the proxy: ", true},
+		"a proxy whose name is not known":            {&net.OpError{Op: "proxyconnect", Net: "tcp", Err: httpxtest.NoSuchName()}, "the proxy: its name cannot be looked up", true},
+		"a SOCKS proxy that is none": {get(t, proxied(http.ProxyURL(&url.URL{Scheme: "socks5", Host: hostThatSays("HTTP/1.1 400 Bad Request\r\n\r\n")})), "https://player.invalid/player.js"),
+			"the proxy: unexpected protocol version", true},
 		"a proxy with a mistyped address": {&net.OpError{Op: "dial", Net: "tcp",
 			Err: &net.AddrError{Err: "too many colons in address", Addr: "192.168.1.9:80:80"}}, "too many colons in address", true},
 
 		"a proxy whose address is none": {get(t, proxied(func(*http.Request) (*url.URL, error) { // what ProxyFromEnvironment says
 			return nil, fmt.Errorf("invalid proxy address %q: %v", "192.168.1.9:80:80", errors.New(`parse "http://192.168.1.9:80:80": invalid port ":80:80" after host`))
 		}), "http://"+nobody), "invalid proxy address", false},
-		"an answer that is none":  {get(t, &http.Client{}, says(t, "<a href=http://192.168.1.9/login>Log in</a>\r\n\r\n")), "malformed HTTP", false},
-		"a redirect to nowhere":   {get(t, &http.Client{}, says(t, "HTTP/1.1 302 Found\r\nLocation: http://192.168.1.9:80:80/login\r\n\r\n")), "Location", false},
-		"redirects without end":   {get(t, &http.Client{}, circle.URL), "10 redirects", false},
-		"an address that is none": {onlyErr(http.NewRequest(http.MethodGet, "https://www.youtube.com:80:80/player.js", nil)), "invalid port", false},
-		"the caller has left":     {&url.Error{Op: "Get", URL: "https://www.youtube.com/player.js", Err: context.Canceled}, "canceled", false},
+		// A proxy that does not get through either is an outage, and one that does not let us is none.
+		"a proxy that has rules": {refuses("403 Blocked, see http://192.168.1.1/why?user=operator"), "the proxy answers with status 403 Forbidden", false},
+		"a proxy that does not get through": {refuses("502 Connect to player.invalid:443 via 192.168.1.1 failed: Connection refused"),
+			"the proxy answers with status 502 Bad Gateway", true},
+
+		// Whatever else there is, no address gets out.
+		"words without an address": {errors.New("Busy until 12:55:18 (HTTP/1.x only, 3 of 4)."), "Busy until 12:55:18 (HTTP/1.x only, 3 of 4).", false},
+		"words with a name":        {errors.New("Not for player.invalid"), hidden, false},
+		"words with a link":        {errors.New("Blocked, see http://office/why"), hidden, false},
+		"words with IPv4":          {errors.New("No route to 10.0.0.1"), hidden, false},
+		"words with IPv6":          {errors.New("No route to 2001:db8::1, unreachable"), hidden, false},
+		"words with IPv6 in full":  {errors.New("No route to [2001:db8:1:2:3:4:5:6]"), hidden, false},
+		"words with a user":        {errors.New("operator@office may not"), hidden, false},
+		"words with a port":        {errors.New("player:3128 is busy"), hidden, false},
+		"two errors in one":        {errors.Join(httpxtest.BrokenConnection(), httpxtest.BrokenConnection()), hidden, true},
+		"an answer that is none":   {get(t, &http.Client{}, says(t, "<a href=http://192.168.1.9/login>Log in</a>\r\n\r\n")), "malformed HTTP", false},
+		"a redirect to nowhere":    {get(t, &http.Client{}, says(t, "HTTP/1.1 302 Found\r\nLocation: http://192.168.1.9:80:80/login\r\n\r\n")), "Location", false},
+		"redirects without end":    {get(t, &http.Client{}, circle.URL), "10 redirects", false},
+		"an address that is none":  {onlyErr(http.NewRequest(http.MethodGet, "https://www.youtube.com:80:80/player.js", nil)), "invalid port", false},
+		"the caller has left":      {&url.Error{Op: "Get", URL: "https://www.youtube.com/player.js", Err: context.Canceled}, "canceled", false},
 		"the caller has left while it was dialled": {&url.Error{Op: "Get", URL: "https://www.youtube.com/player.js",
 			Err: &net.OpError{Op: "dial", Net: "tcp", Addr: youtube, Err: context.Canceled}}, "canceled", false},
 	} {
@@ -90,6 +120,9 @@ func TestPlain(t *testing.T) {
 			text := err.Error()
 			if !strings.Contains(text, c.says) || strings.TrimRight(text, " :") != text {
 				t.Errorf("Plain gives %q, want %q in it, and no loose end", text, c.says)
+			}
+			if strings.Contains(text, "proxy") != strings.Contains(c.says, "proxy") {
+				t.Errorf("%q: is it about a proxy? want what %q says", text, c.says)
 			}
 			if found := harmful.FindString(text); found != "" {
 				t.Errorf("%q is in %q", found, text)
@@ -110,6 +143,75 @@ func TestPlain(t *testing.T) {
 	if err := Plain(nil); err != nil {
 		t.Errorf("Plain makes an error of nothing: %v", err)
 	}
+}
+
+// The hook that gives a proxy's refusal its text must let a proxy that does connect us alone.
+func TestAProxyThatConnects(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "var a") }))
+	srv.Listener = connecting{srv.Listener}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	known := x509.NewCertPool()
+	known.AddCert(srv.Certificate())
+	client := throughProxy(t, srv.Listener.Addr().String())
+	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: known}
+	resp, err := client.Get("https://example.com/player.js") // the name in the certificate, which nobody looks up
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if body, err := io.ReadAll(resp.Body); string(body) != "var a" || err != nil {
+		t.Errorf("the answer is %q, %v", body, err)
+	}
+}
+
+// connecting is a proxy and the server that it connects to in one: every connection begins
+// with the wish for another one.
+type connecting struct{ net.Listener }
+
+func (l connecting) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	http.ReadRequest(bufio.NewReader(c))
+	io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
+	return c, nil
+}
+
+// throughProxy returns a client on the program's transport, as it is with this proxy in the
+// environment.
+func throughProxy(t *testing.T, proxy string) *http.Client {
+	tr := NewTransport(TransportOptions{})
+	tr.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: proxy})
+	t.Cleanup(tr.CloseIdleConnections)
+	return ClientWithTransport(10*time.Second, tr)
+}
+
+// silentConnection is how a request ends on an HTTP/2 connection that says nothing any more,
+// without having been closed: Moombox's own health check gives it up.
+func silentConnection(t *testing.T) error {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	between := newBlackHoleProxy(t, srv.Listener.Addr().String())
+	const ping = 250 * time.Millisecond // see TestASilentlyDeadHTTP2ConnectionIsReplaced
+	tr := NewTransport(TransportOptions{HTTP2SendPingTimeout: ping, HTTP2PingTimeout: ping})
+	known := x509.NewCertPool()
+	known.AddCert(srv.Certificate())
+	tr.TLSClientConfig = &tls.Config{RootCAs: known}
+	t.Cleanup(tr.CloseIdleConnections)
+	client := ClientWithTransport(10*time.Second, tr)
+	address := "https://" + between.ln.Addr().String() + "/player.js"
+	resp, err := client.Get(address)
+	if err != nil {
+		t.Fatalf("while the connection is good: %v", err)
+	}
+	resp.Body.Close()
+	between.freeze()
+	return get(t, client, address)
 }
 
 // get asks for something and returns how that fails.
@@ -185,22 +287,6 @@ func silent(t *testing.T, begins bool) string {
 }
 
 var youtube = &net.TCPAddr{IP: net.IPv4(142, 250, 74, 46), Port: 443}
-
-// brokenConnection is what net/http says when a connection breaks. It has the address of
-// this PC in it.
-func brokenConnection() error {
-	return &net.OpError{Op: "read", Net: "tcp",
-		Source: &net.TCPAddr{IP: net.IPv4(192, 168, 1, 5), Port: 50234}, Addr: youtube,
-		Err: os.NewSyscallError("read", syscall.ECONNRESET)}
-}
-
-// noSuchName is what it says when a name cannot be looked up. Its text can have the two
-// addresses of that request in it.
-func noSuchName() error {
-	return &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{
-		Err:  "read udp 192.168.1.5:50234->192.168.1.1:53: i/o timeout",
-		Name: "www.youtube.com", Server: "192.168.1.1:53", IsTimeout: true}}
-}
 
 // badCertificate is what it says to a certificate that is not valid.
 func badCertificate(why x509.InvalidReason, detail string) error {

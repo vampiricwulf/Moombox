@@ -5,9 +5,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -25,6 +28,7 @@ func Plain(err error) error {
 	if e, ok := errors.AsType[*url.Error](err); ok {
 		err = e.Err // itself it is a net.Error, whatever has happened
 	}
+	text := reason(err)
 	e, failed := errors.AsType[net.Error](err)
 	timeout := failed && e.Timeout()
 	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
@@ -33,14 +37,30 @@ func Plain(err error) error {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		failed = true
 	}
+	if text == "http2: client connection lost" { // the health check has given it up (http2PingTimeout)
+		failed = true
+	}
 	if errors.Is(err, context.Canceled) {
 		failed = false // the caller has left, which says nothing about the connection
 	}
-	if !failed {
-		return errors.New(reason(err))
+
+	if address.MatchString(text) {
+		text = "the reason is not shown, because it has an address in it"
 	}
-	return &failedConnection{reason(err), timeout}
+	if e, ok := errors.AsType[*net.OpError](err); ok && (e.Op == "proxyconnect" || e.Op == "socks connect") {
+		text = "the proxy: " + text // or it would seem to be about the server
+	}
+	if !failed {
+		return errors.New(text)
+	}
+	return &failedConnection{text, timeout}
 }
+
+// address finds what no reason may have in it: a link, a login, a name with a dot, an address
+// as IPv4 or IPv6, a port. What reason returns has none as a rule, but several errors in one
+// have no bottom, and a server or a proxy can put anything into a text. Sentences, times and
+// "HTTP/1.x" pass.
+var address = regexp.MustCompile(`://|@|[\pL\pN_-]\.\pL[\pL\pN-]|\d+\.\d+\.\d+\.\d+|::|(\w+:){3}|:\d{3}`)
 
 // reason is the cause at the bottom of err. That mostly has no address in it. These kinds can
 // have one, and so can whatever stands in quotes, because it comes from an address or from the
@@ -72,6 +92,22 @@ func reason(err error) string {
 	}
 	text, _, _ := strings.Cut(err.Error(), `"`)
 	return strings.TrimRight(text, " :")
+}
+
+// proxyAnswered is the OnProxyConnectResponse of a transport. It gives an error to a proxy that
+// does not connect us. net/http would make one of the proxy's own text, which does not say who
+// is speaking, and which can have an address in it. A status from 500 on says that the proxy
+// did not get through either, so that is a failed connection.
+func proxyAnswered(_ context.Context, _ *url.URL, _ *http.Request, resp *http.Response) error {
+	if resp.StatusCode == http.StatusOK {
+		return nil
+	}
+	// Not "HTTP 407": the worker takes that for an answer of YouTube's (probeVote).
+	text := fmt.Sprintf("the proxy answers with status %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+	if resp.StatusCode < 500 {
+		return errors.New(text)
+	}
+	return &failedConnection{text, false}
 }
 
 // failedConnection is a net.Error that says nothing but its text.

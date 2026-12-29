@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"syscall"
@@ -213,23 +212,6 @@ func never(begins bool) http.HandlerFunc {
 	}
 }
 
-// brokenConnection is what net/http says when a connection breaks. It has the address of
-// this PC in it.
-func brokenConnection() error {
-	return &net.OpError{Op: "read", Net: "tcp",
-		Source: &net.TCPAddr{IP: net.IPv4(192, 168, 1, 5), Port: 50234},
-		Addr:   &net.TCPAddr{IP: net.IPv4(142, 250, 74, 46), Port: 443},
-		Err:    os.NewSyscallError("read", syscall.ECONNRESET)}
-}
-
-// noSuchName is what it says when a name cannot be looked up. Its text can have the two
-// addresses of that request in it.
-func noSuchName() error {
-	return &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{
-		Err:  "read udp 192.168.1.5:50234->192.168.1.1:53: i/o timeout",
-		Name: "www.youtube.com", Server: "192.168.1.1:53", IsTimeout: true}}
-}
-
 // The maker keeps what it knows of the homepage, whatever becomes of the worker, and loads
 // it again when it is old or used up.
 func TestHomepageData(t *testing.T) {
@@ -370,7 +352,7 @@ func TestAFailedLoad(t *testing.T) {
 		took time.Duration // until the mint goes on
 	}{
 		"status 500":              {func(web *fakeWeb) { web.instead["homepage"] = status(500) }, 300 * time.Millisecond},
-		"no connection":           {func(web *fakeWeb) { web.broken["homepage"] = brokenConnection() }, 0},
+		"no connection":           {func(web *fakeWeb) { web.broken["homepage"] = httpxtest.BrokenConnection() }, 0},
 		"no answer":               {func(web *fakeWeb) { web.instead["homepage"] = never(false) }, 8 * time.Second},
 		"an answer without end":   {func(web *fakeWeb) { web.instead["homepage"] = never(true) }, 8 * time.Second},
 		"no challenge on it":      {func(web *fakeWeb) { web.instead["homepage"] = text("<html>") }, 300 * time.Millisecond},
@@ -443,8 +425,8 @@ func TestNoHomepageAtAll(t *testing.T) {
 		"a timeout below": {func(web *fakeWeb) {
 			web.broken["homepage"] = &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}
 		}, "no answer in time"},
-		"no connection":     {func(web *fakeWeb) { web.broken["homepage"] = brokenConnection() }, syscall.ECONNRESET.Error()},
-		"no such name":      {func(web *fakeWeb) { web.broken["homepage"] = noSuchName() }, "looked up"},
+		"no connection":     {func(web *fakeWeb) { web.broken["homepage"] = httpxtest.BrokenConnection() }, syscall.ECONNRESET.Error()},
+		"no such name":      {func(web *fakeWeb) { web.broken["homepage"] = httpxtest.NoSuchName() }, "looked up"},
 		"too many requests": {func(web *fakeWeb) { web.instead["homepage"] = status(429) }, "too many requests"},
 		"a captcha": {func(web *fakeWeb) {
 			web.instead["homepage"] = redirect("https://www.google.com/sorry/index?continue=x")

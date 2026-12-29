@@ -8,13 +8,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"regexp"
 	"strings"
 	"syscall"
 	"testing"
 	"testing/iotest"
 	"testing/synctest"
+
+	"github.com/vampiricwulf/Moombox/internal/httpx/httpxtest"
 )
 
 // fetches are the ways in which a player's script is fetched.
@@ -55,11 +56,6 @@ func (s status) RoundTrip(*http.Request) (*http.Response, error) { return httpAn
 // PC. But a job has to see in them whether the connection failed or YouTube answered: only the
 // first is worth waiting for.
 func TestAFailedFetchNamesNoAddress(t *testing.T) {
-	broken := &net.OpError{Op: "read", Net: "tcp",
-		Source: &net.TCPAddr{IP: net.IPv4(192, 168, 1, 5), Port: 50234},
-		Addr:   &net.TCPAddr{IP: net.IPv4(142, 250, 74, 46), Port: 443},
-		Err:    os.NewSyscallError("read", syscall.ECONNRESET)}
-	noName := &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "www.youtube.com", Server: "192.168.1.1:53"}}
 	harmful := regexp.MustCompile(`://|\.js|\d+\.\d+\.\d+\.\d+|:443|youtube`)
 
 	for name, c := range map[string]struct {
@@ -67,10 +63,10 @@ func TestAFailedFetchNamesNoAddress(t *testing.T) {
 		says      string
 		failed    bool // the connection did
 	}{
-		"no connection":         {failing{broken, false}, syscall.ECONNRESET.Error(), true},
-		"it breaks off":         {failing{broken, true}, syscall.ECONNRESET.Error(), true},
+		"no connection":         {failing{httpxtest.BrokenConnection(), false}, syscall.ECONNRESET.Error(), true},
+		"it breaks off":         {failing{httpxtest.BrokenConnection(), true}, syscall.ECONNRESET.Error(), true},
 		"it ends too early":     {failing{io.ErrUnexpectedEOF, true}, "unexpected EOF", true},
-		"the name is unknown":   {failing{noName, false}, "cannot be looked up", true},
+		"the name is unknown":   {failing{httpxtest.NoSuchName(), false}, "cannot be looked up", true},
 		"YouTube is in trouble": {status(http.StatusServiceUnavailable), "status 503", false},
 		"nothing is there":      {status(http.StatusNotFound), "status 404", false},
 	} {
