@@ -9,8 +9,9 @@ import (
 	"time"
 )
 
-// What a request can fail with besides a *wire.Error, which is the worker's own
-// answer. Callers use errors.Is: the first two come with the reason around them.
+// What a request can fail with besides the error of its context and a *wire.Error, which
+// says that the work itself has failed. Callers use errors.Is: the first two come with
+// the reason around them.
 var (
 	ErrUnavailable = errors.New("the script worker cannot be started")
 	ErrGone        = errors.New("the script worker ended")
