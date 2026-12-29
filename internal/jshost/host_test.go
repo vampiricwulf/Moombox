@@ -1441,14 +1441,21 @@ func TestManyCallersShareOneWorker(t *testing.T) {
 	}
 }
 
-// What the host sends is what the real worker takes, and the other way round.
-func TestTheRealWorker(t *testing.T) {
-	s := newInstalled(t, realWorker)
-	ctx := inAHurry(t)
+// smallPlayer returns a player with the parts of YouTube's that count, and little else.
+func smallPlayer(t *testing.T) []byte {
+	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "jsworker", "testdata", "synth_player.js"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return raw
+}
+
+// What the host sends is what the real worker takes, and the other way round.
+func TestTheRealWorker(t *testing.T) {
+	s := newInstalled(t, realWorker)
+	ctx := inAHurry(t)
+	raw := smallPlayer(t)
 	for _, by := range []string{wire.ByPort, wire.ByEjs} {
 		compiled, err := s.PreparePlayer(ctx, by, raw)
 		if err != nil {
@@ -1498,7 +1505,8 @@ func TestTheRealWorker(t *testing.T) {
 	mustBeCalm(t, &s.log)
 }
 
-// Google's script can do what it likes, except take the worker down.
+// What Google's script does wrong costs its page and not the worker, unless it takes more
+// memory than the whole worker may have.
 func TestHostileScripts(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the page is too slow under the race detector")
@@ -1523,6 +1531,32 @@ func TestHostileScripts(t *testing.T) {
 		}
 	}
 	mustBeCalm(t, &s.log)
+}
+
+// A worker that takes too much memory ends itself. Whoever has asked for the script that
+// does it is told so after a second try, and nobody after that is worse off.
+func TestAPlayerThatTakesTooMuchMemory(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector takes several times as much")
+	}
+	s := newInstalled(t, realWorker)
+	// 10 KB of labels are enough. The port's parser keeps an error for each of them and
+	// each around it, 1 GB in all.
+	_, err := s.PreparePlayer(t.Context(), wire.ByPort, []byte(strings.Repeat("a:", 5000)))
+	if want := jshost.ErrGone.Error() + ": fatal error: the script worker took "; !errors.Is(err, jshost.ErrGone) || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("the player gives the error %v, want %s…", err, want)
+	}
+	if n, left := s.started(), s.left(); n != 2 || len(left) != 0 {
+		t.Errorf("there have been %d workers, and %v still run, want two and none", n, left)
+	}
+	// Two in a row have died without an answer, so the next one is started half a second
+	// later. A caller that has the time does not notice.
+	if _, err := s.PreparePlayer(t.Context(), wire.ByPort, smallPlayer(t)); err != nil {
+		t.Errorf("the next player gives the error %v", err)
+	}
+	if n := s.started(); n != 3 {
+		t.Errorf("there have been %d workers, want three", n)
+	}
 }
 
 func TestCloseEndsTheProcess(t *testing.T) {
