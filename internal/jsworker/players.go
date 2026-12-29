@@ -41,7 +41,7 @@ func preparePlayer(ctx context.Context, by, js string) ([]byte, error) {
 	if err != nil {
 		return nil, failure(doing, err)
 	}
-	debug.FreeOSMemory() // the port leaves a syntax tree, and the compiler needs as much again
+	debug.FreeOSMemory() // or what the port leaves would add to what the compiler needs
 	code, err := compilePlayer(prepared)
 	if err != nil {
 		return nil, failure(doing, err)

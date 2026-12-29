@@ -131,7 +131,8 @@ func TestTheIntegrityTokenReachesBotGuard(t *testing.T) {
 	}
 }
 
-// Making the function for tokens takes the script most of the time.
+// The function that BotGuard makes for an integrity token serves for every token,
+// also when it comes as a promise.
 func TestAnIntegrityTokenIsUsedForManyTokens(t *testing.T) {
 	p := openTestPage(t)
 	mustRun(t, p, "var made=0;"+makingTokens("made++;return Promise.resolve(function(b){return Promise.resolve(Uint8Array.from([made, ...b]))})"))
