@@ -119,28 +119,40 @@ type playerMeta struct {
 	SHA256 string `json:"sha256,omitempty"`
 }
 
-// NewPlayerCache creates a player cache at the given base directory.
-// If cacheDir is empty, uses ~/.cache/yt-cipher/.
+// NewPlayerCache creates a player cache below cacheDir, which is meant to be the
+// user's own (CompiledDir): the script worker runs what is in it. If that is "" or
+// cannot be used, the cache is below the system's temporary folder, because without
+// one Moombox would not start.
 func NewPlayerCache(cacheDir string, logger interface {
 	Debug(msg string, args ...any)
 	Info(msg string, args ...any)
 	Warn(msg string, args ...any)
 	Error(msg string, args ...any)
 }) (*PlayerCache, error) {
-	if cacheDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, fmt.Errorf("get home dir: %w", err)
+	pc := &PlayerCache{lastBody: make(map[string]string), logger: logger}
+	if cacheDir != "" {
+		pc.cacheDir = filepath.Join(cacheDir, playerCacheSubdir)
+		err := pc.makeFolder()
+		if err == nil {
+			return pc, nil
 		}
-		cacheDir = filepath.Join(home, ".cache", "yt-cipher")
+		logger.Warn("cipher: YouTube's player scripts cannot be kept in the user's cache folder; they go into the temporary one", "err", err)
 	}
-
-	dir := filepath.Join(cacheDir, playerCacheSubdir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	pc.cacheDir = filepath.Join(os.TempDir(), "yt-cipher", playerCacheSubdir)
+	if err := pc.makeFolder(); err != nil {
 		return nil, fmt.Errorf("create cache dir: %w", err)
 	}
+	return pc, nil
+}
 
-	return &PlayerCache{cacheDir: dir, lastBody: make(map[string]string), logger: logger}, nil
+// makeFolder creates the cache's folder, and the one above it, if they are not there.
+// Both are for their owner alone. The one above holds the compiled players, and
+// CompiledStore leaves a folder that is there as it is.
+func (pc *PlayerCache) makeFolder() error {
+	if err := utils.MkdirOwnerOnly(filepath.Dir(pc.cacheDir)); err != nil {
+		return err
+	}
+	return utils.MkdirOwnerOnly(pc.cacheDir)
 }
 
 // extractPlayerIDFromURL extracts the player ID from a player URL without
@@ -416,6 +428,9 @@ func (pc *PlayerCache) PutPreprocessed(playerURL string, code string) error {
 func (pc *PlayerCache) atomicWrite(path string, data string) error {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
+	if err := pc.makeFolder(); err != nil { // somebody can have deleted it
+		return err
+	}
 	return utils.WriteFileAtomic(path, []byte(data), 0o644)
 }
 

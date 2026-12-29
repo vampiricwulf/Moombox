@@ -448,6 +448,50 @@ func TestFetch_Singleflight_CoalescesByCacheKey(t *testing.T) {
 	}
 }
 
+// The raw players are below the folder that the cache is given. Where that is none, or one
+// that nobody can use, they are in the system's temporary folder, because Moombox has to
+// start all the same.
+func TestWhereTheRawPlayersAre(t *testing.T) {
+	temp := t.TempDir()
+	for _, name := range []string{"TMP", "TEMP", "TMPDIR"} { // see os.TempDir
+		t.Setenv(name, temp)
+	}
+	const playerURL = "https://www.youtube.com/s/player/abcdef12/player_ias.vflset/en_US/base.js"
+	noFolder := filepath.Join(t.TempDir(), "file")
+	mustWrite(t, noFolder, nil)
+	given := filepath.Join(t.TempDir(), "Moombox", "players")
+	for _, c := range []struct {
+		name, dir, want string
+		above           int32 // lines above Debug
+	}{
+		{"a folder", given, given, 0},
+		{"no folder", "", filepath.Join(temp, "yt-cipher"), 0},
+		{"one that cannot be made", filepath.Join(noFolder, "players"), filepath.Join(temp, "yt-cipher"), 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			log := &storeLog{}
+			pc, err := NewPlayerCache(c.dir, log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := log.above.Load(); got != c.above {
+				t.Errorf("%d lines above Debug, want %d", got, c.above)
+			}
+			for _, when := range []string{"at first", "after somebody has deleted the folder"} {
+				if err := pc.Put(playerURL, "var player;"); err != nil {
+					t.Errorf("%s: %v", when, err)
+				}
+				if got := filepath.Dir(pc.FilePath(playerURL)); got != filepath.Join(c.want, "player_cache") || !fileExists(pc.FilePath(playerURL)) {
+					t.Errorf("%s: the player is in %s: %v, want it in %s", when, got, fileExists(pc.FilePath(playerURL)), c.want)
+				}
+				if err := os.RemoveAll(c.want); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 // waitForFetchesInSingleflight polls every goroutine's stack until want of
 // them are in PlayerCache.Fetch's fetchSF.Do — the leader inside the call,
 // the rest waiting on it — or within has passed, and returns how many were.

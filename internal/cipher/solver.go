@@ -38,6 +38,9 @@ type GojaResolver struct {
 	// maxTimedOutPlayers entries.
 	timedOutMu sync.Mutex
 	timedOut   map[string]refusal
+	// onLinkRefused and onScriptChanged are the solver's, or nil.
+	onLinkRefused   func(playerURL string)
+	onScriptChanged func(playerID, sha256 string)
 	// noNAnswer maps the CacheKey of a player whose prepared copy answered an
 	// n with no answer (noteNAnswer) to when that mark ends. Under timedOutMu,
 	// held to maxTimedOutPlayers entries; read by refuses only.
@@ -215,33 +218,46 @@ func NewGojaResolver(cacheDir string, logger interface {
 		logger:      logger,
 	}
 	pc.onChange = s.bodyChanged
-
-	// Auto-evict expired player cache entries on startup
-	if err := pc.Evict(); err != nil {
-		logger.Debug("[Cipher] player cache eviction skipped", "err", err)
-	}
-
-	// Background sweep: GojaResolver lives for the process lifetime. The 14-day
-	// TTL on disk entries means a long-running 24/7 process would never
-	// evict without this — startup-only eviction leaves entries for the
-	// full window. Goroutine runs forever; panic recovery per CLAUDE.md
-	// keeps a filesystem hiccup from killing it.
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				logger.Error("cipher: disk eviction goroutine panic", "panic", r)
-			}
-		}()
-		ticker := time.NewTicker(24 * time.Hour)
-		defer ticker.Stop()
-		for range ticker.C {
-			if err := pc.Evict(); err != nil {
-				logger.Warn("cipher: periodic disk eviction failed", "err", err)
-			}
-		}
-	}()
-
 	return s, nil
+}
+
+// Sweep deletes the scripts that nobody has asked for in a day, with everything that is
+// kept beside them.
+func (s *GojaResolver) Sweep() {
+	if err := s.playerCache.Evict(); err != nil {
+		s.logger.Debug("cipher: the old player scripts were not deleted", "err", err)
+	}
+}
+
+// OnLinkRefused sets who hears of every refused link (LinkRefused). It has to be set
+// before the first of them.
+func (s *GojaResolver) OnLinkRefused(fn func(playerURL string)) { s.onLinkRefused = fn }
+
+// OnScriptChanged sets who hears of the main script that a player has now, by its digest:
+// of each one that is another than the last, and of the first after a start. It has to be
+// set before anybody asks for a player.
+//
+// fn is called in the middle of the fetch that has found the script, and everybody else
+// who waits for that fetch waits for fn too. So it only takes note.
+func (s *GojaResolver) OnScriptChanged(fn func(playerID, sha256 string)) { s.onScriptChanged = fn }
+
+// LinkRefused notes that YouTube has refused a link that was made with a player (a 403).
+// What was learned from the player goes, because it can be what was wrong. The script
+// stays: whether YouTube has another one by now is for the solver to ask, before it uses
+// the player again.
+//
+// The solver hears of the link first. From then on it learns no pattern from an answer
+// that is in question. The other way round it could learn one again in between.
+func (s *GojaResolver) LinkRefused(playerURL string) {
+	if PlayerIDOf(playerURL) == "" {
+		return // no player had a part in that link
+	}
+	if s.onLinkRefused != nil {
+		s.onLinkRefused(playerURL)
+	}
+	playerID := PlayerIDFromURL(playerURL)
+	s.dropLearned(playerID)
+	s.logger.Debug("cipher: YouTube refused a link that was made with this player", "playerID", playerID)
 }
 
 // GetSolvers returns the sig/n solver functions for a player URL.
@@ -692,13 +708,18 @@ func (s *GojaResolver) PlayerJS(playerID string) (string, error) {
 	return body.JS, err
 }
 
-// bodyChanged is the player cache's onChange: it drops what is in memory of a
-// player's old body. The timestamp is not among it, because it knows which body
-// it is from (StsCache).
+// bodyChanged is the player cache's onChange. It drops the player's timestamp before it
+// tells the solver. One that is there is from another body, and that is not used in any
+// case (StsCache). But one can just be read from an older body, by somebody who still
+// waits for a fetch that nobody joins any more, and would be kept.
 func (s *GojaResolver) bodyChanged(now PlayerBody) {
 	key := CacheKey(now.URL)
 	s.dropSolverData(key)
 	s.unrefuse(key)
+	s.stsCache.InvalidateKey(key)
+	if s.onScriptChanged != nil {
+		s.onScriptChanged(PlayerIDFromURL(now.URL), now.SHA256)
+	}
 }
 
 // RemovePlayerJS satisfies cipher.PlayerSource. Drops every cache layer

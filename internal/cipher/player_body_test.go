@@ -726,8 +726,10 @@ func TestWhatWasMadeFromAnOldBody(t *testing.T) {
 	// makeAll makes all of it from the script that YouTube has now.
 	makeAll := func(t *testing.T, s *GojaResolver) {
 		t.Helper()
-		if _, err := s.GetSts(t.Context(), mainURL); err != nil {
-			t.Fatal(err)
+		for range 2 { // the first time the script is a new one, and nothing that comes with that is kept
+			if _, err := s.GetSts(t.Context(), mainURL); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := s.playerCache.PutPreprocessed(mainURL, "prepared"); err != nil {
 			t.Fatal(err)
@@ -799,8 +801,7 @@ func TestWhatWasMadeFromAnOldBody(t *testing.T) {
 		// nobody can tell.
 		{"PlayerBody after a day", mainURL, evict, playerBody, inMemory, inMemory, none},
 		{"PlayerBody after another Moombox", mainURL, otherMoombox, playerBody, all, all, none},
-		// The timestamp is there again in any case, because it is what was asked for.
-		{"GetSts", mainURL, nothing, fetchForTimestamp, all, all, []string{"timestamp"}},
+		{"GetSts", mainURL, nothing, fetchForTimestamp, all, all, none},
 		// When a script comes, the timestamp has to be read from it again.
 		{"Recheck", mainURL, nothing, recheck(VariantMain, oldMain), all, notTimestamp, none},
 		{"Recheck after a day", mainURL, evict, recheck(VariantMain, oldMain), all, notTimestamp, none},
@@ -863,26 +864,75 @@ func TestWhatWasMadeFromAnOldBody(t *testing.T) {
 	})
 }
 
+// After a refused link everything goes that was learned from the player, because it can be
+// what was wrong. The script stays, and YouTube only has to say that it is still the
+// current one. The solver hears of the link before the patterns go: from then on it learns
+// none from an answer that is in question.
+func TestWhatARefusedLinkTakes(t *testing.T) {
+	script := bodyOf(mainURL, "var player = {signatureTimestamp:20001};", monday)
+	yt := serveScripts(t, script)
+	s := newRawPlayers(t)
+	for range 2 { // the first one is not kept, see TestWhatWasMadeFromAnOldBody
+		if _, err := s.GetSts(t.Context(), mainURL); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.putSigSpec(bodyID, 3, []int{2, 0, 1})
+	pattern := func() bool { _, there := s.sigSpec(bodyID, 3); return there }
+
+	var heard []string
+	s.OnLinkRefused(func(playerURL string) {
+		if heard = append(heard, playerURL); !pattern() {
+			t.Error("the pattern was gone before the solver has heard of the link")
+		}
+	})
+	yt.questions()
+	const page = "https://www.youtube.com/s/player/abcdef12/player_es6.vflset/de_DE/base.js" // as a page can name it
+	for _, playerURL := range []string{page, "", "https://www.youtube.com/watch?v=jNQXAC9IVRw"} {
+		s.LinkRefused(playerURL)
+	}
+	if want := []string{page}; !slices.Equal(heard, want) {
+		t.Errorf("the solver has heard of %q, want %q: the others name no player", heard, want)
+	}
+	if pattern() {
+		t.Error("the pattern is still there")
+	}
+	wantQuestions(t, yt) // that is for the solver to ask
+	if got, err := s.GetSts(t.Context(), mainURL); err != nil || got != "20001" {
+		t.Errorf("the timestamp is %q, %v, want 20001", got, err)
+	}
+	wantQuestions(t, yt, question{url: mainURL, since: monday}) // it was read anew, from the script that is there
+}
+
 // Whoever keeps something of a player elsewhere hears of every body that is another one
 // than the last, and of the first after a start.
 func TestWhoHearsOfANewBody(t *testing.T) {
 	old, now := bodyOf(mainURL, "var player = 1;", monday), bodyOf(mainURL, "var player = 2;", tuesday)
-	yt := serveScripts(t, old)
+	tcl := bodyOf(playerURLForID("abcdef12"+tclIDSuffix), "var player = 'tcl';", monday)
+	yt := serveScripts(t, old, tcl)
 	dir := t.TempDir()
-	var heard []PlayerBody
+	var heard []string
 	start := func() *GojaResolver {
 		s, err := NewGojaResolver(dir, testLogger{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		heard = nil
-		s.playerCache.onChange = func(b PlayerBody) { heard = append(heard, b) }
+		s.OnScriptChanged(func(playerID, sha256 string) { heard = append(heard, playerID+" "+sha256) })
 		return s
 	}
 	want := func(when string, bodies ...PlayerBody) {
 		t.Helper()
-		if !slices.Equal(heard, bodies) {
-			t.Errorf("%s: heard of %+v, want %+v", when, heard, bodies)
+		var changes []string
+		for _, b := range bodies {
+			id := bodyID
+			if b.URL == tcl.URL {
+				id += "-tcl" // the players of the two families have nothing in common
+			}
+			changes = append(changes, id+" "+b.SHA256)
+		}
+		if !slices.Equal(heard, changes) {
+			t.Errorf("%s: heard of %q, want %q", when, heard, changes)
 		}
 		heard = nil
 	}
@@ -891,6 +941,8 @@ func TestWhoHearsOfANewBody(t *testing.T) {
 	want("the first download", old)
 	wantBody(t, s, bodyID, VariantMain, old)
 	want("nothing new")
+	wantBody(t, s, bodyID+tclIDSuffix, VariantMain, tcl)
+	want("the player's other family", tcl)
 	yt.serve(now)
 	wantBody(t, s, bodyID, VariantMain, now)
 	want("another body", now)
@@ -920,7 +972,7 @@ func TestWhoHearsOfANewBodyGetsIt(t *testing.T) {
 	// so that only the disk can have it. It returns how often that was.
 	askAtOnce := func(t *testing.T, yt *scriptServer, s *GojaResolver) *int {
 		heard := new(int)
-		s.playerCache.onChange = func(PlayerBody) {
+		s.OnScriptChanged(func(string, string) {
 			*heard++
 			yt.down = true
 			defer func() { yt.down = false }()
@@ -929,7 +981,7 @@ func TestWhoHearsOfANewBodyGetsIt(t *testing.T) {
 			if got, err := s.PlayerBody(ctx, bodyID, VariantMain); err != nil || got != now {
 				t.Errorf("PlayerBody gave %+v, %v, want the new one", got, err)
 			}
-		}
+		})
 		return heard
 	}
 
