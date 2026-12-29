@@ -32,8 +32,12 @@ type openAlertsDoc struct {
 	// Disk is the disk family (diskAlerts): an open space warning or
 	// critical, and an open "Disk Monitoring Failed". Nil when neither is.
 	Disk *openDiskAlert `json:"disk,omitempty"`
-	// SidecarDown is an open "BotGuard Sidecar Down" (sidecarAlerts).
+	// SidecarDown is an open "BotGuard Sidecar Down" (sidecarAlerts), or an open
+	// "YouTube Tokens Failing" (helperAlerts). The two share the key, so that each
+	// closes what the other has left open.
 	SidecarDown bool `json:"sidecarDown,omitempty"`
+	// SignaturesDown is an open "YouTube Signatures Failing" (helperAlerts).
+	SignaturesDown bool `json:"signaturesDown,omitempty"`
 	// Channels holds, per platform, the channels whose "Channel Not
 	// Responding" is open (channelIncidents).
 	Channels map[string][]string `json:"channels,omitempty"`
@@ -179,7 +183,7 @@ func (a *openAlerts) snapshot() openAlertsDoc {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	d := openAlertsDoc{SidecarDown: a.doc.SidecarDown, DiskGateHeld: a.doc.DiskGateHeld,
+	d := openAlertsDoc{SidecarDown: a.doc.SidecarDown, SignaturesDown: a.doc.SignaturesDown, DiskGateHeld: a.doc.DiskGateHeld,
 		RateLimitHeldUntil: a.doc.RateLimitHeldUntil, LatencyBackfillHeldUntil: a.doc.LatencyBackfillHeldUntil}
 	if a.doc.Disk != nil {
 		disk := *a.doc.Disk

@@ -12,6 +12,7 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/notifications"
 	"github.com/vampiricwulf/Moombox/internal/notifications/notificationtest"
+	"github.com/vampiricwulf/Moombox/internal/ythelper"
 )
 
 // warnCounter counts Warn lines; everything else is dropped.
@@ -322,6 +323,86 @@ func TestSidecarOutageOpenAcrossARestartGetsItsClose(t *testing.T) {
 	if got := len(rec.Calls()); got != 0 {
 		t.Errorf("the start after the close sent %d calls, want none", got)
 	}
+}
+
+// TestHelperAlertsOpenAcrossARestart: the watch of a new run knows nothing of what
+// the last one has told the operator, and says of everything that it does not fail
+// until it has failed three times. So an alert that was left open is closed by a
+// success of its own and by nothing else. If the same fails again first, the operator
+// knows of it already, and hears when it is over.
+//
+// Mutants: close what the watch does not call failing; let any success close both;
+// send again when it fails again; leave SignaturesDown out of snapshot (nothing to
+// close); keep the file open after a close (the third run closes it once more).
+func TestHelperAlertsOpenAcrossARestart(t *testing.T) {
+	const tokens, signatures = "YouTube Tokens Working Again", "YouTube Signatures Working Again"
+	failing := helperSays("no worker")
+	bothFail := ythelper.Status{Tokens: failing, Signatures: failing}
+	for name, c := range map[string]struct {
+		next func(a *helperAlerts)
+		sent []string
+		open [2]bool // tokens, signatures
+	}{
+		"nothing happens": {func(a *helperAlerts) {}, nil, [2]bool{true, true}},
+		"a token": {func(a *helperAlerts) {
+			a.succeeded(ythelper.Tokens)
+			a.succeeded(ythelper.Tokens)
+		}, []string{tokens}, [2]bool{false, true}},
+		"a signature, then a token": {func(a *helperAlerts) {
+			a.succeeded(ythelper.Signatures)
+			a.succeeded(ythelper.Tokens)
+		}, []string{signatures, tokens}, [2]bool{}},
+		"tokens come and go, signatures are not failing": {func(a *helperAlerts) {
+			a.onChange(ythelper.Status{Tokens: failing})
+			a.onChange(ythelper.Status{})
+		}, []string{tokens}, [2]bool{false, true}},
+		"both fail again": {func(a *helperAlerts) {
+			a.onChange(bothFail)
+			a.succeeded(ythelper.Signatures) // of another player, says the watch
+		}, nil, [2]bool{true, true}},
+		"both fail again and end": {func(a *helperAlerts) {
+			a.onChange(bothFail)
+			a.onChange(ythelper.Status{})
+		}, []string{"YouTube Helper Working Again"}, [2]bool{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), openAlertsFileName)
+			first, _ := newTestHelperAlerts(t, path)
+			first.onChange(bothFail)
+
+			second, rec := newTestHelperAlerts(t, path)
+			c.next(second)
+			wantTitles(t, rec, c.sent...)
+			wantOpen(t, path, c.open[0], c.open[1])
+		})
+	}
+	t.Run("one was open, and both fail", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), openAlertsFileName)
+		first, _ := newTestHelperAlerts(t, path)
+		first.onChange(ythelper.Status{Tokens: failing})
+
+		second, rec := newTestHelperAlerts(t, path)
+		second.onChange(bothFail)
+		wantTitles(t, rec, "YouTube Signatures Failing")
+		wantOpen(t, path, true, true)
+	})
+}
+
+// TestSidecarOutageIsClosedByTheFirstToken: a version that knew only the sidecar left
+// its alert open. It counts as the one for tokens, as nothing else could close it.
+//
+// Mutant: seed nothing from sidecarDown (no close).
+func TestSidecarOutageIsClosedByTheFirstToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), openAlertsFileName)
+	if err := os.WriteFile(path, []byte(`{"sidecarDown":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, rec := newTestHelperAlerts(t, path)
+	a.succeeded(ythelper.Signatures)
+	wantTitles(t, rec)
+	a.succeeded(ythelper.Tokens)
+	wantTitles(t, rec, "YouTube Tokens Working Again")
+	wantOpen(t, path, false, false)
 }
 
 // TestChannelOutageOpenAcrossARestartGetsItsClose: a channel alert one process
