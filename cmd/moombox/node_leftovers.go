@@ -57,8 +57,9 @@ func removeUnpackedNode(dir string) error {
 	return os.RemoveAll(dir)
 }
 
-// oldPlayerRe matches the names that Moombox has given to a player, to what belongs to it,
-// and to the rest of either that a Moombox left when it was killed while it was writing.
+// oldPlayerRe matches the names that Moombox has given to a player and to what belongs to
+// it. The .tmp names are those of files that were still being written when Moombox was
+// killed.
 var oldPlayerRe = regexp.MustCompile(`^([0-9a-f]{16}|[0-9a-f]{64})` +
 	`\.(js|meta\.json|sigspec\.json|preprocessed\.js|prepared-ejs-[0-9a-f]{7}-r[0-9]+\.js)` +
 	`(\.([0-9]+\.)?tmp)?$`)

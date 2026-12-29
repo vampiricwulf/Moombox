@@ -166,6 +166,11 @@ func TestNodeLeftovers(t *testing.T) {
 		"only Node is there":        {files: node, left: []string{"cache/Moombox/"}},
 		"only the players":          {files: append(slices.Clone(players), newPlace), left: []string{newPlace, "temp/"}},
 		"nothing, not even folders": {},
+		"nothing is left, as at every later start": {
+			files: []string{newPlace + key + ".js", "temp/moombox-trim-1/part.ts"},
+			left:  []string{newPlace + key + ".js", "temp/moombox-trim-1/part.ts"},
+		},
+		"there is no temporary folder": {files: []string{newPlace}, left: []string{newPlace}},
 		"the players are not in the user's cache folder": {
 			files: append(slices.Concat(node, players), "cache/Moombox/players/0a1b2c3d-main-01234567.qjs"),
 			left:  append(slices.Clone(players), "cache/Moombox/players/0a1b2c3d-main-01234567.qjs"),
