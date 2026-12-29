@@ -326,7 +326,8 @@ func (pp *PotProvider) awaitMint(ctx context.Context, entry *inflightEntry) (ses
 
 // LinkRefused tells the maker that a link was refused: what the last tokens were
 // made from counts as used up. The finished tokens stay, because one refused link
-// says nothing about the others; whoever renews it asks with bypassCache.
+// says nothing about the others. So whoever renews it asks with bypassCache, or
+// calls InvalidateCaches as well, as the live recordings do.
 func (pp *PotProvider) LinkRefused() {
 	pp.maker.LinkRefused()
 	pp.mu.Lock()

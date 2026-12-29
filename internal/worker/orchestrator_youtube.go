@@ -793,6 +793,11 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 			if isRenditionChanged {
 				currentQuality = o.stagedPartQuality(ctx, result)
 			}
+			// Not when the monitor saw the change, or at one segment that stays
+			// refused: the link was good then.
+			if isQualityLost {
+				o.renewRefusedLink(jobCtx, result)
+			}
 			stopped := result
 			if switchBack(freshInfo, backVideoSeq, backAudioSeq) {
 				if isRefused {
@@ -1131,6 +1136,7 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 				curCtx.AudioStartSeq = result.AudioDownloader.CurrentSeq()
 			}
 			stoppedVideoSeq, stoppedAudioSeq := curCtx.VideoStartSeq, curCtx.AudioStartSeq
+			o.renewRefusedLink(jobCtx, result)
 			if switchBack(freshInfo, stoppedVideoSeq, stoppedAudioSeq) {
 				// curCtx is the new part's now: the stopped part's context,
 				// and the forced start on it, are not read again.
@@ -1482,6 +1488,28 @@ func qualityChangeQuiet(waiting bool, sinceLastSeg time.Duration) time.Duration 
 		return 0
 	}
 	return sinceLastSeg
+}
+
+// renewRefusedLink goes before a rebuild. When the downloads that stopped holds
+// ended on a refusal (engine.SegmentDownloader.StoppedOnRefusal), the rebuild
+// renews a refused link: the token maker hears of that first, and the finished
+// tokens go, because one of them is in the link and the setup would take it
+// again. With none left, the setup has a new one made.
+//
+// The 403 hooks report most refusals themselves (invalidate403Caches), and then
+// the maker hears of the link twice, which costs one more BotGuard run at most.
+// But they are for segments, so they miss an HLS playlist that is refused. They
+// fire once for a download, so they miss a second refusal. And the engine leaves
+// them alone when the answer to a DASH segment names the token, because they
+// drop the cipher solver as well, which is not at fault then.
+func (o *DownloadOrchestrator) renewRefusedLink(jobCtx *JobContext, stopped *DownloadResult) {
+	refused := func(d *engine.SegmentDownloader) bool { return d != nil && d.StoppedOnRefusal() }
+	if o.potProvider == nil || !refused(stopped.VideoDownloader) && !refused(stopped.AudioDownloader) {
+		return
+	}
+	o.logger.Warn("[POT] YouTube refused the link — the next one gets a new token", "jobID", jobCtx.Job.ID)
+	o.potProvider.LinkRefused()
+	o.potProvider.InvalidateCaches()
 }
 
 // refreshDownload re-creates downloaders for an in-progress live stream from

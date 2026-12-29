@@ -436,6 +436,7 @@ func (d *SegmentDownloader) fetchSegment(parent context.Context, segURL string) 
 	// the dedicated probe only fires when segment traffic has gone quiet
 	// (yt-dlp 8c1f07d81 reads the same header via dedicated HEAD requests).
 	d.noteHeadSeqFromResponse(resp)
+	d.lastRefused.Store(resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusGone)
 
 	if resp.StatusCode >= 400 {
 		// Read a short body snippet for diagnostic error messages. YouTube
