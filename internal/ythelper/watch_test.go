@@ -40,6 +40,7 @@ type trial struct {
 	t     *testing.T
 	begun time.Time
 	end   func() // ends Run and returns when it has ended
+	moved *atomic.Int64
 
 	mu     sync.Mutex
 	does   map[Capability]func(context.Context) error // what a check does; nil: it succeeds
@@ -102,6 +103,17 @@ func (x *trial) finds(c Capability, err error, takes time.Duration) {
 			return err
 		}
 	})
+}
+
+// moveClock moves the clock on the wall by d. The timers do not notice, as when a PC
+// has slept, or when its clock was wrong. To be called before run for the first time.
+func (x *trial) moveClock(d time.Duration) {
+	if x.moved == nil {
+		x.moved = new(atomic.Int64)
+		clock := x.now
+		x.now = func() time.Time { return clock().Add(time.Duration(x.moved.Load())) }
+	}
+	x.moved.Add(int64(d))
 }
 
 func (x *trial) isPaused() bool {
@@ -444,6 +456,36 @@ func TestChecksWaitForTheEndOfAPause(t *testing.T) {
 	})
 }
 
+// The hour after which the checks come less often begins when the state fails. The
+// hour of a rate limit before that is no part of it, whenever it begins.
+func TestAPauseIsNoPartOfTheFirstHour(t *testing.T) {
+	for name, c := range map[string]struct {
+		pause time.Duration
+		told  []string
+	}{
+		"before the first check": {0, []string{
+			"1h1m15s tokens since 0s, next 1h6m15s: no answer",
+			"1h6m15s tokens since 0s, next 1h11m15s: no answer"}},
+		"between the two": {40 * time.Second, []string{
+			"1h0m45s tokens since 0s, next 1h5m45s: no answer",
+			"1h5m45s tokens since 0s, next 1h10m45s: no answer"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				x := newTrial(t).run()
+				x.finds(Tokens, errNoAnswer, 0)
+				x.Report(Tokens, "", errNoAnswer)
+				synctest.Sleep(c.pause)
+				x.pause(true)
+				synctest.Sleep(time.Hour)
+				x.pause(false)
+				synctest.Sleep(9 * time.Minute)
+				x.wantTold(c.told...)
+			})
+		})
+	}
+}
+
 // What a check finds in a pause says nothing, as with every other attempt. Both are
 // made again after it, and together.
 func TestAPauseThatBeginsDuringACheck(t *testing.T) {
@@ -538,20 +580,81 @@ func TestAFailureOfItsOwnOutlivesTheOutage(t *testing.T) {
 	})
 }
 
-// During an outage the check chooses the player, so nobody can say which one fails
-// when it does. The checks go on asking for the same.
-func TestAFailureOfAnUnknownPlayer(t *testing.T) {
+// During an outage the check chooses the player, and then nobody can say which one
+// fails. It can be any, so the next one that works ends the failure.
+func TestAFailureThatNamesNoPlayer(t *testing.T) {
+	for name, begin := range map[string]func(x *trial){
+		"found by the check": func(x *trial) { x.Report(Signatures, "B", errNoWorker) },
+		"reported":           func(x *trial) { x.Report(Signatures, "", errNoAnswer) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				x := newTrial(t).run()
+				x.finds(Signatures, errNoAnswer, 0)
+				x.Report(Signatures, "B", nil)
+				begin(x)
+				for range 100 { // more than an hour in which signatures work
+					synctest.Sleep(40 * time.Second)
+					x.Report(Signatures, "B", nil)
+				}
+				synctest.Wait()
+				x.wantTold()
+
+				begin(x)
+				synctest.Sleep(5 * time.Minute)
+				x.Report(Tokens, "", nil) // says nothing about signatures
+				synctest.Wait()
+				x.wantStatus("signatures since 1h6m40s, next 1h13m10s: no answer")
+				x.Report(Signatures, "B", nil)
+				synctest.Wait()
+				x.wantStatus("all is well")
+			})
+		})
+	}
+}
+
+// Once a player is named, the checks ask for that one, and only that one ends it.
+func TestANamedFailureTakesThePlaceOfAnUnnamedOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		x := newTrial(t).run()
 		x.finds(Signatures, errNoAnswer, 0)
-		x.Report(Signatures, "B", errNoWorker)
-		synctest.Sleep(time.Minute)
-		x.Report(Signatures, "B", nil) // known before, so it proves nothing
-		synctest.Sleep(time.Minute)
-		x.wantStatus("signatures since 0s, next 6m30s: no answer")
-		x.finds(Signatures, nil, 0)
-		synctest.Sleep(24 * time.Hour)
-		x.wantChecks("30s tokens", "30s signatures", "1m30s signatures", "6m30s signatures")
+		x.Report(Signatures, "B", nil)
+		x.Report(Signatures, "", errNoAnswer)
+		synctest.Sleep(2 * time.Minute)
+		x.Report(Signatures, "A", errNoAnswer)
+		x.Report(Signatures, "B", nil)
+		synctest.Sleep(5 * time.Minute)
+		x.wantChecks("30s signatures", "1m30s signatures", "6m30s signatures A")
+		x.wantStatus("signatures since 0s, next 11m30s: no answer")
+		x.Report(Signatures, "A", nil)
+		synctest.Wait()
+		x.wantStatus("all is well")
+	})
+}
+
+// YouTube takes players back, too. Then nobody asks any more for the one that fails,
+// except for the checks, and it is no reason to warn.
+func TestAPlayerThatNobodyAsksForAnyMore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		x := newTrial(t).run()
+		x.finds(Signatures, errNoAnswer, 0)
+		x.Report(Signatures, "B", nil)
+		x.Report(Signatures, "A", errNoAnswer)
+		// worksUntil lets an hour pass at a time, with a success of B after each.
+		worksUntil := func(end time.Duration) {
+			for time.Since(x.begun) < end {
+				synctest.Sleep(time.Hour)
+				x.Report(Signatures, "B", nil)
+			}
+			synctest.Wait()
+		}
+		worksUntil(20 * time.Hour)
+		x.Report(Signatures, "A", context.Canceled) // somebody has asked for it, though
+		worksUntil(43 * time.Hour)
+		if !x.Status().Signatures.Failing {
+			t.Error("signatures do not fail any more 23 hours after somebody has asked for the player")
+		}
+		worksUntil(44 * time.Hour)
 		x.wantStatus("all is well")
 	})
 }
@@ -666,6 +769,28 @@ func TestACheckThatDoesNotEnd(t *testing.T) {
 			x.wantChecks("30s tokens", "16m30s tokens")
 			x.wantTold(failing, "16m30s all is well")
 		})
+	})
+}
+
+// While a check of tokens hangs, signatures cannot be asked. That is no failure of
+// theirs, and they are asked as soon as they can be.
+func TestACheckThatHangsSaysNothingAboutTheOther(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		x := newTrial(t).run()
+		release := make(chan struct{})
+		x.do(Tokens, func(context.Context) error { <-release; return nil })
+		x.finds(Signatures, errNoAnswer, 0)
+		x.Report(Tokens, "", errNoAnswer)
+		x.Report(Signatures, "A", errNoAnswer)
+		synctest.Sleep(20 * time.Minute)
+		x.wantChecks("30s tokens")
+		close(release)
+		synctest.Sleep(2 * time.Minute)
+		x.wantChecks("30s tokens", "20m0s tokens", "20m0s signatures A", "21m0s signatures A")
+		x.wantTold(
+			"11m45s tokens since 0s, next 16m45s: the check did not end within 5 minutes",
+			"20m0s all is well",
+			"21m0s signatures since 0s, next 26m0s: no answer")
 	})
 }
 
@@ -790,6 +915,22 @@ func TestReportsBeforeAndAfterRun(t *testing.T) {
 		synctest.Wait()
 		x.wantStatus(failing)
 		x.wantTold("1m30s " + failing)
+	})
+}
+
+// A busy Moombox reports many successes, and there is nothing to do about them.
+func TestSuccessesDoNotWakeRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		x := newTrial(t) // Run would take what is in news
+		x.Report(Tokens, "", nil)
+		x.Report(Signatures, "A", nil)
+		if len(x.news) != 0 {
+			t.Error("a success wakes Run although all is well")
+		}
+		x.Report(Tokens, "", errNoAnswer)
+		if len(x.news) != 1 {
+			t.Error("a first failure does not wake Run")
+		}
 	})
 }
 
@@ -1015,15 +1156,13 @@ func TestOnlySoManyPlayers(t *testing.T) {
 func TestSleepCounts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		x := newTrial(t)
-		var slept atomic.Int64
-		clock := x.now
-		x.now = func() time.Time { return clock().Add(time.Duration(slept.Load())) }
+		x.moveClock(0)
 		x.run()
 		x.finds(Tokens, errNoAnswer, 0)
 		x.Report(Tokens, "", errNoAnswer)
 		synctest.Sleep(100 * time.Second)
 		x.wantStatus("tokens since 0s, next 6m30s: no answer")
-		slept.Store(int64(8 * time.Hour))
+		x.moveClock(8 * time.Hour)
 		synctest.Sleep(15 * time.Second)
 		x.mu.Lock()
 		defer x.mu.Unlock()
@@ -1035,6 +1174,21 @@ func TestSleepCounts(t *testing.T) {
 	if now := New(Options{}).now(); now != now.Round(0) {
 		t.Errorf("the clock %v has a monotonic reading, which stands still while a PC sleeps", now)
 	}
+}
+
+// A clock that is set back does not put the checks off for as long.
+func TestAClockThatIsSetBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		x := newTrial(t)
+		x.moveClock(0)
+		x.run()
+		x.finds(Tokens, errNoAnswer, 0)
+		x.Report(Tokens, "", errNoAnswer)
+		synctest.Sleep(100 * time.Second)
+		x.moveClock(-5 * time.Hour)
+		synctest.Sleep(11 * time.Minute)
+		x.wantChecks("30s tokens", "1m30s tokens", "1m45s tokens", "6m45s tokens", "11m45s tokens")
+	})
 }
 
 func TestManyAtOnce(t *testing.T) {

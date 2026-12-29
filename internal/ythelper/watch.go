@@ -20,16 +20,26 @@ const (
 	// checkLimit is how long a check may take.
 	checkLimit = 5 * time.Minute
 
+	// longestWait is the most that a check is put off.
+	longestWait = 30 * time.Minute
+
 	// lookAgain is how often Run looks whether a pause is over, or a check due. A
 	// single timer for the next check would not do: it can stand still while a PC
 	// sleeps, and what became due in the meantime would come late.
 	lookAgain = 15 * time.Second
 
+	// outOfUse is the time without anybody asking for a player after which it counts
+	// as one that YouTube does not use any more.
+	outOfUse = 24 * time.Hour
+
 	maxPlayers = 64  // that are remembered
 	maxReason  = 300 // characters
 )
 
-var errTooLong = fmt.Errorf("the check did not end within %d minutes", checkLimit/time.Minute)
+var (
+	errTooLong = fmt.Errorf("the check did not end within %d minutes", checkLimit/time.Minute)
+	errNotMade = errors.New("not made, because the check of the other has not ended")
+)
 
 // Options is what a Watch needs.
 type Options struct {
@@ -40,8 +50,8 @@ type Options struct {
 	Check func(ctx context.Context, c Capability, key string) error
 
 	// Paused says that nothing can be learned at the moment, because Moombox is
-	// offline, waits out a rate limit, or is asked for a captcha. Report calls it, so
-	// it has to answer at once.
+	// offline, waits out a rate limit, or is asked for a captcha. Run and everybody who
+	// reports wait for its answer, and several may ask at the same time.
 	Paused func() bool
 
 	Logger interface {
@@ -68,6 +78,7 @@ type Watch struct {
 	news chan struct{}    // wakes Run; holds one
 	busy chan struct{}    // is full while Check runs
 	told Status           // what Run has told last
+	last Capability       // what Check was called for last; for the goroutine of start only
 
 	mu       sync.Mutex // for all that follows; no function from outside is called with it
 	cycles   map[Capability]*cycle
@@ -83,25 +94,29 @@ type Watch struct {
 // cycle is what goes on between a first failure and the success that ends it. A
 // capability without one is well.
 type cycle struct {
-	since  time.Time // the first failure
-	reason string    // of the last one
-	failed int       // the checks that have failed
-	next   time.Time // when the next check is due
+	since   time.Time // the first failure
+	reason  string    // of the last one
+	failed  int       // the checks that have failed
+	failing time.Time // when enough of them had, and the state began to fail
+	next    time.Time // when the next check is due
 
 	// own is what fails for another reason than the lack of a worker. If nothing
 	// does, the cycle ends as soon as there is a worker again.
 	own *failure
 }
 
-// failure is a reason that only a success with the right player removes.
+// failure is a reason that only the right success removes (Watch.disproves).
 type failure struct {
-	player string // the first that failed; "" for tokens, or if nobody knows it
+	player string // the first that was named; "" for tokens, or if none was
 	at     int    // Watch.reports when it did: players with a later first one are newer
 	reason string // the last
 }
 
-// player is when one was reported, as numbers of reports.
-type player struct{ first, last int }
+// player is when one was reported.
+type player struct {
+	first, last int       // as numbers of reports
+	asked       time.Time // the last one
+}
 
 // New returns a watch that knows of no failure. It needs Run to notice one.
 func New(o Options) *Watch {
@@ -117,13 +132,21 @@ func New(o Options) *Watch {
 }
 
 // Report says how an attempt at c went: err is nil if it worked. key is the player
-// for a signature, and "" for tokens. It never blocks and may be called at any time:
-// what comes before Run counts too, and what comes after its end does not.
+// for a signature, and "" for tokens. It never blocks and may be called at any time,
+// also before Run.
+//
+// These count for nothing, neither as a failure nor as a success: what comes in a pause
+// or after the end of Run, and an err in which errors.Is finds context.Canceled,
+// context.DeadlineExceeded or jshost.ErrClosed, because then the caller has gone or
+// Moombox ends. (jshost.ErrUnavailable counts, whatever else is in the error.) The
+// timeouts of net/http and of other contexts look the same. So an attempt that ran into
+// a limit of its own, while its caller was still there, has to be reported without them
+// in its error, or nobody ever hears of it.
 func (w *Watch) Report(c Capability, key string, err error) {
 	paused := w.o.Paused()
 	w.change(func(now time.Time) {
 		if c == Signatures && key != "" {
-			w.meet(key)
+			w.meet(key, now)
 		}
 		if !paused && !saysNothing(err) {
 			w.learn(c, key, err, now)
@@ -216,6 +239,9 @@ func (w *Watch) change(f func(now time.Time)) {
 		w.status = s
 		w.untold = append(w.untold, s)
 	}
+	if len(w.untold) == 0 && len(w.cycles) == 0 {
+		return // nothing for Run to do
+	}
 	select {
 	case w.news <- struct{}{}:
 	default: // Run is about to look anyway
@@ -238,21 +264,21 @@ func (cy *cycle) wait(now time.Time) time.Duration {
 		return 30 * time.Second
 	case cy.failed < checksToFail:
 		return time.Minute
-	case now.Sub(cy.since) < time.Hour:
+	case now.Sub(cy.failing) < time.Hour:
 		return 5 * time.Minute
 	}
-	return 30 * time.Minute
+	return longestWait
 }
 
 // meet remembers a player, and forgets the one whose last report is the longest ago
 // if there are too many. The one that fails stays.
-func (w *Watch) meet(key string) {
+func (w *Watch) meet(key string, now time.Time) {
 	w.reports++
 	p := w.players[key]
 	if p.first == 0 {
 		p.first = w.reports
 	}
-	p.last = w.reports
+	p.last, p.asked = w.reports, now
 	w.players[key] = p
 	if len(w.players) <= maxPlayers {
 		return
@@ -275,7 +301,7 @@ func (w *Watch) learn(c Capability, key string, err error, now time.Time) {
 	switch {
 	case err == nil:
 		w.noWorker = false
-		if cy := w.cycles[c]; cy != nil && (cy.own == nil || w.disproves(key, cy.own)) {
+		if cy := w.cycles[c]; cy != nil && (cy.own == nil || w.disproves(key, cy.own, now)) {
 			delete(w.cycles, c)
 		}
 	case errors.Is(err, jshost.ErrUnavailable):
@@ -284,7 +310,7 @@ func (w *Watch) learn(c Capability, key string, err error, now time.Time) {
 		w.fail(Signatures, err, now)
 	default:
 		cy := w.fail(c, err, now)
-		if cy.own == nil {
+		if cy.own == nil || cy.own.player == "" && key != "" {
 			cy.own = &failure{player: key, at: w.reports}
 		}
 		cy.own.reason = cy.reason
@@ -292,10 +318,12 @@ func (w *Watch) learn(c Capability, key string, err error, now time.Time) {
 }
 
 // disproves reports whether f is over when an attempt with this player works. Another
-// player that works says nothing about the one that failed, unless it is newer:
-// then YouTube has moved on to it.
-func (w *Watch) disproves(key string, f *failure) bool {
-	return key == f.player || w.players[key].first > f.at
+// player that works says nothing about the one that failed, unless YouTube has moved on:
+// to a newer one, or back to an older one, and then nobody asks any more for the one
+// that failed. If f names no player, it can be any.
+func (w *Watch) disproves(key string, f *failure, now time.Time) bool {
+	return f.player == "" || key == f.player || w.players[key].first > f.at ||
+		now.Sub(w.players[f.player].asked) >= outOfUse
 }
 
 // fail begins the cycle of c. If one goes on already, only its reason changes: what
@@ -342,7 +370,8 @@ func (w *Watch) due() (due []check, wait time.Duration) {
 		if wait == 0 {
 			wait = lookAgain
 		}
-		if left := cy.next.Sub(now); left > 0 {
+		// If more is left than any check is put off, the clock has been set back.
+		if left := cy.next.Sub(now); left > 0 && left <= longestWait {
 			wait = min(wait, left)
 		} else {
 			due = append(due, check{of: c, cycle: cy})
@@ -396,12 +425,21 @@ func (w *Watch) stillNeeded(c *check) bool {
 }
 
 // ask calls Check and returns what it says, or that it has not ended in time. One that
-// goes on after that is not waited for, but no other begins beside it.
+// goes on after that is not waited for, but no other begins beside it. When the next
+// call is for the same capability, it has not ended in time either. When it is for the
+// other, nothing is known about that: errNotMade.
 func (w *Watch) ask(ctx context.Context, c Capability, key string) error {
 	ctx, cancel := context.WithTimeout(ctx, checkLimit)
 	defer cancel()
+	var other <-chan time.Time
+	if c != w.last {
+		other = time.After(lookAgain) // time for one that keeps to its limit to clean up
+	}
 	select {
 	case w.busy <- struct{}{}:
+		w.last = c
+	case <-other:
+		return errNotMade
 	case <-ctx.Done():
 		return errTooLong
 	}
@@ -431,7 +469,7 @@ func (w *Watch) conclude(made []check) {
 	paused := w.o.Paused()
 	w.change(func(now time.Time) {
 		for _, c := range made {
-			if paused || errors.Is(c.err, jshost.ErrClosed) {
+			if paused || c.err == errNotMade || errors.Is(c.err, jshost.ErrClosed) {
 				c.cycle.next = now.Add(lookAgain) // it says nothing, so once more
 				continue
 			}
@@ -441,6 +479,9 @@ func (w *Watch) conclude(made []check) {
 			}
 			if c.err != nil {
 				c.cycle.failed++
+				if c.cycle.failed == checksToFail {
+					c.cycle.failing = now
+				}
 			}
 			c.cycle.next = now.Add(c.cycle.wait(now))
 		}
