@@ -125,11 +125,18 @@ func (w *worker) serves() bool {
 	return w != nil && w.hello && w.leaves.IsZero() && w.killed.IsZero()
 }
 
-// comes reports whether its start is under way, so that nobody knows yet how it ends. One
-// that was killed counts until its process has ended, or its time is over: only then the
-// reason is known. w can be nil here too.
-func (w *worker) comes(now time.Time) bool {
-	return w != nil && !w.hello && now.Before(w.deadline)
+// undecided reports whether there is something to wait for in a worker that takes no
+// requests. Either its start is under way, or it has just failed, and the reason comes
+// with the end of its process. Both have a limit, because the system may get neither
+// done. w can be nil here too.
+func (w *worker) undecided(now time.Time) bool {
+	switch {
+	case w == nil:
+		return false
+	case !w.hello:
+		return now.Before(w.deadline)
+	}
+	return w.reason == "" && now.Before(w.killed.Add(leaveTime))
 }
 
 // busyWith reports whether something has the slot.

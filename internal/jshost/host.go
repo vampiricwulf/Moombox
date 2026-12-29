@@ -1,6 +1,7 @@
 package jshost
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -402,8 +403,9 @@ func (h *Host) handOut(now time.Time, due func(time.Time) bool) {
 // start, an outage in which only such callers come would never end.
 //
 // During an outage, whoever has no time is turned away at once. The others wait for its
-// end, for a minute from its beginning at most. After that they wait for nothing but a
-// start that is under way: whatever was wrong can be long over, and only a start shows it.
+// end, for a minute from its beginning at most. After that they only wait until it is
+// known what becomes of a worker that was started: whatever was wrong can be long over,
+// and only a start shows it.
 func (h *Host) await(now time.Time, due func(time.Time) bool) {
 	t := &h.trouble
 	if t.holds(now) {
@@ -417,10 +419,10 @@ func (h *Host) await(now time.Time, due func(time.Time) bool) {
 	if !t.outage(now) {
 		return // an ordinary start is always waited for
 	}
-	enough := due(t.since.Add(outageTime)) && !h.worker.comes(now)
+	enough := due(t.since.Add(outageTime)) && !h.worker.undecided(now)
 	reason := t.reason
-	if h.worker != nil && h.worker.reason != "" {
-		reason = h.worker.reason // it has failed, but its process has not ended yet
+	if w := h.worker; w != nil && !w.killed.IsZero() { // so t.reason is an old one
+		reason = cmp.Or(w.reason, "the last one has failed, and the reason is not known yet")
 	}
 	h.turnAway(func(c *call) error {
 		c.mayWait = c.mayWait || MayWait(c.ctx)

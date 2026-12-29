@@ -790,6 +790,7 @@ func TestALoneCallerDuringALongOutage(t *testing.T) {
 		{"it says nothing and is hard to end", behaviour{Mute: true, Survives: time.Minute}, 30 * second, "no hello in 30s"},
 		{"it ends, but something else has its pipes", behaviour{Exits: true, Held: true}, 30 * second, "no hello in 30s"},
 		{"the system does not get it started", behaviour{Starts: time.Minute}, 30 * second, "no hello in 30s"},
+		{"it ends, but not its process", behaviour{Exits: true, Lingers: time.Minute}, 30 * second, "the last one has failed, and the reason is not known yet"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -822,6 +823,43 @@ func TestAWorkerThatFailsDuringALongOutage(t *testing.T) {
 			t.Error("CanStart gives true with a worker that was killed and has not ended")
 		}
 	})
+}
+
+// The worker dies of its first request. Whoever is in the queue then is told why, too. If
+// that takes too long, or there is no time to wait for it, nobody is told instead what was
+// wrong an hour ago.
+func TestAWorkerThatDiesDuringALongOutage(t *testing.T) {
+	const unknown = "the last one has failed, and the reason is not known yet"
+	for _, c := range []struct {
+		name    string
+		lingers time.Duration
+		told    time.Duration // when those in the queue are, after the death
+		why     string
+	}{
+		{"its process ends as well", 0, 0, "that is now"},
+		{"its process stays for a while", 10 * second, 5 * second, unknown},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newLongOutage(t, behaviour{Takes: second, Dies: wire.OpOpenPage, Stderr: "that is now\n", Lingers: c.lingers})
+				first := b.call(t.Context(), openPage)
+				queued := []*call{b.call(t.Context(), openPage), b.call(within(t, 61*second), openPage)}
+				hurried := b.call(within(t, 59*second), openPage)
+				check := func(who string, w *call, at time.Duration, why string) {
+					t.Helper()
+					w.mustEnd(who, time.Hour+second+at, jshost.ErrUnavailable)
+					if want := jshost.ErrUnavailable.Error() + ": " + why; w.err == nil || w.err.Error() != want {
+						t.Errorf("%s gets the error %v, want %s", who, w.err, want)
+					}
+				}
+				check("a caller in the queue that has no time", hurried, 0, unknown)
+				for _, w := range queued {
+					check("a caller in the queue", w, c.told, c.why)
+				}
+				check("the caller that it worked for", first, c.lingers, "that is now")
+			})
+		})
+	}
 }
 
 // All of them wait for the same start, also those who come while it is under way. Whoever
