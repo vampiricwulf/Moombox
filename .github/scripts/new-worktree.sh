@@ -5,23 +5,19 @@
 #
 # Creates branch <branch> from <start-point> (default: main) in
 # .worktrees/<branch, with each / turned into -> under the main checkout, then
-# gives it what git does not carry, all copied from the main checkout:
+# gives it what git does not carry:
 #
-#   - the embed blobs in internal/bgutils/embed/ (the sidecar tarball and the
-#     Node binaries), without which most packages do not compile;
-#   - the player fixtures in internal/cipher/testdata/, which the cipher tests
-#     read;
+#   - the player fixtures in internal/cipher/testdata/, copied from the main
+#     checkout: real YouTube players, which some tests read and skip without;
 #   - web/tests/node_modules, by `npm ci` there, so the DOM suites run.
 #
 # It ends with `go build ./...` as proof. Run it from anywhere inside the
 # repository. It deletes nothing and refuses a branch or directory that
-# exists. When the main checkout has no blobs to copy, or one it copies is an
-# empty stand-in, it says so: fetch them
-# there first (CLAUDE.md, "BotGuard sidecar embed prerequisites"), or run
-# embed-standins.sh in the worktree for compile-only work.
+# exists.
 #
-# The sidecar's own `npm test` needs `npm ci && node build.mjs` in the
-# worktree's bgutil-sidecar/; this script leaves that to whoever needs it.
+# jspage's `npm test` and its build need `npm ci --ignore-scripts` in the
+# worktree's jspage/; this script leaves that to whoever updates what is in
+# there.
 set -euo pipefail
 
 case ${1:-} in
@@ -59,17 +55,12 @@ while read -r f; do
 	[ -n "$f" ] || continue
 	mkdir -p "$wt/$(dirname "$f")"
 	cp -- "$f" "$wt/$f"
-	case $f in
-	internal/bgutils/embed/*)
-		[ -s "$f" ] || echo "new-worktree.sh: $f is an empty stand-in in the main checkout; replace it there and here before building anything to run" >&2
-		;;
-	esac
 	copied=$((copied + 1))
-done <<<"$(git ls-files --others --ignored --exclude-standard -- internal/bgutils/embed/ internal/cipher/testdata/)"
-echo "copied $copied ignored files (embed blobs, cipher fixtures)"
+done <<<"$(git ls-files --others --ignored --exclude-standard -- internal/cipher/testdata/)"
+echo "player fixtures copied: $copied"
 
-if [ -z "$(git ls-files --others --ignored --exclude-standard -- internal/bgutils/embed/)" ]; then
-	echo "new-worktree.sh: the main checkout has no embed blobs to copy; the build below will fail until the worktree has them or stand-ins" >&2
+if [ "$copied" -eq 0 ]; then
+	echo "new-worktree.sh: the main checkout has no player fixtures, so the tests that read one will skip; fetch-cipher-fixture.sh in the worktree downloads one" >&2
 fi
 
 if command -v npm >/dev/null 2>&1; then

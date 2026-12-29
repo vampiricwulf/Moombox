@@ -5,6 +5,15 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # The script engine. The scripts in internal/jsassets are compiled for
+      # one version of it, so a new one needs newly compiled files, and a
+      # check that YouTube accepts their tokens: jspage/README.md.
+      - dependency-name: modernc.org/libquickjs
+      # SQLite's libc, which the engine shares. SQLite wants exactly the
+      # version that its own go.mod names (ci.yml's lint job checks that),
+      # and an update of modernc.org/sqlite brings that one along.
+      - dependency-name: modernc.org/libc
     groups:
       charm:
         patterns:
@@ -17,21 +26,23 @@ updates:
         patterns:
           - "modernc.org/*"
 
+  # A pull request from this entry fails CI until somebody has built the
+  # scripts in internal/jsassets with the new package and committed them:
+  # jspage/README.md.
   - package-ecosystem: npm
-    directory: /bgutil-sidecar
+    directory: /jspage
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
     ignore:
       # meriyah and astring are version-lockstepped with the vendored ejs
-      # solver (bgutil-sidecar/vendor/ejs/) — bumped manually whenever
+      # solver (jspage/vendor/ejs/) — bumped manually whenever
       # upstream ejs moves its own pins, never independently.
       - dependency-name: meriyah
       - dependency-name: astring
 
   # The frontend test harness has its own lockfile and its own jsdom, which
-  # nothing was updating: on 2026-10-01 it sat at 30.0.1 while the sidecar's,
-  # covered by the entry above, had moved to 30.1.1.
+  # the entry above does not move.
   - package-ecosystem: npm
     directory: /web/tests
     schedule:

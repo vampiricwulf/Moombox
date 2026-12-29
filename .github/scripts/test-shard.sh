@@ -15,6 +15,10 @@
 # take most of a job on their own (internal/worker is the longest everywhere);
 # a flavour names only the shards that would otherwise push its rest past
 # about two minutes on a 4-vCPU runner, so linux names one and windows four.
+# web is a shard of several: its packages take 10 to 45 s each, about a minute
+# side by side on four CPUs, and would lengthen rest, which only worker
+# outlasts. The two halves of the script worker, internal/jshost and
+# internal/jsworker, are both in it for that reason; neither needs the other.
 #
 # --check fails unless, for every flavour: every package it names exists, no
 # package is in two of its shards, no shard is empty, the shards together are
@@ -28,7 +32,7 @@ shard_table='
 worker     internal/worker
 engine     internal/engine
 cookies    internal/cookies
-web        internal/bgutils/sidecar cmd/moombox internal/web/routes
+web        internal/jshost internal/jsworker cmd/moombox internal/web/routes
 '
 
 # flavour  GOOS     the named shards it runs besides rest

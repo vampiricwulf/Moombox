@@ -16,18 +16,17 @@ name: Vulnerability scan
 #     configuration per run, so it runs twice: for this runner (linux/amd64)
 #     and for windows/amd64, which has files, dependencies and
 #     standard-library halves of its own that the first pass never loads.
-#   - npm audit covers the two npm projects: the sidecar's runtime
-#     dependencies (what ships inside the binary) and the frontend test
-#     harness. Moderate and above fail; low is reported and passes.
-#   - audit-bundled.mjs covers meriyah and astring. They are the sidecar's
-#     devDependencies, so the audit above skips them, but build.mjs bundles
-#     them into vendor/ejs.bundle.js and they parse YouTube's player code on
-#     every cipher solve.
-#   - fetch-node -check-security fails when Node has published a security
-#     release on the pinned major line newer than the pin in
-#     tools/fetch-node/main.go (owner ruling R2-O1). npm audit cannot see the
-#     Node runtime the binary embeds, nor the undici inside it. A run that
-#     cannot reach nodejs.org warns and passes.
+#   - npm audit covers the two npm projects: what jspage bundles into the
+#     program (jsdom, and the meriyah and astring that ejs uses) and the
+#     frontend test harness. Moderate and above fail; low is reported and
+#     passes. In jspage it reads the dependencies only, so a library that is
+#     bundled has to be listed there: under devDependencies the audit would
+#     not see it. esbuild stands there on purpose. It runs only when
+#     somebody builds the scripts, and a new one changes the compiled page,
+#     after which somebody has to check again that YouTube accepts its
+#     tokens. A finding can also be about a package that the build replaces,
+#     such as undici: jspage/THIRD-PARTY-NOTICES.txt lists what really is in
+#     the program.
 
 on:
   schedule:
@@ -56,15 +55,6 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Stand in for the embed blobs
-        # govulncheck has to load every package, and internal/bgutils/embed
-        # does not load without the files its go:embed directives name. It
-        # analyses code, never the embedded bytes, so empty files replace the
-        # sidecar build and ~150 MB of Node downloads. The script finds the
-        # names from the go:embed directives, so the Windows pass below has
-        # its blob too.
-        run: bash .github/scripts/embed-standins.sh
-
       - name: Install govulncheck
         # Pinned, like staticcheck in ci.yml. The vulnerability database it
         # queries is live either way. Installed once, for this runner, and
@@ -88,22 +78,12 @@ jobs:
           GOARCH: amd64
         run: '"$RUNNER_TEMP/bin/govulncheck" ./...'
 
-      - name: npm audit (sidecar runtime dependencies)
+      - name: npm audit (what jspage bundles into the program)
         if: ${{ !cancelled() }}
-        working-directory: bgutil-sidecar
+        working-directory: jspage
         run: npm audit --omit=dev --audit-level=moderate
-
-      - name: npm audit (libraries bundled into the sidecar's ejs bundle)
-        if: ${{ !cancelled() }}
-        working-directory: bgutil-sidecar
-        run: node audit-bundled.mjs
 
       - name: npm audit (frontend test harness)
         if: ${{ !cancelled() }}
         working-directory: web/tests
         run: npm audit --audit-level=moderate
-
-      - name: Node pin is not behind a security release
-        # Reads nodejs.org/dist/index.json; fetches no binary.
-        if: ${{ !cancelled() }}
-        run: go run ./tools/fetch-node -check-security

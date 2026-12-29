@@ -6,22 +6,19 @@
 #
 # --quick (the default) is what CI's lint job checks, and runs no tests: gofmt,
 # `go mod tidy -diff`, go vet and go build for linux/amd64, windows/amd64 and
-# linux/arm64, the modernc.org/libc pin, the Dockerfile's Go version,
-# staticcheck for linux and windows (skipped when it is not installed),
-# `test-shard.sh --check` and `bash -n` over .github/scripts. In a tree that lacks the embed blobs it first runs
-# embed-standins.sh, so it works in a new worktree; see that script for what
-# a stand-in must never be used for.
+# linux/arm64, go vet of what only the build tag forced403 compiles, the
+# modernc.org/libc pin, the Dockerfile's Go version, staticcheck for linux and
+# windows (skipped when it is not installed), `test-shard.sh --check` and
+# `bash -n` over .github/scripts.
 #
-# --full adds the frontend node suite, the sidecar's `npm test` (skipped when
-# bgutil-sidecar/node_modules is absent), `go test -count=1 ./...` and a race
-# run over the packages with the most goroutines. The frontend gate fails when
+# --full adds the frontend node suite, jspage's `npm test` (skipped when
+# jspage/node_modules is absent), `go test -count=1 ./...` and a race run
+# over the packages with the most goroutines. The frontend gate fails when
 # web/tests/node_modules has no jsdom (run `npm ci` in web/tests): without it
 # the DOM suites skip and the suite would pass with most of its tests unrun.
 # Without internal/cipher/testdata/player_cb017549.js (gitignored: copy it
-# from the main checkout, or run fetch-cipher-fixture.sh) the tests that feed
-# the sidecar a real YouTube player skip, and a SKIP line says so.
-# It writes no stand-ins: the suite needs the real blobs (new-worktree.sh
-# copies them), and it stops before the tests when one is an empty stand-in.
+# from the main checkout, or run fetch-cipher-fixture.sh) the tests that read
+# a real YouTube player skip, and a SKIP line says so.
 # Run one --full at a time on a machine; two full suites side by side time
 # each other out.
 #
@@ -213,47 +210,22 @@ scripts_parse() {
 	return $status
 }
 
-# real_blobs: no file a go:embed directive names is an empty stand-in. (A
-# missing one stops the build at once and says so itself.)
-# A stand-in that --quick or embed-standins.sh left compiles, and then fails
-# tests a long way into the suite.
-real_blobs() {
-	local file dir name status=0
-	while read -r file; do
-		dir=$(dirname "$file")
-		while read -r name; do
-			case $name in '' | *[*?[]*) continue ;; esac
-			if [ -e "$dir/$name" ] && [ ! -s "$dir/$name" ]; then
-				echo "empty stand-in: $dir/$name"
-				status=1
-			fi
-		done <<<"$(sed -n 's|^//go:embed ||p' "$file" | tr ' ' '\n')"
-	done <<<"$(git grep -l -e '^/[/]go:embed ' -- '*.go')"
-	if [ "$status" -ne 0 ]; then
-		echo "the full suite needs the real embed blobs: copy them from the main checkout (new-worktree.sh does), or run \`go run ./tools/fetch-node\` and \`node build.mjs\` in bgutil-sidecar/"
-	fi
-	return $status
-}
-
 node_frontend() (
 	cd web/tests || exit 1
 	node --test --test-timeout=120000 ./*.test.mjs
 )
 
-node_sidecar() (
-	cd bgutil-sidecar || exit 1
+node_jspage() (
+	cd jspage || exit 1
 	npm test
 )
-
-if [ "$mode" = quick ]; then
-	bash .github/scripts/embed-standins.sh 2>&1 | tee -a "$log"
-fi
 
 gate "gofmt" gofmt_clean
 gate "go mod tidy -diff" go mod tidy -diff
 gate "go vet (linux/amd64)" on linux amd64 go vet ./...
 gate "go vet (windows/amd64)" on windows amd64 go vet ./...
 gate "go vet (linux/arm64)" on linux arm64 go vet ./...
+gate "go vet (the build tag forced403)" go vet -tags forced403 ./internal/engine/
 gate "modernc.org/libc pin" libc_pin
 gate "Dockerfile Go version" dockerfile_go
 if command -v staticcheck >/dev/null 2>&1; then
@@ -269,24 +241,16 @@ gate "test shards cover every package" bash .github/scripts/test-shard.sh --chec
 gate "bash -n .github/scripts" scripts_parse
 
 if [ "$mode" = full ]; then
-	echo "== embed blobs are real" >>"$log"
-	if ! real_blobs >>"$log" 2>&1; then
-		echo "FAIL  embed blobs are real"
-		real_blobs
-		echo "FAILED: see $log"
-		exit 1
-	fi
-	echo "PASS  embed blobs are real"
 	if [ -d web/tests/node_modules/jsdom ]; then
 		gate "frontend node suite" node_frontend
 	else
 		echo "FAIL  frontend node suite (no web/tests/node_modules/jsdom: npm ci in web/tests)"
 		failed=1
 	fi
-	if [ -d bgutil-sidecar/node_modules ]; then
-		gate "sidecar npm test" node_sidecar
+	if [ -d jspage/node_modules ]; then
+		gate "jspage npm test" node_jspage
 	else
-		skip "sidecar npm test" "no bgutil-sidecar/node_modules: npm ci && node build.mjs there"
+		skip "jspage npm test" "no jspage/node_modules: npm ci --ignore-scripts there"
 	fi
 	if [ ! -f internal/cipher/testdata/player_cb017549.js ]; then
 		skip "real-player cipher tests" "no internal/cipher/testdata/player_cb017549.js: bash .github/scripts/fetch-cipher-fixture.sh"

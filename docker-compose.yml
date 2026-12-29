@@ -6,7 +6,7 @@ services:
     # build: .
     container_name: moombox
     restart: unless-stopped
-    # tini as PID 1: reaps any orphaned ffmpeg/sidecar processes.
+    # tini as PID 1: reaps any orphaned ffmpeg or YouTube helper process.
     init: true
     # Give in-flight muxing/finalization time to complete on shutdown.
     stop_grace_period: 1m
@@ -34,7 +34,7 @@ services:
       - "774:774"
     volumes:
       # Everything lives under /data: config.toml, database, logs,
-      # staging, finished downloads, sidecar cache.
+      # staging, finished downloads, prepared YouTube players.
       - ./data:/data
       # Optional: put finished downloads on a separate (bigger) disk:
       # - /mnt/media/vods:/data/output
