@@ -11,18 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/vampiricwulf/Moombox/internal/bgutils"
 	"github.com/vampiricwulf/Moombox/internal/cipher"
-	"github.com/vampiricwulf/Moombox/internal/jshost"
-	"github.com/vampiricwulf/Moombox/internal/potoken"
-)
-
-// What the parts of the helper need of each other, and the rest of the program of them.
-var (
-	_ cipher.PlayerRunner = (*jshost.Host)(nil)
-	_ potoken.ScriptHost  = (*jshost.Host)(nil)
-	_ bgutils.TokenMaker  = (*potoken.Maker)(nil)
-	_ cipher.Solver       = (*cipher.WorkerSolver)(nil)
 )
 
 // aboveDebug notes the lines that an operator would see.

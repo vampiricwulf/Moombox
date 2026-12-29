@@ -3,20 +3,10 @@ package worker
 import (
 	"context"
 	"fmt"
-	"sync"
 
 	"github.com/vampiricwulf/Moombox/internal/cipher"
 	"github.com/vampiricwulf/Moombox/internal/youtube"
 )
-
-// cipherMissingWarnedURLs deduplicates the "cipher needed but missing"
-// warning per playerURL, so a session that probes the same player many
-// times only logs once. This is the relocated version of the
-// parse-phase cipherNeededButMissing warning that lived in
-// parseFormatsWithCipher pre-Stage-3 — we now warn at the moment a
-// strategy actually needs to resolve a sigCipher format and finds no
-// solver wired, which is the right semantic point.
-var cipherMissingWarnedURLs sync.Map // map[playerURL]struct{}
 
 // warnLog calls logger.Warn when logger is non-nil. Wraps every
 // logger.Warn call in this file so a nil JobContext.Logger doesn't
@@ -45,42 +35,14 @@ func infoLog(logger interface {
 // Strategies that reach a chosen format via an intermediate type
 // (manifestless DASH builds DashStreamInfo from Format) should call
 // this helper rather than piping EncryptedSig/SigKey through the
-// intermediate. Strategies that already hold the *youtube.Format can
-// call cipher.ResolveFormatURL directly.
-//
-// When the format requires sig decryption but no cipher solver is
-// wired, emits a one-shot per-playerURL Warn and returns an error so
-// the strategy bubbles up cleanly.
-func resolveFormatURLByItag(
-	ctx context.Context,
-	formats []youtube.Format,
-	itag int,
-	solver cipher.Solver,
-	playerURL string,
-	logger interface {
-		Warn(msg string, args ...any)
-	},
-) (string, error) {
-	for i := range formats {
-		if formats[i].Itag != itag {
-			continue
-		}
-		f := &formats[i]
-		if f.EncryptedSig != "" && solver == nil {
-			if _, loaded := cipherMissingWarnedURLs.LoadOrStore(playerURL, struct{}{}); !loaded {
-				warnLog(logger, "[Cipher] format requires sig decryption but no cipher solver is wired",
-					"playerURL", playerURL, "itag", itag)
-			}
-			return "", fmt.Errorf("cipher: format %d requires sig but no solver wired: %w", itag, cipher.ErrSolverUnavailable)
-		}
-		// Solved by the player the format's own client was asked on.
-		return cipher.ResolveFormatURL(ctx, solver, f.SolverPlayerURL(playerURL), cipher.ResolveFormatRequest{
-			URL:          f.URL,
-			EncryptedSig: f.EncryptedSig,
-			SigKey:       f.SigKey,
-		})
+// intermediate. Strategies that already hold the *youtube.Format call
+// resolveFormatURL.
+func resolveFormatURLByItag(ctx context.Context, formats []youtube.Format, itag int, solver cipher.Solver, playerURL string) (string, error) {
+	f := formatByItag(formats, itag)
+	if f == nil {
+		return "", fmt.Errorf("itag %d not found in format pool", itag)
 	}
-	return "", fmt.Errorf("itag %d not found in format pool", itag)
+	return resolveFormatURL(ctx, f, solver, playerURL)
 }
 
 // resolveManifestlessStream wraps resolveFormatURLByItag with bounded
@@ -122,7 +84,7 @@ func resolveManifestlessStream(
 		Info(msg string, args ...any)
 	},
 ) (string, *DashStreamInfo, error) {
-	resolved, err := resolveFormatURLByItag(ctx, formatPool, chosen.Itag, solver, playerURL, logger)
+	resolved, err := resolveFormatURLByItag(ctx, formatPool, chosen.Itag, solver, playerURL)
 	if err == nil {
 		return resolved, nil, nil
 	}
@@ -154,7 +116,7 @@ func resolveManifestlessStream(
 		return "", nil, fmt.Errorf("re-selection produced no candidate after excluding itag %d: %w", chosen.Itag, err)
 	}
 
-	resolved, err = resolveFormatURLByItag(ctx, formatPool, retry.Itag, solver, playerURL, logger)
+	resolved, err = resolveFormatURLByItag(ctx, formatPool, retry.Itag, solver, playerURL)
 	if err != nil {
 		return "", nil, fmt.Errorf("re-selection itag %d also failed to resolve: %w", retry.Itag, markChallengeFailure(err, formatByItag(formatPool, retry.Itag), playerURL))
 	}
@@ -163,25 +125,11 @@ func resolveManifestlessStream(
 }
 
 // resolveFormatURL is the non-itag-lookup variant for strategies that
-// already hold the chosen *youtube.Format (e.g. VOD).
-func resolveFormatURL(
-	ctx context.Context,
-	f *youtube.Format,
-	solver cipher.Solver,
-	playerURL string,
-	logger interface {
-		Warn(msg string, args ...any)
-	},
-) (string, error) {
+// already hold the chosen *youtube.Format (e.g. VOD). It is solved by the
+// player the format's own client was asked on.
+func resolveFormatURL(ctx context.Context, f *youtube.Format, solver cipher.Solver, playerURL string) (string, error) {
 	if f == nil {
 		return "", fmt.Errorf("resolve format URL: nil format")
-	}
-	if f.EncryptedSig != "" && solver == nil {
-		if _, loaded := cipherMissingWarnedURLs.LoadOrStore(playerURL, struct{}{}); !loaded {
-			warnLog(logger, "[Cipher] format requires sig decryption but no cipher solver is wired",
-				"playerURL", playerURL, "itag", f.Itag)
-		}
-		return "", fmt.Errorf("cipher: format %d requires sig but no solver wired: %w", f.Itag, cipher.ErrSolverUnavailable)
 	}
 	return cipher.ResolveFormatURL(ctx, solver, f.SolverPlayerURL(playerURL), cipher.ResolveFormatRequest{
 		URL:          f.URL,

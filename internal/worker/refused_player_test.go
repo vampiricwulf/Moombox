@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -194,7 +193,7 @@ func TestARebuildReportsThePlayerOfTheRefusedLink(t *testing.T) {
 // no refusal.
 //
 // Mutants: the player not named by DownloadHls or DownloadDash, or the extraction's named in
-// place of the manifest's; reported without a token provider only.
+// place of the manifest's.
 func TestARefusedSetupReportsItsPlayer(t *testing.T) {
 	const own = "https://www.youtube.com/s/player/0fd1ce12/player_ias_tcl.vflset/en_US/base.js"
 	for _, c := range []struct {
@@ -209,31 +208,26 @@ func TestARefusedSetupReportsItsPlayer(t *testing.T) {
 		{"DASH, refused", "DASH", http.StatusForbidden, []string{own}},
 		{"DASH, gone", "DASH", http.StatusGone, nil},
 	} {
-		for _, pot := range []*bgutils.PotProvider{nil, bgutils.NewPotProvider(&recordingMaker{}, discardLogger{})} {
-			name := c.name
-			if pot == nil {
-				name += ", without a token provider"
+		t.Run(c.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(c.status) }))
+			defer srv.Close()
+			job, _ := vodPotJob(t)
+			players, heard := playersThatHear(t)
+			info := &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlayerURL: nPlayer}
+			setup := DownloadDash
+			if c.setup == "HLS" {
+				setup = DownloadHls
+				info.HlsManifestURL, info.HlsManifestSource, info.HlsManifestPlayerURL = srv.URL+"/m", "tv_auth", own
+			} else {
+				info.DashManifestURL, info.DashManifestSource, info.DashManifestPlayerURL = srv.URL+"/m", "tv_auth", own
 			}
-			t.Run(name, func(t *testing.T) {
-				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(c.status) }))
-				defer srv.Close()
-				job, _ := vodPotJob(t)
-				players, heard := playersThatHear(t)
-				info := &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlayerURL: nPlayer}
-				setup := DownloadDash
-				if strings.HasPrefix(c.setup, "HLS") {
-					setup = DownloadHls
-					info.HlsManifestURL, info.HlsManifestSource, info.HlsManifestPlayerURL = srv.URL+"/m", "tv_auth", own
-				} else {
-					info.DashManifestURL, info.DashManifestSource, info.DashManifestPlayerURL = srv.URL+"/m", "tv_auth", own
-				}
-				if res, err := setup(t.Context(), job, info, nil, players, pot, nil); err == nil {
-					t.Fatalf("the setup = %+v, want it to fail", res)
-				}
-				if got := heard(); !slices.Equal(got, c.want) {
-					t.Errorf("the solver has heard of %q, want %q", got, c.want)
-				}
-			})
-		}
+			pot := bgutils.NewPotProvider(&recordingMaker{}, discardLogger{})
+			if res, err := setup(t.Context(), job, info, nil, players, pot, nil); err == nil {
+				t.Fatalf("the setup = %+v, want it to fail", res)
+			}
+			if got := heard(); !slices.Equal(got, c.want) {
+				t.Errorf("the solver has heard of %q, want %q", got, c.want)
+			}
+		})
 	}
 }

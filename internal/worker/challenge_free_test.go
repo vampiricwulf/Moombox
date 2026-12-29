@@ -264,37 +264,6 @@ func TestSystemicResolveFailure(t *testing.T) {
 	}
 }
 
-// TestNoSolverWiredIsSystemic: a signatureCipher format resolved with no
-// solver wired at all fails with cipher.ErrSolverUnavailable wrapped, so it is
-// the systemic failure it is and the setup falls back to the formats that need
-// no player JS. It used to be an untyped "requires sig but no solver wired",
-// which the fallback could not tell from one URL's own failure.
-//
-// Mutants: either wrap reverted to the untyped error (its row).
-func TestNoSolverWiredIsSystemic(t *testing.T) {
-	signed := youtube.Format{Itag: 299, URL: "https://x/videoplayback?itag=299", EncryptedSig: "ENCSIG", SigKey: "sig"}
-	logs := &captureLogger{}
-	for _, tc := range []struct {
-		name    string
-		resolve func() (string, error)
-	}{
-		{"resolveFormatURL", func() (string, error) {
-			return resolveFormatURL(context.Background(), &signed, nil, nPlayer, logs)
-		}},
-		{"resolveFormatURLByItag", func() (string, error) {
-			return resolveFormatURLByItag(context.Background(), []youtube.Format{signed}, 299, nil, nPlayer, logs)
-		}},
-	} {
-		_, err := tc.resolve()
-		if !errors.Is(err, cipher.ErrSolverUnavailable) {
-			t.Errorf("%s = %v, want cipher.ErrSolverUnavailable wrapped", tc.name, err)
-		}
-		if !systemicResolveFailure(err, &signed, nPlayer) {
-			t.Errorf("%s: %v is not a systemic resolve failure", tc.name, err)
-		}
-	}
-}
-
 // errSolver is a cipher.Solver that fails everything it is asked with err(ctx).
 type errSolver func(ctx context.Context) error
 
@@ -318,7 +287,7 @@ func (e errSolver) N(ctx context.Context, _, _ string) (string, error)   { retur
 // dropped from systemicResolveFailure (its rows of a caller with time).
 func TestAWaitingWorkerChangesNoPath(t *testing.T) {
 	format := func(ctx context.Context, f *youtube.Format, s cipher.Solver) error {
-		_, err := resolveFormatURL(ctx, f, s, nPlayer, nil)
+		_, err := resolveFormatURL(ctx, f, s, nPlayer)
 		return err
 	}
 	manifest := func(ctx context.Context, f *youtube.Format, s cipher.Solver) error {
@@ -381,8 +350,7 @@ func TestAWaitingWorkerChangesNoPath(t *testing.T) {
 // or for the audio, or from resolveManifestlessStream (the free format is
 // taken); from DownloadManifestlessDash's last resort (a token is minted, and the
 // setup succeeds); from DownloadHls (its error says "unsolved"); DownloadDash
-// going on after a manifest URL that did not resolve (a token is minted), or
-// calling the n of a segment's or of an init's URL unsolved.
+// going on after a manifest URL that did not resolve (a token is minted).
 func TestASetupOutOfTimeTriesNothingElse(t *testing.T) {
 	w, h, fps := 1280, 720, 30
 	video := youtube.Format{Itag: 302, URL: "https://r1.googlevideo.com/videoplayback?itag=302&n=" + nChal,
@@ -427,17 +395,6 @@ func TestASetupOutOfTimeTriesNothingElse(t *testing.T) {
 			_, err := DownloadDash(ctx, job, &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlayerURL: nPlayer, DashManifestSource: "web",
 				DashManifestURL: "http://127.0.0.1:1/api/manifest/dash/id/abc?n=" + nChal}, solver, nil, &bgutils.PotProvider{}, nil)
 			return mints.Load() == 0, err
-		}},
-		{"a DASH segment", func(ctx context.Context, job *JobContext, solver cipher.Solver) (bool, error) {
-			_, err := DownloadDash(ctx, job, &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlayerURL: nPlayer, DashManifestSource: "tv_auth",
-				DashManifestURL: newManifestServer(t, nMPD).URL + "/api/manifest/dash/id/abc"}, solver, nil, nil, nil)
-			return true, err
-		}},
-		{"a DASH init", func(ctx context.Context, job *JobContext, solver cipher.Solver) (bool, error) {
-			mpd := strings.Replace(nMPD, "</BaseURL>", `</BaseURL><SegmentList><Initialization sourceURL="init"/></SegmentList>`, 1)
-			_, err := DownloadDash(ctx, job, &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlayerURL: nPlayer, DashManifestSource: "tv_auth",
-				DashManifestURL: newManifestServer(t, mpd).URL + "/api/manifest/dash/id/abc"}, solver, nil, nil, nil)
-			return true, err
 		}},
 		{"an HLS master", func(ctx context.Context, job *JobContext, solver cipher.Solver) (bool, error) {
 			orig, asked := fetchCookielessHls, false

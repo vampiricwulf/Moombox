@@ -654,7 +654,7 @@ func selectVodFormats(job *JobContext, formats, dropped, segmented []youtube.For
 // comes back at once (resolveManifestlessStream says why).
 func resolveVodURLs(ctx context.Context, job *JobContext, result *DownloadResult, pool, dropped, segmented []youtube.Format, solver cipher.Solver, playerURL string) (videoResolved, audioResolved string, err error) {
 	if result.HasVideo && result.VideoFormat != nil {
-		resolvedURL, err := resolveFormatURL(ctx, result.VideoFormat, solver, playerURL, job.Logger)
+		resolvedURL, err := resolveFormatURL(ctx, result.VideoFormat, solver, playerURL)
 		if err != nil && (ctx.Err() != nil || systemicResolveFailure(err, result.VideoFormat, playerURL)) {
 			return "", "", fmt.Errorf("VOD: video URL resolve failed: %w", markChallengeFailure(err, result.VideoFormat, playerURL))
 		}
@@ -665,7 +665,7 @@ func resolveVodURLs(ctx context.Context, job *JobContext, result *DownloadResult
 			if !alt.HasVideo || alt.VideoFormat == nil {
 				return "", "", fmt.Errorf("VOD: video URL resolve failed and no alternate format: %w", err)
 			}
-			resolvedURL, err = resolveFormatURL(ctx, alt.VideoFormat, solver, playerURL, job.Logger)
+			resolvedURL, err = resolveFormatURL(ctx, alt.VideoFormat, solver, playerURL)
 			if err != nil {
 				return "", "", fmt.Errorf("VOD: video URL resolve failed for primary and alternate: %w", markChallengeFailure(err, alt.VideoFormat, playerURL))
 			}
@@ -682,7 +682,7 @@ func resolveVodURLs(ctx context.Context, job *JobContext, result *DownloadResult
 		videoResolved = resolvedURL
 	}
 	if result.HasAudio && result.AudioFormat != nil {
-		resolvedURL, err := resolveFormatURL(ctx, result.AudioFormat, solver, playerURL, job.Logger)
+		resolvedURL, err := resolveFormatURL(ctx, result.AudioFormat, solver, playerURL)
 		if err != nil && (ctx.Err() != nil || systemicResolveFailure(err, result.AudioFormat, playerURL)) {
 			return "", "", fmt.Errorf("VOD: audio URL resolve failed: %w", markChallengeFailure(err, result.AudioFormat, playerURL))
 		}
@@ -693,7 +693,7 @@ func resolveVodURLs(ctx context.Context, job *JobContext, result *DownloadResult
 			if retry == nil {
 				return "", "", fmt.Errorf("VOD: audio URL resolve failed and no alternate format: %w", err)
 			}
-			resolvedURL, err = resolveFormatURL(ctx, retry, solver, playerURL, job.Logger)
+			resolvedURL, err = resolveFormatURL(ctx, retry, solver, playerURL)
 			if err != nil {
 				return "", "", fmt.Errorf("VOD: audio URL resolve failed for primary and alternate: %w", markChallengeFailure(err, retry, playerURL))
 			}

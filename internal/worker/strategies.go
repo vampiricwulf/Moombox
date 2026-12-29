@@ -679,7 +679,7 @@ func renewGvsCredentials(
 			// fetch. Skip the URL install; the token half above still ran.
 			job.Logger.Warn("[POT] credential refresh: itag now resolves to a whole-file format (VOD processing finished mid-job) — skipping URL install to avoid feeding a non-segmented URL to the &sq loop",
 				"jobID", job.Job.ID, "tag", tag, "itag", itag)
-		} else if fresh, err := resolveFormatURLByItag(refreshCtx, formats, itag, solver, playerURL, job.Logger); err != nil {
+		} else if fresh, err := resolveFormatURLByItag(refreshCtx, formats, itag, solver, playerURL); err != nil {
 			job.Logger.Warn("[POT] credential refresh: URL re-resolve failed",
 				"jobID", job.Job.ID, "tag", tag, "err", err)
 		} else if freshSource := formatSourceByItag(formats, itag); tokenClassChanged(streamSource, freshSource) {

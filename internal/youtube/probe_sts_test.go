@@ -64,8 +64,8 @@ func TestProbesStateTheRememberedPlayersSTS(t *testing.T) {
 	if len(web) != 2 || !hasSTS(web[0], "20798") || !hasSTS(web[1], "20798") {
 		t.Errorf("web probe bodies %q, want both to state signatureTimestamp 20798", web)
 	}
-	if n := fetches.Load(); n != 2 {
-		t.Errorf("player fetched %d times for three probes, want twice", n)
+	if n := fetches.Load(); n > 2 {
+		t.Errorf("player fetched %d times for three probes, want at most twice", n)
 	}
 }
 

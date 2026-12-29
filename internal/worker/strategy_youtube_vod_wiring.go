@@ -507,7 +507,7 @@ func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *v
 	if fresh.PlayerURL != "" {
 		playerURL = fresh.PlayerURL
 	}
-	resolved, err := resolveFormatURL(refreshCtx, f, solver, playerURL, job.Logger)
+	resolved, err := resolveFormatURL(refreshCtx, f, solver, playerURL)
 	if err != nil {
 		job.Logger.Warn("[POT] VOD URL refresh: URL re-resolve failed — keeping the current URL",
 			"jobID", job.Job.ID, "tag", tag, "itag", f.Itag, "err", err)
