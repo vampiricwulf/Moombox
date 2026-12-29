@@ -2087,7 +2087,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 **The Challenge-Free Fallback**
 
-- “A resolve can fail for a reason every format…”: `TestSystemicResolveFailure`; `TestCompositeSidecarReadyAndItsTypedSigFailure`, `internal/cipher/sidecar_ready_test.go`; `TestASidecarBackWithinTheGraceAnswers`, `TestTheReadinessGraceIsTheOutages`, `TestAnOutageEndsWhenTheChildIsSeenUp`, `TestNoSidecarIsNotWaitedFor` in `internal/cipher/sidecar_grace_test.go`; `TestNoSolverWiredIsTheSidecarUnavailable`; `TestAColdPlayerFetchIsTriedThreeTimes`, `TestAColdPlayerFetchCallerLeavesOnItsOwnContext`, `internal/cipher/player_fetch_retry_test.go`
+- “A resolve can fail for a reason every format…”: `TestSystemicResolveFailure`; `TestCompositeSidecarReadyAndItsTypedSigFailure`, `internal/cipher/sidecar_ready_test.go`; `TestASidecarBackWithinTheGraceAnswers`, `TestTheReadinessGraceIsTheOutages`, `TestAnOutageEndsWhenTheChildIsSeenUp`, `TestNoSidecarIsNotWaitedFor` in `internal/cipher/sidecar_grace_test.go`; `TestNoSolverWiredIsSystemic`; `TestAColdPlayerFetchIsTriedThreeTimes`, `TestAColdPlayerFetchCallerLeavesOnItsOwnContext`, `internal/cipher/player_fetch_retry_test.go`
 - “A format whose URL needs no player JS (`Format.NeedsPlayerJS`…”: `TestHasNChallengeReadsBothForms`
 - VOD: `TestDownloadVodFallsBackToChallengeFreeFormats`, `internal/worker/challenge_free_test.go`
 - Live, from the start: `TestLiveChallengeFailureRecordsFromStartWithoutJS`

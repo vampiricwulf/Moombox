@@ -90,16 +90,15 @@ func resolveFormatURLByItag(
 // replacementStream is non-nil only when the second selection picked a
 // different stream than the original — caller substitutes it.
 //
-// In practice cipher failures are systemic (works for all formats from
-// a player or none), so the re-selection rarely fires; this is a hedge
-// against the rare case where one specific URL is broken while
-// siblings work. A failure that IS systemic (systemicResolveFailure: the
-// sidecar down or not configured, a player ejs cannot solve, an n no solver
-// answered, no player URL) skips it — the next itag would fail alike — and
-// comes back at once marked errChallengesUnsolvable, which the
-// orchestrator's challenge-free fallback acts on (setupWithFallback): the
-// live HLS playlist for a capture still on air, the formats that need no
-// player JS for a post-live one.
+// In practice cipher failures are systemic (works for all formats from a player
+// or none), so the re-selection rarely fires; this is a hedge against the rare
+// case where one specific URL is broken while siblings work. A failure that IS
+// systemic (systemicResolveFailure: no script worker, a player nobody can
+// solve, an n without an answer, no player URL) skips it — the next itag would
+// fail alike — and comes back at once marked errChallengesUnsolvable, which the
+// orchestrator's challenge-free fallback acts on (setupWithFallback): the live
+// HLS playlist for a capture still on air, the formats that need no player JS
+// for a post-live one.
 //
 // Once ctx has ended, any failure comes back at once. The setup is over then,
 // and a format that needs nothing solved would have it succeed all the same,

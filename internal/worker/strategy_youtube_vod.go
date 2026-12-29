@@ -44,20 +44,19 @@ func DownloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 		switch {
 		case st.challengeFree == nil && errors.Is(err, errChallengesUnsolvable):
 			// The challenge-free degrade (audit G10). A resolve failed for a
-			// reason every format needing the player JS shares — the sidecar
-			// down or disabled, a player ejs cannot solve or none could
-			// fetch, an n no solver answered, no player URL — the first
-			// selection's, or the one a missing_pot degrade re-ran. That
-			// leaves the job only the formats that need no JS: the
-			// extraction's, every challenge-bearing copy dropped, plus the
-			// cookieless chain's (challengeFreeFormats, over the setup's one
-			// re-extract), from which every later run selects under the
-			// first one's rules — a missing_pot degrade among them, and the
-			// guessed binding's trusted run, which therefore keeps this
-			// degrade rather than undoing it. yt-dlp gets there by skipping
-			// each format whose challenge fails before it records the stream
-			// (_video.py:3509-3511, 3557-3580, 3587-3589), so visionos's copy
-			// is the one it keeps.
+			// reason every format needing the player JS shares — no script
+			// worker, a player nobody can solve or none could fetch, an n without
+			// an answer, no player URL — the first selection's, or the one a
+			// missing_pot degrade re-ran. That leaves the job only the formats
+			// that need no JS: the extraction's, every challenge-bearing copy
+			// dropped, plus the cookieless chain's (challengeFreeFormats, over
+			// the setup's one re-extract), from which every later run selects
+			// under the first one's rules — a missing_pot degrade among them, and
+			// the guessed binding's trusted run, which therefore keeps this
+			// degrade rather than undoing it. yt-dlp gets there by skipping each
+			// format whose challenge fails before it records the stream
+			// (_video.py:3509-3511, 3557-3580, 3587-3589), so visionos's copy is
+			// the one it keeps.
 			st.challengeFree = err
 			st.formats = challengeFreeFormats(ctx, job, videoInfo.Formats, &st.cookieless, err, "VOD")
 		case !trusted && errors.Is(err, errGuessedGvsBinding):
@@ -648,11 +647,11 @@ func selectVodFormats(job *JobContext, formats, dropped, segmented []youtube.For
 // re-selection rewrites result.VideoFormat / result.AudioFormat.
 //
 // A failure every format needing the player JS shares (systemicResolveFailure:
-// the sidecar down or not configured, a player ejs cannot solve, an n no
-// solver answered, no player URL) is not re-selected around one itag at a
-// time — the alternate would fail alike — and comes back at once, marked
-// errChallengesUnsolvable, for DownloadVod's challenge-free fallback. Once ctx
-// has ended, any failure comes back at once (resolveManifestlessStream says why).
+// no script worker, a player nobody can solve, an n without an answer, no
+// player URL) is not re-selected around one itag at a time — the alternate
+// would fail alike — and comes back at once, marked errChallengesUnsolvable,
+// for DownloadVod's challenge-free fallback. Once ctx has ended, any failure
+// comes back at once (resolveManifestlessStream says why).
 func resolveVodURLs(ctx context.Context, job *JobContext, result *DownloadResult, pool, dropped, segmented []youtube.Format, solver cipher.Solver, playerURL string) (videoResolved, audioResolved string, err error) {
 	if result.HasVideo && result.VideoFormat != nil {
 		resolvedURL, err := resolveFormatURL(ctx, result.VideoFormat, solver, playerURL, job.Logger)

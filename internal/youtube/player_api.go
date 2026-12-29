@@ -25,8 +25,7 @@ var apiClient = httpx.Client(30 * time.Second)
 // (video_id, VIDEO_ID) rule) through the provider's ordinary session cache. A
 // challenge-sourced variant used to be declared here; it never had a caller,
 // and it was deleted rather than left as an obligation on every implementer
-// (owner ruling R1, 2026-09-15). The sidecar protocol that would carry a
-// challenge is untouched.
+// (owner ruling R1, 2026-09-15).
 type PotTokenProvider interface {
 	GeneratePoTokenString(ctx context.Context, contentBinding string, bypassCache bool) (string, error)
 }

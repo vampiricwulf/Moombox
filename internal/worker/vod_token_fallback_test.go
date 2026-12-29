@@ -350,7 +350,7 @@ func TestVodTokenFallbackWithoutAToken(t *testing.T) {
 	}{
 		{"no provider", func(r *fallbackRig) { r.minter = nil }, errNoGvsMinter.Error()},
 		{"a disabled provider", func(r *fallbackRig) { r.minter = vodRefreshMinter(nil) }, errNoGvsMinter.Error()},
-		{"a mint that fails", func(r *fallbackRig) { r.mintErr = errors.New("sidecar down") }, "sidecar down"},
+		{"a mint that fails", func(r *fallbackRig) { r.mintErr = errors.New("no script worker") }, "no script worker"},
 		{"an empty token", func(r *fallbackRig) { r.empty = true }, errEmptyGvsToken.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -599,7 +599,7 @@ func TestVodTokenFallbackJudgesTheURLItHandsOut(t *testing.T) {
 			nil, func(*fallbackRig) string { return "" }, "tok2"},
 		{"tokenised, only android_vr, the mint failing: the current URL kept",
 			func(gen int, exp time.Time) []youtube.Format { return []youtube.Format{androidVRCopy(gen, exp)} },
-			errors.New("sidecar down"), func(*fallbackRig) string { return "" }, ""},
+			errors.New("no script worker"), func(*fallbackRig) string { return "" }, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newFallbackRig(t)

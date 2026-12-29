@@ -869,7 +869,7 @@ type SegmentDownloader struct {
 	OnFirstMediaWallclock func(wall time.Time)
 	// OnCipherFailure is called once on first 403 before any bytes
 	// written (likely cipher rotation). The callback should
-	// invalidate any cached cipher solver and OPTIONALLY return a
+	// report the refused link to whoever solved it and OPTIONALLY return a
 	// freshly-resolved BaseURL. If the return is non-empty, the
 	// engine atomically swaps to the new URL via SetBaseURL and
 	// continues fetching segments. Returning "" preserves the

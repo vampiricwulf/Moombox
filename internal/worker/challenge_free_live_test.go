@@ -237,7 +237,7 @@ func TestSetupFallsBackWhenChallengesCannotBeSolved(t *testing.T) {
 	}{
 		{"live manifest-free, systemic", "manifestless_dash", false, systemic, false, true},
 		{"live DASH manifest, its n unsolved", "dash", false, fmt.Errorf("DASH: segment URL: %w", cipher.ErrNUnsolved), false, true},
-		{"live, the sidecar down", "manifestless_dash", false, fmt.Errorf("x: %w", cipher.ErrSolverUnavailable), false, true},
+		{"live, no script worker", "manifestless_dash", false, fmt.Errorf("x: %w", cipher.ErrSolverUnavailable), false, true},
 		{"live, the player unfetchable", "manifestless_dash", false, fmt.Errorf("resolve video URL: player JS for cafef00d: %w: status 503", cipher.ErrPlayerJSFetch), false, true},
 		{"live, an unrelated failure", "manifestless_dash", false, errors.New("manifestless DASH: no suitable video adaptive format"), false, false},
 		{"live, cancelled", "manifestless_dash", false, systemic, true, false},
@@ -421,7 +421,7 @@ func TestSetupFallsBackWhenChallengesCannotBeSolved(t *testing.T) {
 // moved below either arm (the cancelled rows run HLS and set the pair aside).
 func TestSetupSetsTheOtherShapeAside(t *testing.T) {
 	systemic := fmt.Errorf("manifestless DASH: resolve video URL: itag 299: %w: %w", errChallengesUnsolvable, cipher.ErrSolverUnavailable)
-	missingPot := fmt.Errorf("manifestless DASH: %w: no video adaptive format usable without a GVS PO token, and none could be minted: %w", errMissingPot, errors.New("sidecar down"))
+	missingPot := fmt.Errorf("manifestless DASH: %w: no video adaptive format usable without a GVS PO token, and none could be minted: %w", errMissingPot, errors.New("no script worker"))
 	dash := []string{"video_stream", "audio_stream"}
 	hlsName := []string{"video.ts"}
 	for _, tc := range []struct {

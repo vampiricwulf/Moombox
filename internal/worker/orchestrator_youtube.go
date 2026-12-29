@@ -186,16 +186,15 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 	if monitoringEnabled {
 		monitorCtx, mc := context.WithCancel(ctx)
 		monitorCancel = mc
-		// Quality probes route through ANDROID_VR by default (cookieless,
-		// no POT, no watch-page fetch — bypasses the visitor-data rotation
-		// that was causing a sidecar mint every 30s). Streams that
-		// genuinely need authentication (members-only, age-restricted,
-		// login-required) route through the authenticated TV_SAMSUNG
-		// probe instead — one cookied player call, not the full cascade
-		// (owner decision O-H) — since ANDROID_VR will 401 on those. Same
-		// predicate observeYouTubeStatusProbe uses to skip arming the
-		// interruption signal on these — kept as one function so the two
-		// checks cannot drift apart.
+		// Quality probes route through ANDROID_VR by default (cookieless, no
+		// POT, no watch-page fetch, whose new visitor data would have a token
+		// minted every 30s). Streams that genuinely need authentication
+		// (members-only, age-restricted, login-required) route through the
+		// authenticated TV_SAMSUNG probe instead — one cookied player call,
+		// not the full cascade (owner decision O-H) — since ANDROID_VR will
+		// 401 on those. Same predicate observeYouTubeStatusProbe uses to skip
+		// arming the interruption signal on these — kept as one function so
+		// the two checks cannot drift apart.
 		requiresAuthProbe := isAuthWalledPlayability(videoInfo.PlayabilityError)
 		probeFn := liveQualityProbe(o, jobCtx, requiresAuthProbe)
 		monitor = NewQualityMonitor(qualityMonitorInterval, currentQuality, probeFn, o.logger)
@@ -522,9 +521,9 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 	// beside the archive, never written over, never deleted — and a current
 	// part that holds no media yet reused. yt-dlp has nothing to switch back
 	// from: it picks a path once per extraction. Beyond it, as the switches
-	// themselves are: a fallback the run took for a transient cause (a
-	// sidecar restart longer than its grace, a player CDN outage) no longer
-	// costs the rest of a broadcast its from-start, highest-quality path. The
+	// themselves are: a fallback the run took for a transient cause (no
+	// script worker for more than a minute, a player CDN outage) does not
+	// cost the rest of a broadcast its from-start, highest-quality path. The
 	// switch back re-arms the mid-stream switch that put the capture on the
 	// fallback it leaves (runRecord.markSwitchedBack, owner decision PE-3), so
 	// the same cause striking again later falls back again in a new part
@@ -1509,7 +1508,7 @@ func qualityChangeQuiet(waiting bool, sinceLastSeg time.Duration) time.Duration 
 // But they are for segments, so they miss an HLS playlist that is refused. They
 // fire once for a download, so they miss a second refusal. And the engine leaves
 // them alone when the answer to a DASH segment names the token, because they
-// drop the cipher solver as well, which is not at fault then.
+// drop what was learned from the player as well, which is not at fault then.
 func (o *DownloadOrchestrator) renewRefusedLink(jobCtx *JobContext, stopped *DownloadResult) {
 	var playerURLs []string
 	if d := stopped.VideoDownloader; d != nil && d.StoppedOnRefusal() {

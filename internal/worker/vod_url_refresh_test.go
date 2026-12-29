@@ -326,7 +326,7 @@ func TestVodMissingPotStreamRefreshesItsURL(t *testing.T) {
 		}
 		return formats
 	}
-	fakeVodMint(t, "", errors.New("sidecar down"))
+	fakeVodMint(t, "", errors.New("no script worker"))
 	refreshesMintNothing(t)
 	var rx atomic.Int32
 	orig := fetchCookielessFormats

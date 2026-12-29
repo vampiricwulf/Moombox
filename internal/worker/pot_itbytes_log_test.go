@@ -81,7 +81,7 @@ func TestCredentialRefreshLineReportsITBytes(t *testing.T) {
 		want    any
 	}{
 		{"re-minted", nil, 68},
-		{"the re-mint failed", errors.New("sidecar down"), nil},
+		{"the re-mint failed", errors.New("no script worker"), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakePotProvider{generate: func(_ context.Context, b string, _ bool) (string, error) {

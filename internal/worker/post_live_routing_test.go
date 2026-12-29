@@ -118,19 +118,18 @@ func TestDownloadVodLeavesSegmentedFormatsOut(t *testing.T) {
 	}
 }
 
-// TestVodMissingPotSwapNeverLandsOnASegmentedCopy: a missing_pot degrade
-// swaps a token-requiring format for its token-free shadow, a copy from
-// another client's response — which can be one a whole-file GET cannot
-// fetch. It leaves the pool as the extraction's own segmented copies do, so
-// the selection takes the next file instead of the shadow's fragment; and
-// where no file of the stream is left, the degraded selection is held to the
-// first one's rule (segmentedStreamLost) and fails clearly. That is the
-// shape the dedup makes in a broadcast's processing window — tv's segmented
-// copy loses to the watch page's file and becomes its shadow — and a
-// use_sidecar=false install, which never mints, degrades every web-family
-// winner: the job archived its audio alone, with no error. The cookieless
-// re-extract's merge is filtered the same way, since it unions the
-// extraction's own, unfiltered formats back in.
+// TestVodMissingPotSwapNeverLandsOnASegmentedCopy: a missing_pot degrade swaps
+// a token-requiring format for its token-free shadow, a copy from another
+// client's response — which can be one a whole-file GET cannot fetch. It
+// leaves the pool as the extraction's own segmented copies do, so the
+// selection takes the next file instead of the shadow's fragment; and where no
+// file of the stream is left, the degraded selection is held to the first
+// one's rule (segmentedStreamLost) and fails clearly. That is the shape the
+// dedup makes in a broadcast's processing window — tv's segmented copy loses
+// to the watch page's file and becomes its shadow — and without a token every
+// web-family winner is degraded: the job archived its audio alone, with no
+// error. The cookieless re-extract's merge is filtered the same way, since it
+// unions the extraction's own, unfiltered formats back in.
 //
 // Mutants (each run): the degraded pool not filtered again (the next-file
 // row picks the 1080p segmented shadow); the degraded selection not held to
@@ -139,7 +138,7 @@ func TestDownloadVodLeavesSegmentedFormatsOut(t *testing.T) {
 // again (the merge row picks tv's OTF 1080p); the itags not named once (the
 // merge row's degraded line names 137 twice).
 func TestVodMissingPotSwapNeverLandsOnASegmentedCopy(t *testing.T) {
-	mintErr := errors.New("sidecar down")
+	mintErr := errors.New("no script worker")
 	shadow := vodFormat(137, 1920, 1080, h264, asLiveAdaptive)
 	winner := vodFormat(137, 1920, 1080, h264, withLength, func(f *youtube.Format) { f.Source = "watch_page"; f.TokenFreeAlternate = &shadow })
 

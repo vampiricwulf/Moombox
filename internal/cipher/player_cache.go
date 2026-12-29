@@ -43,18 +43,18 @@ const (
 	playerJSMaxBytes     = 10 << 20 // 10MB
 )
 
-// playerFetchAttempts is how many times a COLD player GET — one with no
-// cached copy to serve instead — is made before Fetch fails with
-// ErrPlayerJSFetch (owner decision PR-R3: "retry a cold player GET 3 times").
-// The failure is systemic to the worker (systemicResolveFailure): every
-// format needing the player JS is dropped for the run's setup and a live
-// capture switches path for good. The first fetch of a newly rotated player,
-// met by several streams going live at once, is exactly when a CDN blip
+// playerFetchAttempts is how many times a COLD player GET — one with no cached
+// copy to serve instead — is made before Fetch fails with ErrPlayerJSFetch
+// (owner decision PR-R3: "retry a cold player GET 3 times"). The failure is
+// systemic to the worker (systemicResolveFailure): every format needing the
+// player JS is dropped for the run's setup and a live capture leaves its path,
+// to which it can come back once in a run. The first fetch of a newly rotated
+// player, met by several streams going live at once, is exactly when a CDN blip
 // costs the most, and a single GET used to decide it. Beyond yt-dlp, whose
-// player fetch is one _download_webpage with no retry of its own
-// (_load_player, yt_dlp/extractor/youtube/_video.py:2197-2206 at b77c9304e):
-// one command, one video, and its operator runs it again; an archiver's
-// capture runs once, on whatever path the failure sent it to.
+// player fetch is one _download_webpage with no retry of its own (_load_player,
+// yt_dlp/extractor/youtube/_video.py:2197-2206 at b77c9304e): one command, one
+// video, and its operator runs it again; an archiver's capture runs once, on
+// whatever path the failure sent it to.
 const playerFetchAttempts = 3
 
 // playerFetchRetryDelay is the pause between cold player GETs: a variable so

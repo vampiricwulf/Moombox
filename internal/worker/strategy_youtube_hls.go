@@ -97,8 +97,7 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	//
 	// GVS PO token: bound per yt-dlp's get_webpo_content_binding rule,
 	// resolved once at extraction (withAttestation) and carried on
-	// videoInfo; minted via the cached /att/get minter (upstream provider
-	// parity). See strategy_youtube_dash.go's mint block for the full
+	// videoInfo. See strategy_youtube_dash.go's mint block for the full
 	// rationale and the 2026-08-16 activation note.
 	//
 	// Only a master playlist from a client whose URLs require the GVS token

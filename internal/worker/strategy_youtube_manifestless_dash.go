@@ -122,13 +122,13 @@ func partitionManifestlessFormats(formats []youtube.Format) (video, audio []Dash
 //     came, and an orchestrator-driven URL refresh on cipher rotation goes
 //     through the same path.
 //  4. Mint a GVS POT bound per yt-dlp's get_webpo_content_binding rule
-//     (gvsBinding, resolved at extraction and carried on videoInfo), via
-//     the cached /att/get minter — only for a stream whose format came
-//     from a client that requires the GVS token (youtube.GvsTokenRequired);
-//     a tv, visionos or android_vr stream rides bare. A stream
-//     whose token is mandatory and cannot be minted is never fetched bare:
-//     the selection re-runs over the token-free pool, or the setup fails
-//     with errMissingPot (manifestlessMissingPot; the mint block says how).
+//     (gvsBinding, resolved at extraction and carried on videoInfo), only for a
+//     stream whose format came from a client that requires the GVS token
+//     (youtube.GvsTokenRequired); a tv, visionos or android_vr stream rides
+//     bare. A stream whose token is mandatory and cannot be minted is never
+//     fetched bare: the selection re-runs over the token-free pool, or the
+//     setup fails with errMissingPot (manifestlessMissingPot; the mint block
+//     says how).
 //  5. Build engine.SegmentDownloader instances. The downloader's
 //     buildSegmentURL auto-detects query-style adaptive URLs and appends
 //     `&sq=N`, while applyPoTokenQuery appends `&pot=POT` per fetch. No
@@ -217,8 +217,7 @@ func DownloadManifestlessDash(
 
 	// GVS PO token: bound per yt-dlp's get_webpo_content_binding rule,
 	// resolved once at extraction (withAttestation) and carried on
-	// videoInfo; minted via the cached /att/get minter (upstream provider
-	// parity). See strategy_youtube_dash.go's mint block for the full
+	// videoInfo. See strategy_youtube_dash.go's mint block for the full
 	// rationale and the 2026-08-16 activation note.
 	//
 	// Resolved ONCE here — not re-derived per mint — so every subsequent
@@ -444,9 +443,9 @@ func DownloadManifestlessDash(
 		// Same 403 invalidation chain as DASH-manifest path, plus a fresh-URL
 		// re-resolve so the engine can swap BaseURL mid-download (mirrors
 		// resolveFreshDashURL on the manifest path). The re-resolve runs the
-		// chosen itag's ORIGINAL raw format URL through the freshly
-		// invalidated solver — videoInfo.Formats keeps raw URLs; only the
-		// DashStreamInfo copy was mutated with the resolved one.
+		// chosen itag's ORIGINAL raw format URL through the solver, which has
+		// heard of the refusal by then — videoInfo.Formats keeps raw URLs; only
+		// the DashStreamInfo copy was mutated with the resolved one.
 		if videoInfo.PlayerURL != "" && solver != nil {
 			result.VideoDownloader.OnCipherFailure = func() string {
 				invalidate403Caches(job, result.VideoPlayerURL, players, potProvider, "manifestless DASH video")

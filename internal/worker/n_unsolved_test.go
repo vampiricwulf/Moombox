@@ -108,7 +108,7 @@ func TestDashAndHlsSetupFailOnAnUnsolvedN(t *testing.T) {
 		maxAsked int32 // the solver is asked at most this often
 	}
 	rows := []row{
-		{name: "the solver fails", player: nPlayer, err: errors.New("sidecar down"), wantErr: true, maxAsked: 1},
+		{name: "the solver fails", player: nPlayer, err: errors.New("no script worker"), wantErr: true, maxAsked: 1},
 		{name: "the solver answers with the exception sentinel", player: nPlayer, answer: sentinelOf, wantErr: true, maxAsked: 1},
 		{name: "no player URL to solve with", answer: solvedAs, wantErr: true},
 		{name: "solved", player: nPlayer, answer: solvedAs, maxAsked: 2},
@@ -291,7 +291,7 @@ func TestResolveFreshDashURLHandsBackOnlyASolvedURL(t *testing.T) {
 	}{
 		{"solved", withN, solvedAs, nil, strings.Replace(withN, nChal, nSolved, 1)},
 		{"the solver answers with the exception sentinel", withN, sentinelOf, nil, ""},
-		{"the solver fails", withN, nil, errors.New("sidecar down"), ""},
+		{"the solver fails", withN, nil, errors.New("no script worker"), ""},
 		{"the URL carries no n", "https://r4---sn.googlevideo.com/videoplayback/id/abc.1/itag/299/sq/1", solvedAs, nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -322,7 +322,7 @@ func TestResolveFreshDashURLHandsBackOnlyASolvedURL(t *testing.T) {
 // systemic — no candidate left once the broken itag is excluded, or
 // candidates left of which the re-selection picks none (here an audio
 // rendition, for a video stream) — each keep the resolve error: a signature
-// the routed solver failed with an error of its own, the sidecar up.
+// the solver failed with an error of its own, which is not systemic.
 //
 // Mutants: cipher's routed n failure back to a Warn and the URL as it came
 // (the n rows resolve); either of resolveManifestlessStream's give-ups
@@ -387,10 +387,9 @@ func TestVodAndManifestFreeTreatAnUnsolvedNAsAResolveFailure(t *testing.T) {
 // answered used to come back as the URL with its n as sent, err nil — which
 // the refresh installed, swapping a working URL for one that is refused. Now
 // such a refresh keeps the current URL, and the next one solves its own fresh
-// n again rather than reusing anything: a solver that recovered (the sidecar
-// back, its exception-sentinel answer no longer cached) is installed then.
-// Both refresh paths: the segmented one (refreshGvsCredentials) and the
-// whole-file one (refreshVodURL).
+// n again rather than reusing anything: the answer of a solver that has
+// recovered is installed then. Both refresh paths: the segmented one
+// (refreshGvsCredentials) and the whole-file one (refreshVodURL).
 //
 // Mutants: cipher's sentinel check dropped (the first refresh installs the
 // sentinel URL); RoutedResolveURL's routed failure back to a Warn (the first

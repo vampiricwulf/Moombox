@@ -115,7 +115,7 @@ func TestRefreshVodURLRemintsForAMovedVisitorSession(t *testing.T) {
 		{name: "a guessed pair moves to the fresh guess", setup: &setup{"vd-A", true},
 			source: "web_creator", freshKind: youtube.BindingVisitorData, freshBinding: "vd-B", freshGuessed: true,
 			wantURL: freshURL, wantToken: "tok-vd-B", wantMints: []mint{{"vd-A", true}, {"vd-B", true}}},
-		{name: "a failed re-mint keeps the current URL", source: "web_creator", freshKind: youtube.BindingVisitorData, freshBinding: "vd-B", mintErr: errors.New("sidecar down"),
+		{name: "a failed re-mint keeps the current URL", source: "web_creator", freshKind: youtube.BindingVisitorData, freshBinding: "vd-B", mintErr: errors.New("no script worker"),
 			wantToken: "tok-vd-A", wantMints: []mint{{"vd-A", true}, {"vd-B", true}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

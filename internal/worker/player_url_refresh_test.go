@@ -80,14 +80,13 @@ func TestRefreshGvsCredentialsAdoptsTheFreshPlayerURL(t *testing.T) {
 // named a player (G2). For one that named none it does the half that needs
 // no player — the POT and visitor data dropped, so the re-extraction the
 // engine's refresh path leads to starts from fresh ones — asks the solver
-// nothing, drops no solver for the empty player URL, and returns "".
+// nothing, reports no player, and returns "".
 //
 // Mutants: the PlayerURL gate restored on the DASH video, DASH audio or HLS
-// hook (that hook is nil); a report for "" passed on to the solver (the players
-// hear of it). The hook's own empty-player return is belt
-// and braces since audit W7: without it resolveFreshDashURL asks no solver
-// either (RoutedDecryptNInURL refuses an n it has no player for), and returns
-// "" for a URL it did not change.
+// hook (that hook is nil); a report for "" passed on to the solver. The hook's
+// own empty-player return is belt and braces since audit W7: without it
+// resolveFreshDashURL asks no solver either (RoutedDecryptNInURL refuses an n
+// it has no player for), and returns "" for a URL it did not change.
 func TestCipherFailureHooksNeedNoPlayerURL(t *testing.T) {
 	// The MPD's segments carry no n. Live ones carry one in the path, and
 	// without a player URL to solve it with the setup fails before any hook

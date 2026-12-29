@@ -470,18 +470,15 @@ func (d *SegmentDownloader) handleDashError(ctx context.Context, statusCode int,
 		//       cipher solver mid-download; invalidate so the next refresh
 		//       re-solves rather than spinning in ErrQualityLost cycles
 		//       (audit reports/worker.md F11).
-		// CAS rather than Load+Store: video and audio downloaders share a
-		// cipherSolver, so concurrent 403s on both could otherwise both pass
-		// the Load check, both Store(true), and both invoke OnCipherFailure
-		// — duplicating an InvalidateSolver call. CAS guarantees exactly one
-		// fire per downloader instance.
+		// CAS rather than Load+Store: exactly one fire per downloader
+		// instance, whoever else meets a 403 in the same moment.
 		if statusCode == 403 {
 			hasBytes := d.bytesWritten.Load() > 0
 			fireCipher := !hasBytes || rs.consecutiveGoneErrors >= postBytes403CipherThreshold
 			// Audit engine.md #25: gate the cipher fire on body inspection.
 			// A 403 whose body indicates PO-token rejection or bot detection
-			// is NOT a cipher problem, and reinitialising the solver wastes
-			// ~1s of player-JS recompile work that won't fix anything.
+			// is NOT a cipher problem, and the callback would drop what was
+			// learned from a player that is not at fault.
 			if fireCipher && !is403LikelyCipher(fetchErr) {
 				fireCipher = false
 			}
@@ -557,15 +554,15 @@ func (d *SegmentDownloader) handleDashError(ctx context.Context, statusCode int,
 	return err
 }
 
-// non403CipherMarkers lists lower-cased substrings that mean the 403
-// is NOT a cipher failure — invalidating the solver wouldn't help and
-// would waste a ~1s player-JS recompile. Currently covers the PO-token
-// rejection and bot-detection paths YouTube returns when their server
-// classifies the request as untrusted regardless of cipher correctness.
+// non403CipherMarkers lists lower-cased substrings that mean the 403 is NOT a
+// cipher failure — a new answer to the challenge wouldn't help. Currently
+// covers the PO-token rejection and bot-detection paths YouTube returns when
+// their server classifies the request as untrusted regardless of cipher
+// correctness.
 //
 // New patterns get added here as YouTube's anti-bot prose evolves; the
 // cost of a false negative (treat a real non-cipher 403 as cipher) is
-// one extraneous recompile, so missing entries here are recoverable.
+// one extraneous solve, so missing entries here are recoverable.
 var non403CipherMarkers = []string{
 	"missing_pot", // PO token required but absent / rejected
 	"po token",    // upstream prose for the same condition
@@ -578,7 +575,7 @@ var non403CipherMarkers = []string{
 // matches a known non-cipher 403 signature; true otherwise (including
 // nil err, empty body, or unknown patterns — those default to "cipher
 // problem" because that's the historically dominant 403 cause and
-// recompiling the solver fixes them. Audit engine.md #25.
+// solving the challenge again fixes them. Audit engine.md #25.
 func is403LikelyCipher(fetchErr error) bool {
 	if fetchErr == nil {
 		return true
@@ -617,8 +614,7 @@ func (d *SegmentDownloader) handleGoneError(ctx context.Context, statusCode int,
 	// real scenario below head, not a credential problem), and firing a
 	// refresh on every 410 in an eviction burst would be a doomed call each
 	// time: a watch-page fetch plus a cold BotGuard mint plus
-	// invalidate403Caches wiping the shared cipher solver (forcing a
-	// player-JS recompile that also hits the sibling downloader), burning
+	// invalidate403Caches dropping the tokens of every other job, burning
 	// the stall budget on retries that cannot possibly help during exactly
 	// the event where retries matter most.
 	if statusCode == 403 && hasStartedDownloading && *consecutiveGoneErrors >= postBytes403CipherThreshold && d.behindHeadTailPending() {

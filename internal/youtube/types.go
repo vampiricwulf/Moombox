@@ -205,9 +205,8 @@ type VideoInfo struct {
 	StatusProbeEscalation string `json:"-"`
 
 	// JSLess is true when this info came from an extraction that ranked the
-	// JS-less client first because no player JS challenge could be solved —
-	// the sidecar disabled or down and goja refusing the player (owner ruling
-	// RV-16, PlayerAPI.SetJSChallengeSolvable) — as yt-dlp asks
+	// JS-less client first because no player JS challenge could be solved
+	// (owner ruling RV-16, PlayerAPI.SetJSChallengeSolvable) — as yt-dlp asks
 	// _DEFAULT_JSLESS_CLIENTS then. The worker warns, as
 	// upstream does, that formats may be missing. Never serialised.
 	JSLess bool `json:"-"`
@@ -784,20 +783,18 @@ type YtcfgData struct {
 // live recording's winner was already the tv copy (verified 2026-10-14 on a
 // cookied live extraction: 13 of 14 winners tv_auth).
 //
-// Where the tuple order is NOT followed: visionos. The public cascade asks
-// it on every extraction, as the tuple does (since 2026-12-17; only behind
-// an inadequate TV before), but by first-seen it would
-// rank second on the public path, behind tv and ahead of web; here the
-// cookieless clients stay the last-resort tier, because a cookieless client
-// winning a same-itag tie is the 2026-08-15 incident this comment block
-// opens with, and android_vr sits under selective enforcement with no token
-// that applies to it. Save while no player JS challenge can be solved (the
-// sidecar disabled or down and goja refusing the player, ruling RV-16):
-// visionos is then pooled at
+// Where the tuple order is NOT followed: visionos. The public cascade asks it
+// on every extraction, as the tuple does (since 2026-12-17; only behind an
+// inadequate TV before), but by first-seen it would rank second on the public
+// path, behind tv and ahead of web; here the cookieless clients stay the
+// last-resort tier, because a cookieless client winning a same-itag tie is the
+// 2026-08-15 incident this comment block opens with, and android_vr sits under
+// selective enforcement with no token that applies to it. Save while no player
+// JS challenge can be solved (ruling RV-16): visionos is then pooled at
 // AuthLevelVisionOSJSLess, ahead of every tier here, because every other
 // client's copy needs the player JS (yt-dlp asks visionos alone then,
-// _DEFAULT_JSLESS_CLIENTS; challenge_free.go's jslessState) — and so it is
-// a token-free winner too, carrying a web-family copy as its TokenAlternate.
+// _DEFAULT_JSLESS_CLIENTS; challenge_free.go's jslessState) — and so it is a
+// token-free winner too, carrying a web-family copy as its TokenAlternate.
 //
 // Within the last-resort tier, VISIONOS sits above ANDROID_VR. That much IS
 // monotone with upstream, which dropped android_vr from every default client
