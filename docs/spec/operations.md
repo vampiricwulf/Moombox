@@ -990,7 +990,7 @@ On an ordinary day there is nothing above Debug about it, but for the Info line 
 | `YouTube tokens failing`, `YouTube signatures failing` | Warn | `reason` and `since`. Both interfaces show it, and a webhook can go out (§ Event Types). |
 | `YouTube tokens working again`, `YouTube signatures working again` | Info | `failed_since` |
 
-The solver has four more warnings, in whole sentences that also say whether there is anything to do (platform-services.md § What the Operator Hears).
+The solver has four more warnings, in whole sentences (platform-services.md § What the Operator Hears).
 
 **The `reason`** of a worker's end is the best that is known, in this order: what the host itself has found ("no answer to player.solve in 25s"), the line with which Go ends a program (`panic:`, `fatal error:`, `runtime:`), a signal, the first line on stderr, the exit status (`run`, `internal/jshost/start.go`).
 

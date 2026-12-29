@@ -462,7 +462,7 @@ Moombox has to run two scripts of others: Google's BotGuard, for PO tokens, and 
 
 YouTube requires Proof of Origin (PO) tokens for certain requests, particularly for premium-quality formats and live streams. Moombox makes them itself (`internal/potoken`): it loads YouTube's homepage, runs BotGuard on a page in the script worker with that homepage's challenge and settings, exchanges the answer for an integrity token, and has the page make tokens with it, each for one video, visitor or account. Only the last step is quick, so the page is kept for further tokens for as long as the worker lives. There are two routes to an integrity token, Google's `GenerateIT` and YouTube's `att/log`, so that Moombox goes on working when one of them is closed.
 
-`PotProvider` (`internal/bgutils`) hands the tokens out: to the extraction, to the download code and to yt-dlp's plugin. It keeps finished ones for 6 hours. When YouTube refuses a link that carried a token (HTTP 403, and for HLS also 410), that is reported (`LinkRefused`): then every finished token goes, the next one is made from a new homepage, and the route can change. A link that has come to the end of its life, after about six hours, is refused as well, but that is no reason for a report, which costs every job its tokens. See [platform-services.md](docs/spec/platform-services.md) § After a Refused Link.
+`PotProvider` (`internal/bgutils`) hands the tokens out: to the extraction, to the download code and to yt-dlp's plugin. It keeps finished ones for 6 hours. When YouTube refuses a link that carried a token (HTTP 403, and for a playlist or a whole file 410 as well), that is reported (`LinkRefused`): then every finished token goes, the next one is made from a new homepage, and the route can change. A link that has come to the end of its life, after about six hours, is refused as well. That is not reported, because a report costs every job its tokens. See [platform-services.md](docs/spec/platform-services.md) § After a Refused Link.
 
 While no script worker can be started there are no new tokens, and formats that need one are unavailable — and never fetched bare: a stream whose GVS token is mandatory and cannot be minted (yt-dlp's `missing_pot`) gives way to a token-free copy on the whole-file and manifest-free paths, a web-family DASH manifest is skipped, and a live capture with nothing token-free left records its live HLS playlist instead, from the oldest segment its window still holds. A format whose signature or n nobody answers falls back to the formats that need no player JS (see Challenge-free fallback above).
 
@@ -480,9 +480,9 @@ Polls YouTube's `live_chat/get_live_chat` endpoint using continuation tokens. Th
 
 | Resource | Cache Type | TTL/Size | Key |
 |----------|-----------|----------|-----|
-| Finished PO tokens | In-memory map | 6 hours; all go after a refused link | Content binding |
-| PO token minter | One: the page in the script worker, the integrity token in Moombox | The integrity token's life; goes with the worker after 30 s idle, and after a refused link | N/A |
-| YouTube's homepage, for tokens | In-memory | 2 hours; a refused link ends it | N/A |
+| Finished PO tokens | In-memory map | 6 hours; all go after a refused link that carried one | Content binding |
+| PO token minter | One: the page in the script worker, the integrity token in Moombox | The integrity token's life; goes with the worker after 30 s idle, and after a refused link with a token | N/A |
+| YouTube's homepage, for tokens | In-memory | 2 hours; a refused link with a token ends it | N/A |
 | Player scripts | Disk files | 24 hours (`playerCacheTTL`), revalidated by conditional GET | Player ID and family |
 | Compiled players | Disk files | While YouTube has the script; deleted after 7 days without use | Player ID and family, script, versions |
 | Loaded players | In the script worker | 4 (`maxPlayers`); go with the worker | Content |
