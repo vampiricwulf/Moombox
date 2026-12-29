@@ -22,6 +22,7 @@ func TestTheTextOfAnErrorIsOneShortLine(t *testing.T) {
 		{"what a terminal obeys", "\x1b[2Jgone\x00\u202e\u2028end", "[2Jgone end"},
 		{"bytes that are no text", "a\xffb", "a\uFFFDb"},
 		{"nothing", " \n", ""},
+		{"nothing for a megabyte", strings.Repeat("\n", 1<<20) + "too late", ""},
 	} {
 		if got := NewError(KindScript, c.text); got.Kind != KindScript || got.Text != c.want {
 			t.Errorf("%s: %+q of kind %q, want %+q", c.name, got.Text, got.Kind, c.want)
@@ -51,6 +52,12 @@ func TestTheTextOfAnErrorHoldsNoSecret(t *testing.T) {
 		got := NewError(KindScript, text+visitor+" and more").Text
 		if got != strings.TrimSuffix(string(want), " ") {
 			t.Fatalf("a secret after %d characters became %q", before, strings.TrimLeft(got, "ü"))
+		}
+	}
+	// Also where nobody reads on.
+	for before := maxRead - 100; before < maxRead+10; before++ {
+		if got := NewError(KindScript, strings.Repeat("\n", before)+visitor+visitor).Text; got != "…" && got != "" {
+			t.Fatalf("a secret after %d empty lines became %q", before, got)
 		}
 	}
 }

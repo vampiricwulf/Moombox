@@ -158,7 +158,7 @@ func (w *worker) do(m *wire.Message) (a answer, err error) {
 			return answer{}, err
 		}
 		in.Ytcfg = m.Files[1]
-		text, err := w.onPage(in.Page, func(p *page) (string, error) {
+		text, err := w.onPage(in.Page, wire.MaxFile, func(p *page) (string, error) {
 			return p.botGuard(ctx, in, string(m.Files[0]))
 		})
 		return answer{file: []byte(text)}, err
@@ -168,12 +168,9 @@ func (w *worker) do(m *wire.Message) (a answer, err error) {
 		if err := fits(m, &in, 0); err != nil {
 			return answer{}, err
 		}
-		token, err := w.onPage(in.Page, func(p *page) (string, error) {
+		token, err := w.onPage(in.Page, maxToken, func(p *page) (string, error) {
 			return p.token(ctx, in.IntegrityToken, in.Binding)
 		})
-		if len(token) > wire.MaxLine { // to make JSON of it would take many times as much
-			return answer{}, errTooLarge
-		}
 		return answer{body: token}, err
 
 	case wire.OpClosePage:
@@ -273,9 +270,13 @@ func (w *worker) take(number int) *sharedPage {
 	return p
 }
 
-// onPage has use do something on a page. A page is closed when that has failed, and
-// then it is not kept.
-func (w *worker) onPage(number int, use func(*page) (string, error)) (string, error) {
+// maxToken is how many characters a token can have. A real one has a few hundred.
+const maxToken = 10_000
+
+// onPage has use get a text from a page, which can have up to longest bytes. If that
+// fails in any way, the page is closed and no longer kept, because its caller will not
+// come back for it. It only stays when the request made no sense and nothing was tried.
+func (w *worker) onPage(number, longest int, use func(*page) (string, error)) (string, error) {
 	w.pagesMu.Lock()
 	p := w.pages[number]
 	w.pagesMu.Unlock()
@@ -284,10 +285,18 @@ func (w *worker) onPage(number int, use func(*page) (string, error)) (string, er
 	}
 	p.Lock()
 	defer p.Unlock()
+	stays := false // also when use panics
 	defer func() {
-		if p.closed {
+		if !stays {
+			p.close()
 			w.take(number)
 		}
 	}()
-	return use(p.page)
+	text, err := use(p.page)
+	if len(text) > longest {
+		return "", errTooLarge
+	}
+	var failed *wire.Error
+	stays = err == nil || errors.As(err, &failed) && failed.Kind == wire.KindRequest
+	return text, err
 }
