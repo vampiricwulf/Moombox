@@ -29,7 +29,8 @@ import (
 // about refused links put it behind a real provider: the recovery reaches the caches
 // only through that (asPotProvider), never through a fake minter.
 type recordingMaker struct {
-	numbered bool // every token ends with its number among those for its binding
+	numbered bool                            // every token ends with its number among those for its binding
+	trouble  func(ctx context.Context) error // if set, what a numbered mint ends with, but for a binding's first
 
 	mu    sync.Mutex
 	calls []string
@@ -47,7 +48,7 @@ func (m *recordingMaker) told() []string {
 	return slices.Clone(m.calls)
 }
 
-func (m *recordingMaker) Mint(_ context.Context, binding string, fresh bool) (string, error) {
+func (m *recordingMaker) Mint(ctx context.Context, binding string, fresh bool) (string, error) {
 	call := "mint " + binding
 	if fresh {
 		call += " fresh"
@@ -61,6 +62,9 @@ func (m *recordingMaker) Mint(_ context.Context, binding string, fresh bool) (st
 		if strings.HasPrefix(c, "mint "+binding) {
 			n++
 		}
+	}
+	if n > 1 && m.trouble != nil {
+		return "", m.trouble(ctx)
 	}
 	return fmt.Sprintf("token-for-%s-%d", binding, n), nil
 }
@@ -130,6 +134,69 @@ func TestARefusedVideoLinkIsReported(t *testing.T) {
 			if got := maker.told(); !slices.Equal(got, tc.want) {
 				t.Errorf("the maker was told %q, want %q", got, tc.want)
 			}
+		})
+	}
+}
+
+// TestATokenThatWaitedForAnAdIsAskedForAgain: a pre-roll ad holds a whole-file download
+// back when its token is already there. A link of any job can be refused in that time, and
+// this token may then be refused for the same reason: a new one goes into the links that
+// carry one. If nothing was refused, the provider still has the token, and none is made.
+// The old one stays when there is no new one, or not in time: it is all there is.
+//
+// Mutants: DownloadVod not asking again (the refused rows keep the first token); asking
+// although it has none (the row without a token); asking with bypassCache (the first row
+// mints twice); a mint that fails emptying the token or failing the setup; the mint not
+// bounded (the last row never returns); the new token left out of one of the two streams,
+// or put on the one that carries none.
+func TestATokenThatWaitedForAnAdIsAskedForAgain(t *testing.T) {
+	const web, tv = "web_creator", "tv_auth"
+	const ad = 15 * time.Second
+	fails := func(context.Context) error { return errors.New("no script worker") }
+	hangs := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	again := []string{"mint vodpot", "link refused", "mint vodpot"}
+	for _, tc := range []struct {
+		name                 string
+		video, audio         string // the clients that the two streams come from
+		refused              bool
+		trouble              func(context.Context) error
+		videoToken, audioTok string
+		told                 []string
+		late                 time.Duration // how long after the ad the download can begin
+	}{
+		{"nothing was refused", web, web, false, nil, "token-for-vodpot-1", "token-for-vodpot-1", []string{"mint vodpot"}, 0},
+		{"a link was refused", web, web, true, nil, "token-for-vodpot-2", "token-for-vodpot-2", again, 0},
+		{"only the picture carries a token", web, tv, true, nil, "token-for-vodpot-2", "", again, 0},
+		{"only the sound carries one", tv, web, true, nil, "", "token-for-vodpot-2", again, 0},
+		{"neither does", tv, tv, true, nil, "", "", []string{"link refused"}, 0},
+		{"no new one can be made", web, web, true, fails, "token-for-vodpot-1", "token-for-vodpot-1", again, 0},
+		{"none comes in time", web, web, true, hangs, "token-for-vodpot-1", "token-for-vodpot-1", again, credentialRefreshTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				maker := &recordingMaker{numbered: true, trouble: tc.trouble}
+				pot := bgutils.NewPotProvider(maker, discardLogger{})
+				job, _ := vodPotJob(t)
+				info := adStamped(vodPotInfo(tc.video, tc.audio), time.Now().Add(ad))
+				info.StreamStatus = youtube.StreamVOD
+				r := startStrategy(t, func() (*DownloadResult, error) {
+					return DownloadVod(context.Background(), job, info, stubCipherSolver{}, pot, nil)
+				})
+				synctest.Wait()
+				if tc.refused {
+					pot.LinkRefused()
+				}
+				assertWaitsExactly(t, job, r, ad+tc.late)
+				if got := r.res.VideoDownloader.PoToken(); got != tc.videoToken {
+					t.Errorf("the picture's token = %q, want %q", got, tc.videoToken)
+				}
+				if got := r.res.AudioDownloader.PoToken(); got != tc.audioTok {
+					t.Errorf("the sound's token = %q, want %q", got, tc.audioTok)
+				}
+				if got := maker.told(); !slices.Equal(got, tc.told) {
+					t.Errorf("the maker was told %q, want %q", got, tc.told)
+				}
+			})
 		})
 	}
 }
