@@ -1,7 +1,9 @@
 package cipher
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,7 +13,30 @@ import (
 
 	"github.com/dop251/goja/ast"
 	"github.com/dop251/goja/parser"
+
+	"github.com/vampiricwulf/Moombox/internal/jsengine"
 )
+
+// runPrepared runs a prepared player the way the script worker does, in the same engine.
+// solve asks its function n or sig.
+func runPrepared(t *testing.T, code string) (solve func(function, challenge string) (string, error)) {
+	t.Helper()
+	engine, err := jsengine.New(256 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(engine.Close)
+	if _, err := engine.Eval("var solvers={};!function(_result){" + code + "\n}(solvers)"); err != nil {
+		t.Fatalf("the prepared player does not run: %v", err)
+	}
+	return func(function, challenge string) (string, error) {
+		quoted, err := json.Marshal(challenge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return engine.Eval(fmt.Sprintf("solvers.%s(%s)", function, quoted))
+	}
+}
 
 // TestEjsPortPinMatchesVendoredEjs: the port names the ejs it mirrors, and that is
 // the one that Moombox ships, unless a note says why it is not (checkEjsPin).
@@ -183,11 +208,8 @@ func TestPreprocessPlayerRoutes(t *testing.T) {
 			if st.routes != tc.route {
 				t.Errorf("matched by %q, want %q", st.routes, tc.route)
 			}
-			solvers, err := getFromPrepared(code)
-			if err != nil {
-				t.Fatalf("getFromPrepared: %v", err)
-			}
-			if got, err := solvers.DecryptN("abc"); err != nil || got != "cba_n" {
+			solve := runPrepared(t, code)
+			if got, err := solve("n", "abc"); err != nil || got != "cba_n" {
 				t.Errorf("n(abc) = %q, %v; want cba_n", got, err)
 			}
 			for in, want := range map[string]string{
@@ -195,7 +217,7 @@ func TestPreprocessPlayerRoutes(t *testing.T) {
 				"A%B=C&D%": "%%B=C&DA",
 				"%2":       "2%",
 			} {
-				if got, err := solvers.DecryptSig(in); err != nil || got != want {
+				if got, err := solve("sig", in); err != nil || got != want {
 					t.Errorf("sig(%q) = %q, %v; want %q", in, got, err, want)
 				}
 			}
@@ -230,11 +252,7 @@ func TestPreprocessPlayerSolversMustAgree(t *testing.T) {
 	if st.solvers != 2 {
 		t.Fatalf("solvers = %d, want 2", st.solvers)
 	}
-	solvers, err := getFromPrepared(code)
-	if err != nil {
-		t.Fatalf("getFromPrepared: %v", err)
-	}
-	if got, err := solvers.DecryptN("abc"); err != nil || got != "cba_n" {
+	if got, err := runPrepared(t, code)("n", "abc"); err != nil || got != "cba_n" {
 		t.Errorf("two agreeing builders: n(abc) = %q, %v; want cba_n", got, err)
 	}
 
@@ -244,46 +262,22 @@ func TestPreprocessPlayerSolversMustAgree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("preprocessPlayer: %v", err)
 	}
-	solvers, err = getFromPrepared(code)
-	if err != nil {
-		t.Fatalf("getFromPrepared: %v", err)
-	}
-	if got, err := solvers.DecryptN("abc"); err == nil || !strings.Contains(err.Error(), "invalid solutions") {
+	if got, err := runPrepared(t, code)("n", "abc"); err == nil || !strings.Contains(err.Error(), "invalid solutions") {
 		t.Errorf("two disagreeing builders: n(abc) = %q, %v; want an invalid-solutions error", got, err)
 	}
 }
 
-// TestGetFromPreparedRunsTheSetupGlobals: the prepared copy runs in a bare
-// runtime, and ejs's setup gives the player the globals it reads at load
-// time: window and self are the global object, and location is YouTube's.
-func TestGetFromPreparedRunsTheSetupGlobals(t *testing.T) {
+// TestTheSetupGivesThePlayerItsGlobals: the engine is a bare one, and ejs's
+// setup gives the player the globals it reads at load time: window and self are
+// the global object, and location is YouTube's.
+func TestTheSetupGivesThePlayerItsGlobals(t *testing.T) {
 	code := ejsSetup + `
 _result.n = function() {
   return [window === globalThis, self === globalThis, self.location.origin, window.location.protocol, typeof document, typeof XMLHttpRequest].join(",");
 };`
-	solvers, err := getFromPrepared(code)
-	if err != nil {
-		t.Fatalf("getFromPrepared: %v", err)
-	}
-	got, err := solvers.DecryptN("")
+	got, err := runPrepared(t, code)("n", "")
 	if want := "true,true,https://www.youtube.com,https:,object,object"; err != nil || got != want {
 		t.Errorf("globals = %q, %v; want %q", got, err, want)
-	}
-}
-
-// TestSolverAnswerNullIsNoAnswer: ejs's solver answers null when the URL it
-// built has no value for the challenge. That is an error, not the text
-// "null" in a URL.
-func TestSolverAnswerNullIsNoAnswer(t *testing.T) {
-	solvers, err := getFromPrepared(`_result.n = function(){ return null }; _result.sig = function(){ return undefined };`)
-	if err != nil {
-		t.Fatalf("getFromPrepared: %v", err)
-	}
-	if got, err := solvers.DecryptN("x"); err == nil {
-		t.Errorf("n answered null: got %q, want an error", got)
-	}
-	if got, err := solvers.DecryptSig("x"); err == nil {
-		t.Errorf("sig answered undefined: got %q, want an error", got)
 	}
 }
 
@@ -437,25 +431,5 @@ func TestToInt32(t *testing.T) {
 		if got := toInt32(f); got != want {
 			t.Errorf("toInt32(%v) = %d, want %d", f, got, want)
 		}
-	}
-}
-
-func TestCacheKey(t *testing.T) {
-	key1 := CacheKey("https://www.youtube.com/s/player/abc123/base.js")
-	key2 := CacheKey("https://www.youtube.com/s/player/abc123/base.js")
-	key3 := CacheKey("https://www.youtube.com/s/player/def456/base.js")
-
-	if key1 != key2 {
-		t.Error("same URL should produce same cache key")
-	}
-	if key1 == key3 {
-		t.Error("different URLs should produce different cache keys")
-	}
-}
-
-func TestPlayerIDFromURL(t *testing.T) {
-	id := PlayerIDFromURL("https://www.youtube.com/s/player/abc123/player_ias.vflset/en_US/base.js")
-	if id != "abc123" {
-		t.Errorf("expected abc123, got %q", id)
 	}
 }

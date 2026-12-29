@@ -484,8 +484,9 @@ version starts faster:
   prepare the script again each time the helper starts. On a small board that
   is slow.
 
-The script as YouTube sent it is kept apart from that, in the system temp
-folder under `yt-cipher`.
+The script as YouTube sent it is kept in the same place, in the folder
+`player_cache`, and is deleted after a day without use. Without a cache folder
+it is under `yt-cipher` in the system temp folder.
 
 YouTube publishes each player version as several files. Moombox solves with
 the main one or, if that does not work, with the TV file of the same version.

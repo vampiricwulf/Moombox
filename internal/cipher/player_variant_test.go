@@ -52,17 +52,17 @@ func TestCanonicalPlayerURL(t *testing.T) {
 
 // TestPlayerCacheVariantsDoNotOverwriteEachOther is the disk-cache half of
 // audit G50. The page's player URL may name a variant other than main (es6
-// here, as during one of YouTube's variant experiments) while the sidecar
+// here, as during one of YouTube's variant experiments) while the solver
 // always fetches main (playerURLForID), and the disk entry is keyed by player
 // id alone. Both variants were published together, so they share a
 // Last-Modified.
 //
-// Before: the es6 fetch cached the es6 body; the sidecar's main fetch then
+// Before: the es6 fetch cached the es6 body; the solver's main fetch then
 // replayed that body's If-Modified-Since, got a 304, and was handed the es6
 // code — and a server that answered 200 instead would have overwritten the
-// es6 body with main's, a length change read as a rotation (Changed) that
-// drops the compiled solver, and so on in turn. Now every fetch asks for
-// main: one request, one body, both callers served it, nothing ever changed.
+// es6 body with main's, which passes for a new script, and so on in turn. Now
+// every fetch asks for main: one request, one body, both callers served it,
+// nothing ever changed.
 //
 // Mutant: the CanonicalPlayerURL call dropped from Fetch (the es6 path is
 // requested and its body reaches the main fetch).
@@ -70,7 +70,7 @@ func TestPlayerCacheVariantsDoNotOverwriteEachOther(t *testing.T) {
 	defer usePlayerHTTPClient(t)()
 
 	const (
-		mainBody     = "// main variant player JS, the one the sidecar runs"
+		mainBody     = "// main variant player JS, the one that is solved with"
 		es6Body      = "// es6 variant player JS — a different body of a different length"
 		lastModified = "Wed, 01 Jan 2025 00:00:00 GMT"
 	)
@@ -95,25 +95,26 @@ func TestPlayerCacheVariantsDoNotOverwriteEachOther(t *testing.T) {
 	es6URL := srv.URL + "/s/player/" + testPlayerID + "/player_es6.vflset/en_US/base.js"
 	mainURL := srv.URL + "/s/player/" + testPlayerID + "/player_ias.vflset/en_US/base.js"
 
-	pc, err := NewPlayerCache(t.TempDir(), nopPlayerCacheLogger{})
+	pc, err := NewPlayerCache(t.TempDir(), testLogger{})
 	if err != nil {
 		t.Fatalf("NewPlayerCache: %v", err)
 	}
 	ctx := context.Background()
+	announced := newBodies(pc)
 
-	// STS / goja with the page's es6 URL, then the sidecar with main, then
-	// the page's URL again.
+	// STS with the page's es6 URL, then the solver with main, then the page's
+	// URL again.
 	for i, u := range []string{es6URL, mainURL, es6URL} {
-		js, changed, err := pc.Fetch(ctx, u)
+		got, err := pc.Fetch(ctx, u)
 		if err != nil {
 			t.Fatalf("fetch %d (%s): %v", i, u, err)
 		}
-		if js != mainBody {
-			t.Errorf("fetch %d (%s) served %q, want the main variant's body", i, u, js)
+		if got.JS != mainBody {
+			t.Errorf("fetch %d (%s) served %q, want the main variant's body", i, u, got.JS)
 		}
-		if wantChanged := i == 0; changed != wantChanged {
-			t.Errorf("fetch %d (%s): changed = %v, want %v — only the cold fetch may read as new code", i, u, changed, wantChanged)
-		}
+	}
+	if n := announced(); n != 1 {
+		t.Errorf("%d new bodies, want 1 — only the cold fetch may read as new code", n)
 	}
 	mu.Lock()
 	defer mu.Unlock()

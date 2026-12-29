@@ -42,8 +42,7 @@ func (s *Players) PlayerBody(ctx context.Context, playerID, variant string) (Pla
 	if variant == VariantTV {
 		return fetchTVPlayerJS(ctx, playerID)
 	}
-	fr, err := s.playerCache.FetchDetail(ctx, variantURL(playerID, VariantMain))
-	return fr.PlayerBody, err
+	return s.playerCache.Fetch(ctx, variantURL(playerID, VariantMain))
 }
 
 // Recheck asks YouTube whether the script at b.URL is still b. Only its bytes count: the

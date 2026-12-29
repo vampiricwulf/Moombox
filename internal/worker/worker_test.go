@@ -12,16 +12,13 @@ import (
 )
 
 // stubCipherSolver is a minimal cipher.Solver for worker package tests.
-// The real staticSolver lives in package cipher (unexported); we define a
-// local stub here so worker tests have an injectable non-nil Solver without
+// The staticSolver of package cipher is not exported, so there is a
+// local stub here: worker tests have an injectable non-nil Solver without
 // pulling in the cipher test helpers.
 type stubCipherSolver struct{}
 
 func (stubCipherSolver) Sig(_ context.Context, _, _ string) (string, error) { return "", nil }
 func (stubCipherSolver) N(_ context.Context, _, _ string) (string, error)   { return "", nil }
-func (stubCipherSolver) Batch(_ context.Context, _ string, sigs, ns []string) (map[string]string, map[string]string, error) {
-	return map[string]string{}, map[string]string{}, nil
-}
 
 // testWorkerSetup creates a DownloadWorker against a temp SQLite DB with a
 // minimal config. Returned worker has no Twitch service, no notifier, no

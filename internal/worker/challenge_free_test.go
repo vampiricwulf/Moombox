@@ -38,10 +38,6 @@ func (s *challengeSolver) N(_ context.Context, _, c string) (string, error) {
 	return s.n(c), nil
 }
 
-func (s *challengeSolver) Batch(context.Context, string, []string, []string) (map[string]string, map[string]string, error) {
-	return nil, nil, errors.New("challengeSolver: Batch not used")
-}
-
 // tvChallengeInfo is a VOD pool as the public cascade leaves it when TV was
 // adequate: tv_public's 302 video and 251 audio, the only copies, each
 // needing the player JS — an n in its URL, and with signed a signatureCipher
@@ -304,9 +300,6 @@ type errSolver func(ctx context.Context) error
 
 func (e errSolver) Sig(ctx context.Context, _, _ string) (string, error) { return "", e(ctx) }
 func (e errSolver) N(ctx context.Context, _, _ string) (string, error)   { return "", e(ctx) }
-func (e errSolver) Batch(ctx context.Context, _ string, _, _ []string) (map[string]string, map[string]string, error) {
-	return nil, nil, e(ctx)
-}
 
 // TestAWaitingWorkerChangesNoPath: a solve that ends because its caller's own
 // context has ended is not a failure that every format of the player shares

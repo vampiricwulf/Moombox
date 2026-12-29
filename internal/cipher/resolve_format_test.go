@@ -26,25 +26,6 @@ func (f *fakeRoutedSolver) N(_ context.Context, _, encrypted string) (string, er
 	}
 	return f.NFn(encrypted)
 }
-func (f *fakeRoutedSolver) Batch(_ context.Context, _ string, sigs, ns []string) (map[string]string, map[string]string, error) {
-	sigOut := map[string]string{}
-	for _, s := range sigs {
-		out, err := f.SigFn(s)
-		if err != nil {
-			return nil, nil, err
-		}
-		sigOut[s] = out
-	}
-	nOut := map[string]string{}
-	for _, n := range ns {
-		out, err := f.NFn(n)
-		if err != nil {
-			return nil, nil, err
-		}
-		nOut[n] = out
-	}
-	return sigOut, nOut, nil
-}
 
 const testPlayerURLForFormat = "https://www.youtube.com/s/player/abcdef12/player_ias.vflset/en_US/base.js"
 

@@ -9,9 +9,7 @@ import (
 )
 
 // RoutedResolveURL applies signature and n-parameter decryption to a stream
-// URL. It asks solver for each, and solver alone decides who answers and in
-// which order (owner rulings RV-11 and RV-12). A nil solver means that there is
-// nobody to ask.
+// URL. It asks solver for each. A nil solver means that there is nobody to ask.
 //
 // A URL that asks nothing of a player resolves to itself, with or without a
 // player URL and a solver (needsNoPlayer).
@@ -280,12 +278,4 @@ func ResolveFormatURL(ctx context.Context, solver Solver, playerURL string, req 
 		return "", err
 	}
 	return resp.URL, nil
-}
-
-// GetSts returns the signatureTimestamp for a player URL.
-func (s *Players) GetSts(ctx context.Context, playerURL string) (string, error) {
-	if s.stsCache == nil {
-		s.stsCache = NewStsCache()
-	}
-	return s.stsCache.GetSts(ctx, s.playerCache, playerURL)
 }

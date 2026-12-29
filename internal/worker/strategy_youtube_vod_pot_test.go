@@ -185,9 +185,6 @@ func (failingSigSolver) Sig(_ context.Context, _, _ string) (string, error) {
 func (failingSigSolver) N(_ context.Context, _, _ string) (string, error) {
 	return "", errors.New("n solve failed")
 }
-func (failingSigSolver) Batch(_ context.Context, _ string, _, _ []string) (map[string]string, map[string]string, error) {
-	return nil, nil, errors.New("batch solve failed")
-}
 
 // logLine returns the args of the first log line whose message starts with
 // prefix, as a key/value map (with the message under ""), or nil.

@@ -30,10 +30,6 @@ func (s *orderedSolver) N(ctx context.Context, playerID, encryptedN string) (str
 	return s.onN(ctx, playerID, encryptedN)
 }
 
-func (s *orderedSolver) Batch(ctx context.Context, playerID string, sigs, ns []string) (map[string]string, map[string]string, error) {
-	return nil, nil, errors.New("orderedSolver: Batch not implemented")
-}
-
 // fakePotProvider is a minimal gvsTokenMinter double — it does NOT satisfy
 // *bgutils.PotProvider, so refreshGvsCredentials's asPotProvider() helper
 // resolves it to nil (nothing to invalidate) and minterUsable() reports it

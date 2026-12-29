@@ -103,6 +103,36 @@ func itoa(n int) string {
 	return string(digits)
 }
 
+// TestCacheKey_LocaleInsensitive verifies that CacheKey produces the same
+// result for URLs that differ only in their locale segment (en_US, en_GB,
+// de, etc.): a page's URL can carry any, and the solver asks for en_US.
+func TestCacheKey_LocaleInsensitive(t *testing.T) {
+	const playerID = "cb017549"
+	urls := []string{
+		"https://www.youtube.com/s/player/" + playerID + "/player_ias.vflset/en_US/base.js",
+		"https://www.youtube.com/s/player/" + playerID + "/player_ias.vflset/en_GB/base.js",
+		"https://www.youtube.com/s/player/" + playerID + "/player_ias.vflset/de/base.js",
+	}
+
+	want := CacheKey(urls[0])
+	for _, u := range urls[1:] {
+		got := CacheKey(u)
+		if got != want {
+			t.Errorf("CacheKey(%q) = %q; want %q (same as en_US)", u, got, want)
+		}
+	}
+}
+
+// TestCacheKey_DistinctPlayers verifies that two different playerIDs produce
+// different cache keys — i.e. the playerID-only hashing is still discriminating.
+func TestCacheKey_DistinctPlayers(t *testing.T) {
+	keyA := CacheKey("https://www.youtube.com/s/player/cb017549/player_ias.vflset/en_US/base.js")
+	keyB := CacheKey("https://www.youtube.com/s/player/74edf1a3/player_ias.vflset/en_US/base.js")
+	if keyA == keyB {
+		t.Errorf("CacheKey collision: different playerIDs produced the same key %q", keyA)
+	}
+}
+
 // usePlayerHTTPClient swaps the package-global playerHTTPClient for the
 // duration of a test so requests go to the test server instead of YouTube.
 // Returns a restore function.
@@ -113,8 +143,16 @@ func usePlayerHTTPClient(t *testing.T) func() {
 	return func() { playerHTTPClient = orig }
 }
 
+// newBodies counts how many bodies the cache has announced as another than the
+// player's last one (onChange), since the last call of count.
+func newBodies(pc *PlayerCache) (count func() int32) {
+	var n atomic.Int32
+	pc.onChange = func(PlayerBody) { n.Add(1) }
+	return func() int32 { return n.Swap(0) }
+}
+
 // TestFetch_304_ReturnsCached — server returns 304; Fetch returns cached
-// content with Changed=false; mtime is refreshed; meta.json unchanged.
+// content, which is no new body; mtime is refreshed; meta.json unchanged.
 func TestFetch_304_ReturnsCached(t *testing.T) {
 	defer usePlayerHTTPClient(t)()
 
@@ -123,21 +161,23 @@ func TestFetch_304_ReturnsCached(t *testing.T) {
 	defer fs.Close()
 
 	dir := t.TempDir()
-	pc, err := NewPlayerCache(dir, nopPlayerCacheLogger{})
+	pc, err := NewPlayerCache(dir, testLogger{})
 	if err != nil {
 		t.Fatalf("NewPlayerCache: %v", err)
 	}
 
+	announced := newBodies(pc)
+
 	// Prime the cache with a 200 response.
-	js1, changed1, err := pc.Fetch(context.Background(), fs.URL())
+	first, err := pc.Fetch(context.Background(), fs.URL())
 	if err != nil {
 		t.Fatalf("first Fetch: %v", err)
 	}
-	if !changed1 {
-		t.Fatalf("first Fetch: want Changed=true (cold cache), got false")
+	if n := announced(); n != 1 {
+		t.Fatalf("first Fetch: %d new bodies, want 1 (cold cache)", n)
 	}
-	if js1 != oldBody {
-		t.Fatalf("first Fetch body: want %q got %q", oldBody, js1)
+	if first.JS != oldBody {
+		t.Fatalf("first Fetch body: want %q got %q", oldBody, first.JS)
 	}
 
 	// A sig spec beside it (audit G49), refreshed with the rest.
@@ -155,15 +195,15 @@ func TestFetch_304_ReturnsCached(t *testing.T) {
 	metaBefore, _ := os.ReadFile(pc.FilePathMeta(fs.URL()))
 
 	// Second Fetch: server has not rotated; expect 304.
-	js2, changed2, err := pc.Fetch(context.Background(), fs.URL())
+	second, err := pc.Fetch(context.Background(), fs.URL())
 	if err != nil {
 		t.Fatalf("second Fetch: %v", err)
 	}
-	if changed2 {
-		t.Errorf("304 path: want Changed=false, got true")
+	if n := announced(); n != 0 {
+		t.Errorf("304 path: %d new bodies, want none", n)
 	}
-	if js2 != oldBody {
-		t.Errorf("304 path body: want %q got %q", oldBody, js2)
+	if second.JS != oldBody {
+		t.Errorf("304 path body: want %q got %q", oldBody, second.JS)
 	}
 
 	info, err := os.Stat(pc.FilePath(fs.URL()))
@@ -184,8 +224,8 @@ func TestFetch_304_ReturnsCached(t *testing.T) {
 }
 
 // TestFetch_200_DifferentSize_RotatesCache — server returns 200 with
-// different body/length; Fetch evicts the old preprocessed sidecar,
-// stores new content, returns Changed=true.
+// different body/length; Fetch drops the sig spec learned from the old one,
+// stores new content and announces it.
 func TestFetch_200_DifferentSize_RotatesCache(t *testing.T) {
 	defer usePlayerHTTPClient(t)()
 
@@ -196,67 +236,35 @@ func TestFetch_200_DifferentSize_RotatesCache(t *testing.T) {
 	defer fs.Close()
 
 	dir := t.TempDir()
-	pc, err := NewPlayerCache(dir, nopPlayerCacheLogger{})
+	pc, err := NewPlayerCache(dir, testLogger{})
 	if err != nil {
 		t.Fatalf("NewPlayerCache: %v", err)
 	}
 
-	if _, _, err := pc.Fetch(context.Background(), fs.URL()); err != nil {
+	if _, err := pc.Fetch(context.Background(), fs.URL()); err != nil {
 		t.Fatalf("first Fetch: %v", err)
 	}
 
-	// Plant a preprocessed sidecar — it should be removed on rotation.
-	if err := pc.PutPreprocessed(fs.URL(), "preprocessed-from-old-js"); err != nil {
-		t.Fatalf("PutPreprocessed: %v", err)
-	}
-	// And the regex extractor's copy, which an older binary would read
-	// (owner ruling RV-12), likewise.
-	if err := os.WriteFile(pc.legacyPreprocessedPath(fs.URL()), []byte("regex copy of the old JS"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// And the copies other ports wrote, under another pin or revision
-	// (ejsPortVersion, ejsPortRevision), likewise: an older binary run again
-	// over this directory would compile its own.
-	otherPorts := []string{
-		filepath.Join(pc.cacheDir, CacheKey(fs.URL())+".prepared-ejs-0123456.js"),
-		filepath.Join(pc.cacheDir, CacheKey(fs.URL())+".prepared-ejs-"+ejsPortVersion[:7]+"-r0.js"),
-	}
-	for _, p := range otherPorts {
-		if err := os.WriteFile(p, []byte("another port's copy of the old JS"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// And a sig spec learned from the old JS (audit G49), likewise.
+	// A sig spec learned from the old JS (audit G49).
 	if err := pc.PutSigSpec(fs.URL(), 3, []int{2, 0, 1}); err != nil {
 		t.Fatalf("PutSigSpec: %v", err)
 	}
 
 	// Server rotates.
 	fs.Set(newBody, "Thu, 02 Jan 2025 00:00:00 GMT", `"v2"`)
+	announced := newBodies(pc)
 
-	js, changed, err := pc.Fetch(context.Background(), fs.URL())
+	got, err := pc.Fetch(context.Background(), fs.URL())
 	if err != nil {
 		t.Fatalf("rotated Fetch: %v", err)
 	}
-	if !changed {
-		t.Errorf("rotated Fetch: want Changed=true, got false")
+	if n := announced(); n != 1 {
+		t.Errorf("rotated Fetch: %d new bodies, want 1", n)
 	}
-	if js != newBody {
-		t.Errorf("rotated body: want %q got %q", newBody, js)
+	if got.JS != newBody {
+		t.Errorf("rotated body: want %q got %q", newBody, got.JS)
 	}
 
-	// Preprocessed must be gone.
-	if _, err := os.Stat(pc.FilePathPreprocessed(fs.URL())); !os.IsNotExist(err) {
-		t.Errorf("the prepared copy should be removed on rotation, stat err = %v", err)
-	}
-	if _, err := os.Stat(pc.legacyPreprocessedPath(fs.URL())); !os.IsNotExist(err) {
-		t.Errorf("the regex extractor's copy should be removed on rotation, stat err = %v", err)
-	}
-	for _, p := range otherPorts {
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
-			t.Errorf("another port's copy %s should be removed on rotation, stat err = %v", filepath.Base(p), err)
-		}
-	}
 	if _, ok := pc.GetSigSpec(fs.URL(), 3); ok {
 		t.Errorf("the sig spec should be removed on rotation")
 	}
@@ -286,14 +294,15 @@ func TestFetch_200_SameBody_TreatedAsUnchanged(t *testing.T) {
 	defer fs.Close()
 
 	dir := t.TempDir()
-	pc, err := NewPlayerCache(dir, nopPlayerCacheLogger{})
+	pc, err := NewPlayerCache(dir, testLogger{})
 	if err != nil {
 		t.Fatalf("NewPlayerCache: %v", err)
 	}
 
-	if _, _, err := pc.Fetch(context.Background(), fs.URL()); err != nil {
+	if _, err := pc.Fetch(context.Background(), fs.URL()); err != nil {
 		t.Fatalf("first Fetch: %v", err)
 	}
+	announced := newBodies(pc)
 
 	// A sig spec beside it, refreshed with the rest.
 	if err := pc.PutSigSpec(fs.URL(), 3, []int{2, 0, 1}); err != nil {
@@ -308,15 +317,15 @@ func TestFetch_200_SameBody_TreatedAsUnchanged(t *testing.T) {
 	// byte-identical.
 	fs.Set(body, "Thu, 02 Jan 2025 00:00:00 GMT", "")
 
-	js, changed, err := pc.Fetch(context.Background(), fs.URL())
+	got, err := pc.Fetch(context.Background(), fs.URL())
 	if err != nil {
 		t.Fatalf("flap Fetch: %v", err)
 	}
-	if changed {
-		t.Errorf("Last-Modified flap with identical body: want Changed=false, got true")
+	if n := announced(); n != 0 {
+		t.Errorf("Last-Modified flap with identical body: %d new bodies, want none", n)
 	}
-	if js != body {
-		t.Errorf("flap body: want %q got %q", body, js)
+	if got.JS != body {
+		t.Errorf("flap body: want %q got %q", body, got.JS)
 	}
 	if info, err := os.Stat(pc.FilePathSigSpec(fs.URL())); err != nil || !info.ModTime().After(old.Add(30*time.Minute)) {
 		t.Errorf("flap: the sig spec's mtime should be refreshed with the player's (stat err = %v)", err)
@@ -331,9 +340,9 @@ func TestFetch_200_SameBody_TreatedAsUnchanged(t *testing.T) {
 
 	other := strings.Replace(body, "not", "now", 1)
 	fs.Set(other, "Fri, 03 Jan 2025 00:00:00 GMT", "")
-	js, changed, err = pc.Fetch(context.Background(), fs.URL())
-	if err != nil || !changed || js != other {
-		t.Errorf("another body of the same length: got %q, Changed=%t, %v, want %q and Changed=true", js, changed, err, other)
+	got, err = pc.Fetch(context.Background(), fs.URL())
+	if n := announced(); err != nil || n != 1 || got.JS != other {
+		t.Errorf("another body of the same length: got %q, %v, and %d new bodies, want %q and 1", got.JS, err, n, other)
 	}
 }
 
@@ -347,27 +356,28 @@ func TestFetch_NetworkFailure_ServesCached(t *testing.T) {
 	fs := newFakePlayerServer(body, "Wed, 01 Jan 2025 00:00:00 GMT", "")
 
 	dir := t.TempDir()
-	pc, err := NewPlayerCache(dir, nopPlayerCacheLogger{})
+	pc, err := NewPlayerCache(dir, testLogger{})
 	if err != nil {
 		t.Fatalf("NewPlayerCache: %v", err)
 	}
 
-	if _, _, err := pc.Fetch(context.Background(), fs.URL()); err != nil {
+	if _, err := pc.Fetch(context.Background(), fs.URL()); err != nil {
 		t.Fatalf("prime Fetch: %v", err)
 	}
+	announced := newBodies(pc)
 
 	// Kill the server; next Fetch must hit the network-error fallback.
 	fs.Close()
 
-	js, changed, err := pc.Fetch(context.Background(), fs.URL())
+	got, err := pc.Fetch(context.Background(), fs.URL())
 	if err != nil {
 		t.Fatalf("offline Fetch: want nil err (cache fallback), got %v", err)
 	}
-	if changed {
-		t.Errorf("offline Fetch: want Changed=false, got true")
+	if n := announced(); n != 0 {
+		t.Errorf("offline Fetch: %d new bodies, want none", n)
 	}
-	if js != body {
-		t.Errorf("offline body: want %q got %q", body, js)
+	if got.JS != body {
+		t.Errorf("offline body: want %q got %q", body, got.JS)
 	}
 }
 
@@ -405,7 +415,7 @@ func TestFetch_Singleflight_CoalescesByCacheKey(t *testing.T) {
 	defer slowServer.Close()
 
 	dir := t.TempDir()
-	pc, err := NewPlayerCache(dir, nopPlayerCacheLogger{})
+	pc, err := NewPlayerCache(dir, testLogger{})
 	if err != nil {
 		t.Fatalf("NewPlayerCache: %v", err)
 	}
@@ -431,8 +441,7 @@ func TestFetch_Singleflight_CoalescesByCacheKey(t *testing.T) {
 						t.Errorf("concurrent Fetch %s panicked: %v", u, r)
 					}
 				}()
-				_, _, err := pc.Fetch(context.Background(), u)
-				if err != nil {
+				if _, err := pc.Fetch(context.Background(), u); err != nil {
 					t.Errorf("concurrent Fetch %s: %v", u, err)
 				}
 			}(u)

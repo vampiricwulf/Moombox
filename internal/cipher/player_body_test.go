@@ -16,8 +16,6 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
-
-	mbgoja "github.com/vampiricwulf/Moombox/internal/goja"
 )
 
 const (
@@ -351,26 +349,21 @@ func TestTheOldGoesBeforeTheNewCounts(t *testing.T) {
 	old := bodyOf(mainURL, "var player = 'old';", monday)
 	now := bodyOf(mainURL, "var player = 'new one';", tuesday)
 
-	t.Run("something old cannot be deleted", func(t *testing.T) {
-		for _, path := range []func(*PlayerCache) string{
-			func(pc *PlayerCache) string { return pc.FilePathSigSpec(mainURL) },
-			func(pc *PlayerCache) string { return pc.FilePathPreprocessed(mainURL) },
-		} {
-			yt := serveScripts(t, old)
-			s := newRawPlayers(t)
-			wantBody(t, s, bodyID, VariantMain, old)
-			unblock := block(t, path(s.playerCache))
-			yt.serve(now)
-			wantBody(t, s, bodyID, VariantMain, now)
-			yt.questions()
-			wantBody(t, s, bodyID, VariantMain, now)
-			wantQuestions(t, yt, question{url: mainURL, since: monday}) // the cache still has the old one
-			unblock()
-			wantBody(t, s, bodyID, VariantMain, now)
-			yt.questions()
-			wantBody(t, s, bodyID, VariantMain, now)
-			wantQuestions(t, yt, question{url: mainURL, since: tuesday})
-		}
+	t.Run("the old patterns cannot be deleted", func(t *testing.T) {
+		yt := serveScripts(t, old)
+		s := newRawPlayers(t)
+		wantBody(t, s, bodyID, VariantMain, old)
+		unblock := block(t, s.playerCache.FilePathSigSpec(mainURL))
+		yt.serve(now)
+		wantBody(t, s, bodyID, VariantMain, now)
+		yt.questions()
+		wantBody(t, s, bodyID, VariantMain, now)
+		wantQuestions(t, yt, question{url: mainURL, since: monday}) // the cache still has the old one
+		unblock()
+		wantBody(t, s, bodyID, VariantMain, now)
+		yt.questions()
+		wantBody(t, s, bodyID, VariantMain, now)
+		wantQuestions(t, yt, question{url: mainURL, since: tuesday})
 	})
 
 	t.Run("the raw player cannot be written", func(t *testing.T) {
@@ -720,8 +713,8 @@ func TestRecheck(t *testing.T) {
 func TestWhatWasMadeFromAnOldBody(t *testing.T) {
 	const script, otherScript = "var player = {signatureTimestamp:20001};", "var player = {signatureTimestamp:20002};"
 	oldMain, oldTV := bodyOf(mainURL, script, monday), bodyOf(tvURL, script, monday)
-	all := []string{"prepared copy", "signature pattern", "solver", "refusal", "timestamp"}
-	inMemory, notTimestamp, none := all[2:], all[:4], []string{}
+	all, none := []string{"signature pattern", "timestamp"}, []string{}
+	pattern, timestamp := all[:1], all[1:]
 
 	// makeAll makes all of it from the script that YouTube has now.
 	makeAll := func(t *testing.T, s *Players) {
@@ -731,23 +724,18 @@ func TestWhatWasMadeFromAnOldBody(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := s.playerCache.PutPreprocessed(mainURL, "prepared"); err != nil {
-			t.Fatal(err)
-		}
 		s.putSigSpec(bodyID, 3, []int{2, 0, 1})
-		s.cacheSolvers(CacheKey(mainURL), &Solvers{})
-		s.refuse(CacheKey(mainURL), mbgoja.ErrExecutionTimeout)
 	}
 	// left names what is still there of it.
-	left := func(yt *scriptServer, s *Players) []string {
-		prepared, _ := s.playerCache.GetPreprocessed(mainURL)
-		_, pattern := s.sigSpec(bodyID, 3)
-		solver, refusal := s.solverData[CacheKey(mainURL)] != nil, s.refuses(mainURL)
+	left := func(yt *scriptServer, s *Players) (there []string) {
+		if _, ok := s.sigSpec(bodyID, 3); ok {
+			there = append(there, pattern...)
+		}
 		yt.questions()
-		_, err := s.GetSts(context.Background(), mainURL)
-		timestamp := err == nil && len(yt.questions()) == 0 // without YouTube
-		there := []bool{prepared != "", pattern, solver, refusal, timestamp}
-		return slices.DeleteFunc(slices.Clone(all), func(name string) bool { return !there[slices.Index(all, name)] })
+		if _, err := s.GetSts(context.Background(), mainURL); err == nil && len(yt.questions()) == 0 { // without YouTube
+			there = append(there, timestamp...)
+		}
+		return there
 	}
 
 	playerBody := func(s *Players) error {
@@ -797,17 +785,17 @@ func TestWhatWasMadeFromAnOldBody(t *testing.T) {
 		current, same, other []string
 	}{
 		{"PlayerBody", mainURL, nothing, playerBody, all, all, none},
-		// What is on disk can be from the time before this start, and without the old body
-		// nobody can tell.
-		{"PlayerBody after a day", mainURL, evict, playerBody, inMemory, inMemory, none},
+		// A pattern is on disk and can be from the time before this start, and without the old
+		// body nobody can tell.
+		{"PlayerBody after a day", mainURL, evict, playerBody, timestamp, timestamp, none},
 		{"PlayerBody after another Moombox", mainURL, otherMoombox, playerBody, all, all, none},
 		{"GetSts", mainURL, nothing, fetchForTimestamp, all, all, none},
 		// When a script comes, the timestamp has to be read from it again.
-		{"Recheck", mainURL, nothing, recheck(VariantMain, oldMain), all, notTimestamp, none},
-		{"Recheck after a day", mainURL, evict, recheck(VariantMain, oldMain), all, notTimestamp, none},
-		// Both scripts give the same answers. What was learned from the player is old when
-		// one of them changes, but what was made from main is as good as main is.
-		{"Recheck of tv", tvURL, nothing, recheck(VariantTV, oldTV), all, all, []string{"prepared copy", "solver", "refusal"}},
+		{"Recheck", mainURL, nothing, recheck(VariantMain, oldMain), all, pattern, none},
+		{"Recheck after a day", mainURL, evict, recheck(VariantMain, oldMain), all, pattern, none},
+		// Both scripts give the same answers, so what was learned from the player is old when
+		// one of them changes.
+		{"Recheck of tv", tvURL, nothing, recheck(VariantTV, oldTV), all, all, none},
 	} {
 		for _, now := range []struct {
 			name string
@@ -837,8 +825,8 @@ func TestWhatWasMadeFromAnOldBody(t *testing.T) {
 		}
 	}
 
-	// A compiled player can be older than what the cache has. Then what is in memory is
-	// from the new body and stays, but a pattern can have been learned from the old one.
+	// A compiled player can be older than what the cache has, and a pattern can have been
+	// learned from the old one.
 	t.Run("Recheck of an old player, the cache has the new one", func(t *testing.T) {
 		yt := serveScripts(t, bodyOf(mainURL, otherScript, tuesday))
 		s := newRawPlayers(t)
@@ -846,8 +834,8 @@ func TestWhatWasMadeFromAnOldBody(t *testing.T) {
 		if changed, err := s.Recheck(t.Context(), bodyID, VariantMain, oldMain); !changed || err != nil {
 			t.Errorf("Recheck gave %t, %v, want true", changed, err)
 		}
-		if got, want := left(yt, s), []string{"solver", "refusal"}; !slices.Equal(got, want) {
-			t.Errorf("%q is there, want %q", got, want)
+		if got := left(yt, s); len(got) != 0 {
+			t.Errorf("%q is there, want nothing", got)
 		}
 	})
 	t.Run("Recheck of an old player, YouTube is back at it", func(t *testing.T) {
@@ -949,7 +937,9 @@ func TestWhoHearsOfANewBody(t *testing.T) {
 	s = start()
 	wantBody(t, s, bodyID, VariantMain, now)
 	want("the first after a start, from the disk", now)
-	s.playerCache.Remove(mainURL)
+	if err := os.Remove(s.playerCache.FilePath(mainURL)); err != nil {
+		t.Fatal(err)
+	}
 	wantBody(t, s, bodyID, VariantMain, now)
 	want("the same one downloaded again")
 

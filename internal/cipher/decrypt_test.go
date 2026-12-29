@@ -11,8 +11,34 @@ import (
 )
 
 // These tests exercise RoutedResolveURL and RoutedDecryptNInURL over one
-// solver, and over none. They rely on staticSolver (defined in
-// solver_composite_test.go) which is package-scoped.
+// solver, and over none.
+
+// staticSolver answers what it has an answer for, or fails with its errors.
+type staticSolver struct {
+	sig    map[string]string
+	sigErr error
+	n      map[string]string
+	nErr   error
+}
+
+func (s *staticSolver) Sig(_ context.Context, _, key string) (string, error) {
+	return staticAnswer(s.sig, s.sigErr, key)
+}
+
+func (s *staticSolver) N(_ context.Context, _, key string) (string, error) {
+	return staticAnswer(s.n, s.nErr, key)
+}
+
+func staticAnswer(answers map[string]string, err error, key string) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	answer, ok := answers[key]
+	if !ok {
+		return "", errors.New("staticSolver: no answer")
+	}
+	return answer, nil
+}
 
 func TestRoutedResolveURL_NoSolver(t *testing.T) {
 	// No way to resolve. Should error cleanly.
@@ -115,11 +141,6 @@ func (w waitingSolver) Sig(ctx context.Context, _, _ string) (string, error) {
 func (w waitingSolver) N(ctx context.Context, _, _ string) (string, error) {
 	<-ctx.Done()
 	return "", w.err
-}
-
-func (w waitingSolver) Batch(ctx context.Context, _ string, _, _ []string) (map[string]string, map[string]string, error) {
-	<-ctx.Done()
-	return nil, nil, w.err
 }
 
 // TestACallerOutOfTimeGetsItsOwnError: a signature or an n that is not answered

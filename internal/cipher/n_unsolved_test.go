@@ -17,18 +17,6 @@ const (
 	nAnswer    = "SOLVEDvalue"
 )
 
-// gojaWithN is a Players whose compile of nTestPlayerURL is solvers: n
-// the player's n function, or nil for a player the extractor found none in.
-func gojaWithN(t *testing.T, n func(string) (string, error)) *Players {
-	t.Helper()
-	g, err := NewPlayers(t.TempDir(), &testLogger{})
-	if err != nil {
-		t.Fatalf("NewPlayers: %v", err)
-	}
-	g.cacheSolvers(CacheKey(nTestPlayerURL), &Solvers{N: n})
-	return g
-}
-
 // TestNUnsolvedFailsTheURL is audit G9 and G14 at the cipher package's three
 // entry points. An n challenge that no solver answered used to leave the URL
 // as YouTube sent it, err nil, behind a Warn that "downloads may be
