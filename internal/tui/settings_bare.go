@@ -15,7 +15,7 @@ import (
 // owner ruling R-C13: down to 30x6). No box, no tab strip, no button row.
 // Every page is a bareSheet:
 //
-//	fields        "Settings n/13 Name" and the unsaved mark; the fields, one
+//	fields        "Settings n/12 Name" and the unsaved mark; the fields, one
 //	              a row, the focused one on two (its label, then its value
 //	              or its input at the full width) and a third for its
 //	              preview; the focused field's explanation, one row at the
@@ -261,7 +261,7 @@ func (m *SettingsModel) barePage(sheet bareSheet, items [][]string, focus int, t
 	return sheet.render(w, h)
 }
 
-// bareShell is the sheet of a page of the shell: "Settings n/13 Name" (the
+// bareShell is the sheet of a page of the shell: "Settings n/12 Name" (the
 // word gives way before the section's name does) and the unsaved mark, and
 // keys as the keys row. "Save changes?" replaces the keys.
 func (m *SettingsModel) bareShell(keys ...string) bareSheet {

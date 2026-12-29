@@ -158,8 +158,8 @@ auto_check_updates = false
   dashboard (the manual "Check for updates" button works either way).
 
 
-[memory], [bgutils], [connectivity]
------------------------------------
+[memory], [connectivity]
+------------------------
 
   Seeded empty, so their settings keep the built-in defaults (see
   config.example.toml). Moombox would otherwise add them itself on its
@@ -258,8 +258,6 @@ auto_check_updates = false
 # Empty on purpose: the built-in defaults apply. Present so that
 # Moombox has no section to add on its first start.
 [memory]
-
-[bgutils]
 
 [connectivity]
 CONFIG

@@ -203,7 +203,10 @@ nothing to prepare. This is what you will notice:
 - **Three settings are gone:** `bgutils.use_sidecar`,
   `memory.sidecar_soft_limit_mb` and `memory.sidecar_hard_limit_mb`. A
   `config.toml` that still has them loads all the same (see
-  [Retired keys](../configuration/index.md#retired-keys)).
+  [Retired keys](../configuration/index.md#retired-keys)). The new version
+  drops them when it saves the file. After a rollback, or if you go back to an
+  older version yourself, that version uses its defaults for them: if you had
+  set `use_sidecar = false` or limits of your own, set them again.
 - **If you had set `use_sidecar = false`,** Moombox makes YouTube's PO tokens
   again. That no longer costs memory between downloads.
 - **The warnings say what fails.** The one alert about the sidecar has become

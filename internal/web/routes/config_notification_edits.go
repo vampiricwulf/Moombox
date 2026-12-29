@@ -268,38 +268,29 @@ func normalizeNotificationEntries(ncs []config.NotificationConfig) {
 
 // mergedValidationView is updates as validateConfigUpdates should judge
 // them: laid over the live config for the fields its cross-field rules pair
-// — a disk threshold with the other, a sidecar limit with the other, a
-// browser_path with the browser_type stored beside it. The dashboard sends
-// only the fields it edited, so a raised warning threshold arrives without
-// the critical one it must stay under; checked alone it passed, and
-// config.Save refused the merged config as a bare 500. Only the view is
-// filled in: the update applied is the one sent, so a live value copied here
-// is never written back over a change made since. The check under the write
-// lock (config.Validate on the merged copy) is the one that decides.
+// — a disk threshold with the other, a browser_path with the browser_type
+// stored beside it. The dashboard sends only the fields it edited, so a
+// raised warning threshold arrives without the critical one it must stay
+// under; checked alone it passed, and config.Save refused the merged config
+// as a bare 500. Only the view is filled in: the update applied is the one
+// sent, so a live value copied here is never written back over a change made
+// since. The check under the write lock (config.Validate on the merged copy)
+// is the one that decides.
 func mergedValidationView(updates map[string]any, live *config.MoomboxConfig) map[string]any {
 	view := maps.Clone(updates)
-	pair := func(section, a, b string, liveA, liveB any) {
-		sec, ok := view[section].(map[string]any)
-		if !ok {
-			return
+	if dk, ok := view["disk"].(map[string]any); ok {
+		_, hasWarn := dk["disk_warn_percent"]
+		_, hasCritical := dk["disk_critical_percent"]
+		if hasWarn != hasCritical {
+			dk = maps.Clone(dk)
+			if hasWarn {
+				dk["disk_critical_percent"] = float64(live.Disk.CriticalPercent)
+			} else {
+				dk["disk_warn_percent"] = float64(live.Disk.WarnPercent)
+			}
+			view["disk"] = dk
 		}
-		_, hasA := sec[a]
-		_, hasB := sec[b]
-		if hasA == hasB {
-			return
-		}
-		sec = maps.Clone(sec)
-		if hasA {
-			sec[b] = liveB
-		} else {
-			sec[a] = liveA
-		}
-		view[section] = sec
 	}
-	pair("disk", "disk_warn_percent", "disk_critical_percent",
-		float64(live.Disk.WarnPercent), float64(live.Disk.CriticalPercent))
-	pair("memory", "sidecar_soft_limit_mb", "sidecar_hard_limit_mb",
-		float64(live.Memory.SidecarSoftLimitMB), float64(live.Memory.SidecarHardLimitMB))
 	if ck, ok := view["cookies"].(map[string]any); ok {
 		_, hasPath := ck["browser_path"]
 		if _, hasType := ck["browser_type"]; hasPath && !hasType {

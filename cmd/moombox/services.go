@@ -884,14 +884,13 @@ func (s *runState) initServices(logLevelOverride string) error {
 	// (one-time, ~3-5s); subsequent
 	// launches reuse the cached extraction (sub-second).
 	//
-	// Set [bgutils] use_sidecar = false in config.toml to disable.
-	//
 	// The sidecar is SUPERVISED. Started once and never restarted, a crashed
 	// or OOM-aborted child latched unhealthy for the rest of a 24/7 run,
 	// taking every signature-ciphered format (bar the learned sig specs) and every
 	// real PO token with it.
 	var bgSupervisor *sidecar.Supervisor
-	if cfg.Bgutils.UseSidecar {
+	const startSidecar = true // no setting turns it off
+	if startSidecar {
 		// `sup` is assigned BEFORE Start, and Start is what creates the
 		// readPump goroutine that fires OnUnhealthy — so the closure below
 		// never reads a nil pointer and never races the write (goroutine
@@ -899,7 +898,7 @@ func (s *runState) initServices(logLevelOverride string) error {
 		var sup *sidecar.Supervisor
 		bgSidecar := sidecar.New(sidecar.Config{
 			Logger:        log,
-			V8HardLimitMB: cfg.Memory.SidecarHardLimitMB,
+			V8HardLimitMB: sidecarHardLimitMB,
 			// ExposeGC is required for the TriggerGC call the memory guard
 			// (sidecar_memory.go) makes when the soft sidecar limit is
 			// crossed, once per episode. Always on when the sidecar
@@ -915,7 +914,6 @@ func (s *runState) initServices(logLevelOverride string) error {
 		})
 		bgSupervisor = sup
 		s.bgSupervisor = sup
-		s.bgSidecarHardMB = cfg.Memory.SidecarHardLimitMB
 		// Stored UNCONDITIONALLY, unlike before: the supervisor can bring the
 		// child up minutes after a failed first start, and shutdown.go's Stop
 		// must reach whatever is running by then. Stop on a never-started

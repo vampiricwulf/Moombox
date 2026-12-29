@@ -558,24 +558,13 @@ func validateConfigUpdates(updates map[string]any) map[string]string {
 		}
 	}
 
-	// Memory sub-fields. 0 disables a given knob; any other value must be
-	// a sensible MB number. Hard sidecar limit must sit above the soft
-	// trigger or the GC fires constantly without ever reclaiming.
+	// Memory sub-fields. 0 disables the limit; any other value must be a
+	// sensible MB number.
 	if mk, ok := updates["memory"].(map[string]any); ok {
-		goSoft, hasGoSoft := mk["go_soft_limit_mb"].(float64)
-		sideSoft, hasSideSoft := mk["sidecar_soft_limit_mb"].(float64)
-		sideHard, hasSideHard := mk["sidecar_hard_limit_mb"].(float64)
-		if hasGoSoft && (goSoft < 0 || goSoft > 65536) {
-			errs["memory.go_soft_limit_mb"] = "go_soft_limit_mb must be between 0 and 65536"
-		}
-		if hasSideSoft && (sideSoft < 0 || sideSoft > 65536) {
-			errs["memory.sidecar_soft_limit_mb"] = "sidecar_soft_limit_mb must be between 0 and 65536"
-		}
-		if hasSideHard && (sideHard < 0 || sideHard > 65536) {
-			errs["memory.sidecar_hard_limit_mb"] = "sidecar_hard_limit_mb must be between 0 and 65536"
-		}
-		if hasSideSoft && hasSideHard && sideSoft > 0 && sideHard > 0 && sideHard <= sideSoft {
-			errs["memory.sidecar_hard_limit_mb"] = "hard limit must be higher than soft limit"
+		if v, ok := mk["go_soft_limit_mb"].(float64); ok {
+			if v < 0 || v > 65536 {
+				errs["memory.go_soft_limit_mb"] = "go_soft_limit_mb must be between 0 and 65536"
+			}
 		}
 	}
 
@@ -1158,19 +1147,6 @@ func applyConfigUpdates(cfg *config.MoomboxConfig, updates map[string]any) {
 	if mk, ok := updates["memory"].(map[string]any); ok {
 		if v, ok := mk["go_soft_limit_mb"].(float64); ok {
 			cfg.Memory.GoSoftLimitMB = int(v)
-		}
-		if v, ok := mk["sidecar_soft_limit_mb"].(float64); ok {
-			cfg.Memory.SidecarSoftLimitMB = int(v)
-		}
-		if v, ok := mk["sidecar_hard_limit_mb"].(float64); ok {
-			cfg.Memory.SidecarHardLimitMB = int(v)
-		}
-	}
-
-	// Bgutils
-	if bg, ok := updates["bgutils"].(map[string]any); ok {
-		if v, ok := bg["use_sidecar"].(bool); ok {
-			cfg.Bgutils.UseSidecar = v
 		}
 	}
 
