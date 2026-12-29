@@ -396,10 +396,11 @@ func (s *WorkerSolver) tryWays(ctx context.Context, one *oneSolve) (string, erro
 // turnedAway is the error of a solve that does not wait for a worker. If a way of its player
 // has failed because workers ended over it, or had to be killed, that can be why there is
 // none, and perhaps nobody else knows. Then the error says so. It mentions no other failure,
-// because whoever looks for the player that is to blame goes by whether there is a reason.
+// and none in an outage that was there before, because whoever looks for the player that is
+// to blame goes by whether there is a reason.
 func turnedAway(failed []*wayFailed) error {
 	for _, f := range slices.Backward(failed) {
-		if errors.Is(f, jshost.ErrGone) || workerKind(f) == wire.KindTime {
+		if !f.outage && (errors.Is(f, jshost.ErrGone) || workerKind(f) == wire.KindTime) {
 			return fmt.Errorf("%w: %v", jshost.ErrUnavailable, f.why)
 		}
 	}
