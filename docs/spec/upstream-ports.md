@@ -89,14 +89,14 @@ Such a flaw matters to a script that wants to get out of the engine (security.md
 | Flaw | QuickJS | Here |
 |---|---|---|
 | `JSON.stringify` puts an address in the engine's memory into its result, when its third argument is a long string made of parts (GHSA-3jf7-4qfx-xc2h, medium) | fixed 2026-12-26 in `050785d`, not released | tried: a script gets the upper half of the address |
-| A regular expression with alternatives writes four bytes behind its buffer, when memory runs out at that moment (GHSA-rxpx-wj25-jhqq, high) | fixed 2026-12-26 in `b0011ff`, not released | read in the code, not tried. The memory limit of our engines makes it easier to get there |
+| A regular expression with alternatives writes four bytes past the end of its buffer, when memory runs out at that moment (GHSA-rxpx-wj25-jhqq, high) | fixed 2026-12-26 in `b0011ff`, not released | read in the code, not tried. The memory limit of our engines makes it easier to get there |
 | Reading compiled code can write out of bounds (CVE-2026-88378) | open; pull request 553 proposes a fix | out of a script's reach. A worker reads compiled code from `internal/jsassets` and from the folder of compiled players only |
 
 QuickJS has fixed more since its release without calling it a flaw, for example in how arrays grow (`2519774`), in `Map` and `Set` (`8922f5a`) and in the iterator of arrays (`a02eef1`). Nobody has tried whether a script can make use of what was there before.
 
 Not in our engine:
 
-- GHSA-m53g and GHSA-r6vf (tried), GHSA-v647 and GHSA-crgj (the code is another one).
+- GHSA-m53g and GHSA-r6vf (tried), GHSA-v647 and GHSA-crgj (our engine's code differs there).
 - GHSA-9wv5 and GHSA-jp52 need a 32-bit system, GHSA-52gx memory that the program hands in, and GHSA-wm7w only leaks memory, which each engine has a limit for.
 - The use after free in `build_backtrace` that QuickJS fixed in `cd97c2b`. `libquickjs` brings a patch of its own, `internal/patch/quickjs.diff` in the module, and that has the fix. So look there, too, before calling something open.
 

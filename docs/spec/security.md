@@ -535,7 +535,7 @@ The constructor cannot make that choice — it runs before the callback exists �
 
 ## Script from the Network
 
-YouTube hands out two scripts that Moombox has to run: BotGuard's, by Google, for PO tokens, and its own video player, for signatures and `n`. Their makers change them whenever they like, so neither can be compared with a known digest. An address decides what runs, and HTTPS vouches for that address.
+YouTube hands out two scripts that Moombox has to run: BotGuard's, by Google, for PO tokens, and its own video player, for signatures and `n`. Their makers change them whenever they like, so neither can be compared with a known digest. An address decides what runs, and HTTPS vouches for what comes from it. A player can also come from the disk, where Moombox has put it before.
 
 ### Which scripts run
 
@@ -551,15 +551,17 @@ The reason names a refused host, so that a new one of Google's can be added on p
 
 **The player** comes from `https://www.youtube.com/s/player/<id>/`. A page gives the ID and says which of two families it is; the rest of the address is in the code (`playerVariantURL` and `familyVariantPath`, `internal/cipher/player_url.go`). Redirects are followed here (`playerHTTPClient`, `internal/cipher/player_cache.go`), so whatever YouTube itself points to would run.
 
-Nothing else can name a script. No endpoint of Moombox takes one, or a challenge.
+**A copy on the disk** takes its place at times. `PlayerCache` (`internal/cipher/player_cache.go`) keeps a player's main script, as YouTube sent it last, in `Moombox/players/player_cache` in the user's own cache folder, created like the folder of the compiled players (see below). If the system names no cache folder, it is in the temporary one, which on Linux belongs to all users. The copy runs when YouTube says that it is still the current one, and when YouTube cannot be reached or answers with an error, but only within a day after YouTube has last confirmed it. The digest beside it shows damage, and not intent.
+
+No endpoint of Moombox takes a script or a challenge.
 
 ### Where they run
 
 In the script worker, one more process of the same program, which `internal/jshost` starts and `internal/childproc` ties to Moombox. For the main program these scripts are text. `main` looks for the worker's argument in its first statement, ahead of flags, settings, locks and files. The worker opens no connection and none of Moombox's files: its work comes through stdin, and its answers go to stdout. (Watched on Linux on 2026-12-29, while it made a token and solved a player: no socket, and of files only the time zone and what Go reads about the machine.)
 
 - **What a script can reach.** Every page and every player has an engine of its own (`internal/jsengine`). That knows the language and nothing else: no modules, no files, no network, not even timers. The rest of a page comes with Moombox: `internal/jsworker/page/host.js`, and jsdom, whose ways to files and to the network are stubs that refuse (`jspage/bundle/stubs`). What Go gives a script is the clock, random bytes and its own input, all as text.
-- **What a script gets to see.** BotGuard's: the settings and the challenge of a homepage that was loaded without a session, an integrity token, and what a token is for, which is a video, a visitor or the account's data sync ID. The page is empty, and none of YouTube's HTML gets into it. The player: signatures and `n` values. No request to the worker carries a cookie or one of Moombox's settings.
-- **What a script can use up.** Each engine has 128 MB, and the one that runs yt-dlp's ejs 256 MB. Each step has a time limit, from 10 s for a token to 5 minutes for a preparation by ejs (`Limit`, `internal/jsworker/wire/requests.go`). The engine cannot stop in the middle of one of its own functions, so Moombox kills a worker that has not answered 5 s after the limit (`graceTime`, `internal/jshost/host.go`). The Go code that reads scripts, the port of ejs above all, is under no engine's limit, so a worker for which Go has taken more than 512 MB ends itself (`watchMemory`, `internal/jsworker/main.go`).
+- **What a script gets to see.** BotGuard's: the settings and the challenge of a homepage that was loaded without a session, an integrity token, and what a token is for: a video, a visitor, the account's data sync ID, or whatever a program on this PC has asked for at `/get_pot`. The page is empty, and none of YouTube's HTML gets into it. The player: signatures and `n` values. No request to the worker carries a cookie or one of Moombox's settings.
+- **What a script can use up.** Each step has a time limit, from 10 s for a token to 5 minutes for a preparation by ejs (`Limit`, `internal/jsworker/wire/requests.go`). The engine cannot stop in the middle of one of its own functions, so Moombox kills a worker that has not answered 5 s after the limit (`graceTime`, `internal/jshost/host.go`). Each engine has 128 MB, and the one that runs yt-dlp's ejs 512 MB. That limit does not count everything. The frames of nested calls come straight from the system, and a few hundred bytes of script can ask for gigabytes of them. And the Go code that reads scripts, the port of ejs above all, is in no engine. So the worker watches itself ten times a second, and ends when Go has taken more than 512 MB or the whole process more than 1 GB (`watchMemory`, `internal/jsworker/memory.go`). On Windows the commit is what counts. On Linux it is the most that the process has had in RAM. That figure begins with Moombox's own peak, and if this is above 1 GB, it is the limit.
 - **What gets through.** A message is one line of at most 1 MB with at most two attachments of 32 MB each (`internal/jsworker/wire/frame.go`). Moombox ends a worker that sends more than that, or something that is no message.
 
 ### What the main program believes
@@ -569,13 +571,14 @@ An answer is data. In the main program none of it is run, or used as the name of
 - **A token** is taken as it is. It goes into player requests, and into media addresses behind `pot=` (`applyPoTokenQuery`, `internal/engine/downloader_fetch.go`) or `/pot/`, where nothing escapes it.
 - **The answer to a signature or an `n`** is refused if it is empty, and that to an `n` also if it ends in its own challenge (`checkNResult`, `internal/cipher/resolve_url.go`). It is escaped in a query, but not in the path of a manifest (`RoutedDecryptNInURL`, `internal/cipher/decrypt.go`). Like a token it stands behind the host, so a wrong one can spoil a request, but not send it somewhere else.
 - **A compiled player** goes into a file, and only a worker ever loads it (`internal/cipher/compiled_store.go`). The engine runs compiled code without checking it, so a file counts only while its SHA-256 is right. The folder is created for its owner alone; on Windows it has the permissions of the user's cache folder instead (`MkdirOwnerOnly`, `internal/utils/mkdir_owner.go`).
-- **The text of an error** can come from a script, and it gets into the log and into warnings. So `NewError` (`internal/jsworker/wire/requests.go`) makes one line of at most 300 characters of it, without any word of 32 characters or more that could be a token. The worker does that to its errors, and the main program to the last words of a worker that has died.
+- **The text of an error** can come from a script, and it gets into the log and into warnings. So `NewError` (`internal/jsworker/wire/requests.go`) makes one line of at most 300 characters of it, without any word of 32 characters or more that could be a token. The worker does that to its errors. The main program does it again to whatever a worker says, because a script can have taken that one over. Only the stacks of a crash keep their words and lose no more than what a terminal would obey.
 
 ### What this does not protect against
 
 - **A script that breaks out of its engine.** The operating system puts no sandbox around the worker. It runs as the same user with the same rights, and it inherits Moombox's environment, all but a few names (`environment`, `internal/jshost/start.go`), so also the password of a proxy that is set there. The engine is QuickJS translated from C, with C's memory errors, and a script that can use one of them can do whatever the user can. The known ones are in upstream-ports.md § The script engine's open flaws. A process of its own protects recordings from a script that hangs or crashes, not the PC from one that breaks out.
 - **What YouTube and Google send.** A script that somebody has exchanged on their servers runs like the genuine one.
-- **A worker that a script has taken over.** It can give any answer, with any text as an error, and hand back compiled code of its own making. Moombox keeps that on disk under a right digest, and later workers run it. The digest is there for damage: whoever can write into the folder can make a right one, too.
+- **A worker that a script has taken over.** It can give any answer, and hand back compiled code of its own making. Moombox keeps that on disk under a right digest, and later workers run it.
+- **Somebody who can write into the user's folders.** They can put a script of their own in the place of a player, raw or compiled, with a digest that is right, and the next worker runs it.
 
 ---
 
@@ -899,7 +902,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 - Which scripts run: `internal/botguard/rule_test.go` has a case for every way around the rule that has been found, and `TestTheClient` (`internal/potoken/routes_test.go`) a redirect that must not be followed.
 - `main` looks for the worker's argument in its first statement: `TestTheWorkerModeComesFirst` (`cmd/moombox/worker_mode_test.go`).
 - What a script can reach: `TestScriptsReachNothing` (`internal/jsengine/engine_test.go`).
-- What a script can use up: `TestHostileScripts` (`internal/jshost/host_test.go`) has a real worker run scripts that never end, and `TestAWorkerThatTakesTooMuchMemoryEndsItself` is in `internal/jsworker/main_test.go`.
+- What a script can use up: `TestHostileScripts` (`internal/jshost/host_test.go`) has a real worker run scripts that never end. `TestAWorkerThatTakesTooMuchMemoryEndsItself` (`internal/jsworker/memory_test.go`) has one take too much for Go, and one too much in nested calls.
 - What gets through: `TestTheLimits` (`internal/jsworker/wire/frame_test.go`) and `TestWhatIsNoMessage` (`internal/jshost/host_test.go`).
 - A compiled player whose digest is wrong: `TestTheCompiledStore` (`internal/cipher/compiled_store_test.go`).
 - The text of an error: `TestTheTextOfAnErrorHoldsNoSecret` (`internal/jsworker/wire/requests_test.go`).

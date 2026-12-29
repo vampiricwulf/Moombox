@@ -7,25 +7,30 @@ description: Use when analyzing upstream changes from yt-dlp, ejs, or BgUtils re
 
 Moombox tracks upstream repos in `references/` (gitignored) for YouTube/Twitch extraction logic. When extraction breaks or upstream updates, follow this workflow.
 
-**Start and finish with the ledger: `docs/spec/upstream-ports.md`.** It records the last upstream commit reviewed in each repo, the last Moombox commit that ported upstream work, the vendored pins, and the upstream items that were reviewed but left open. Read it before Step 1 so the review starts where the last one stopped, not where the local clone last pulled. Update it in Step 7 at the end of every review, including one that ports nothing. A cloud session has no `references/`: the ledger's clone URLs and SHAs are how it finds what is new.
+**Start and finish with the ledger: `docs/spec/upstream-ports.md`.** It records the last upstream commit reviewed in each repo, the last Moombox commit that ported upstream work, the vendored pins, and the upstream items that were reviewed but left open. Read it before Step 1 so the review starts where the last one stopped, not where the local clone last pulled. Update it in Step 7 at the end of every review, including one that ports nothing. A cloud session has no clones in `references/`: the ledger's URLs and SHAs are how it finds what is new.
 
 ## When YouTube Breaks Something
 
-YouTube can break three things, and each has another upstream. Find out which one it is first:
+YouTube can break three things, and each has a different upstream. Find out which one it is first:
 
 | What | Moombox shows | Ask today's YouTube | Upstream |
 |---|---|---|---|
 | **Signatures and `n`:** the video player has a new shape | "YouTube signatures failing" | `bash .github/scripts/live-tests.sh cipher` | ejs |
-| **PO tokens:** BotGuard, or what it wants to see | "YouTube tokens failing" | `bash .github/scripts/live-tests.sh tokens` | BgUtils, bgutil-ytdlp-pot-provider, jsdom |
+| **PO tokens:** BotGuard, or what it wants to see | "YouTube tokens failing" | `bash .github/scripts/live-tests.sh --video <ID of a live video> tokens` | BgUtils, bgutil-ytdlp-pot-provider, jsdom |
 | **Extraction:** the API, a client, a login | jobs fail with YouTube's own words, or formats are missing | `bash .github/scripts/live-tests.sh youtube` | yt-dlp |
 
-- *Media links are refused (403), and there is no warning:* one of the first two. An answer or a token was made, and YouTube does not accept it. Run both checks.
+Run each check once and work on from what it shows. On 2026-12-17 about a dozen runs in two hours brought YouTube's bot check on the owner's address (operations.md § Test Workflow).
+
+- *Media links are refused (403), and there is no warning:* either an `n` or a token was made that YouTube does not accept, and the first two checks show which. Or the links of one client need a token and Moombox sends none; then only that client's links are refused. That was it for web_creator (`e96ce68b`) and web_embedded (`96e79e46`). Compare yt-dlp's `GVS_PO_TOKEN_POLICY` (`extractor/youtube/_base.py`) with `GvsTokenRequired` (`internal/youtube/types.go`).
 - *"YouTube helper failing":* the first two together. The cause is then most likely on that PC, where no script worker can be started. The lines with `[YouTubeHelper]` in the log say why.
 
 **Signatures.** Moombox has two solvers, the Go port of ejs and behind it ejs itself. Each tries a player's main script first and then its tv script. The log says how far they got, and names the player.
 
 - *A warning says that yt-dlp's solver is used.* Downloads work, and only the port has a gap. Mend it in `internal/cipher/extractor.go` and raise `ejsPortRevision`.
-- *A warning says that nobody can solve the player.* Look for a commit in ejs after our pin, and take it in by [the quick way](#the-quick-way). If there is none, see whether yt-dlp takes another script of that player (`_DEFAULT_PLAYER_JS_VARIANT_OVERRIDES` in its `_video.py`). That is one line in `variantOverrides` (`internal/cipher/player_url.go`).
+- *A warning says that nobody can solve the player.* Look for a repair, in this order:
+  1. ejs has one, in a commit after our pin. Take it in by [the quick way](#the-quick-way).
+  2. yt-dlp takes another script of that player (`_DEFAULT_PLAYER_JS_VARIANT_OVERRIDES` in its `_video.py`). That is one line in `variantOverrides` (`internal/cipher/player_url.go`).
+  3. Nobody has one yet. Read the open issues and pull requests of [ejs](https://github.com/yt-dlp/ejs/issues) and [yt-dlp](https://github.com/yt-dlp/yt-dlp/issues); only read, never write there. Then mend the port ahead of ejs (`internal/cipher/extractor.go`) and raise `ejsPortRevision`. The port is asked first, so a release with that alone repairs Moombox.
 
 **Tokens.** The live test names the step that failed.
 
@@ -62,8 +67,9 @@ yt-dlp paths are under `yt_dlp/` in the upstream repo. The YouTube extractor is 
 | `extractor/youtube/_video.py` | `internal/youtube/watch_page.go` | Watch page scraping, visitor data |
 | `extractor/youtube/_base.py` (`INNERTUBE_CLIENTS`) | `internal/constants/constants.go` (the client configs), `internal/youtube/player_api_strategy.go` (which client is asked, in what order), `internal/youtube/live_hls_client.go` (the live stream's extra client) | Client selection: TV, WEB, WEB_EMBEDDED_PLAYER, WEB_CREATOR, VISIONOS, ANDROID_VR, IOS_PRODUCER, ANDROID, MWEB |
 | `extractor/youtube/_base.py` (`_download_ytcfg`, `_extract_context`, `_extract_client_version`), `_video.py` (`_extract_player_url`, `_construct_player_url`) | `internal/youtube/client_config.go`, `internal/youtube/player_url.go`, `internal/cipher/player_family.go` | Per-client config pages: each client's player, STS, context and version; the variant families |
+| `extractor/youtube/_base.py` (`GVS_PO_TOKEN_POLICY` in `INNERTUBE_CLIENTS`) | `GvsTokenRequired` and `GvsTokenMandatory` in `internal/youtube/types.go` | The clients whose media links need a PO token |
 | `extractor/youtube/_base.py` (SAPISID hash), `cookies.py` | `internal/youtube/auth.go` | Cookie auth: the SAPISID authorization header |
-| `extractor/youtube/pot/` | `internal/youtube/pot_binding.go`, `internal/bgutils/pot_provider.go` | Which request needs a PO token, for what it is made, how long it is kept |
+| `extractor/youtube/pot/` | `internal/youtube/pot_binding.go`, `internal/bgutils/pot_provider.go` | What a PO token is made for, and how long it is kept |
 | `extractor/youtube/jsc/` | `internal/cipher/` | How ejs is asked (what ejs does is in the next table) |
 | `extractor/twitch.py` | `internal/twitch/api.go` | GQL API, stream/VOD info |
 | `extractor/twitch.py` | `internal/twitch/hls.go` | HLS playlist parsing |
@@ -100,7 +106,7 @@ git -C references/yt-dlp log --oneline <last-reviewed-sha>..HEAD
 
 A repo the script marks FETCH FAILED or PULL FAILED was not updated (offline, a diverged clone, a dirty tree); fix that before reading its range.
 
-**No `references/` (cloud session, fresh machine):** clone the repos you need with `git clone --filter=blob:none <url>` from the ledger's table into a scratch directory (never into the repo), then run the same `log <sha>..HEAD`.
+**No clones yet (cloud session, worktree, fresh machine):** the script makes all seven first, more than 100 MB. If you need only one or two, clone them with `git clone --filter=blob:none <url>` from the ledger's table into a scratch directory (never into the repo), then run the same `log <sha>..HEAD`.
 
 ### Step 2: Triage yt-dlp Changes
 Focus on: `yt_dlp/extractor/youtube/` (a package: `_video.py`, `_base.py`, `pot/`, `jsc/`), `yt_dlp/extractor/twitch.py`, `yt_dlp/networking/`, `yt_dlp/utils/`, `yt_dlp/downloader/`
@@ -160,7 +166,7 @@ Commit the ledger in the same commit as the port when there is one, or in a `doc
 - Changing the vendored ejs by hand. It is upstream's, unchanged; what we add to it is `jspage/bundle/ejs.js`
 - Moving `ejsPortVersion` without running `TestEjsPortVectors` over fetched players: with one player at hand it passes, too
 - Changing something in `jspage/` without building it. `go test ./internal/jsassets/` fails then
-- Updating the engine without a new `Protocol`. No test notices that one
+- Changing the text in `compilePlayer` without raising `PlayerFormat` (`internal/jsworker/wire/requests.go`), or the messages without raising their number (`internal/jsworker/wire/frame.go`). These two are raised by hand. Without that, players from before the change, or a worker of another release, pass for the new kind
 
 ## Update Procedures
 
@@ -173,7 +179,7 @@ The Go port answers first, because it is ten times as fast. ejs answers what the
 For the day when YouTube has broken the player and upstream has repaired ejs:
 
 ```bash
-# In the root of the repository. A worktree has no references/: use the main checkout's.
+# In the root of the repository. In a worktree the first line clones the repositories (more than 100 MB)
 bash references/update-all.sh
 git -C references/ejs log --oneline "$(cat jspage/vendor/ejs/VERSION)..origin/main"
 new=$(git -C references/ejs rev-parse origin/main)      # or the commit that you want
@@ -202,6 +208,7 @@ bash .github/scripts/live-tests.sh cipher
 
 - If the build cannot find an import, upstream has a new file. Take it over as well. A file that is empty now is one that upstream no longer has: delete it.
 - `cipher` has the port and ejs solve today's player. What counts now is that ejs does; the port still fails.
+- If ejs still cannot do it, look where upstream's repair is. Of ejs the program has only `preprocessPlayer`, the half that prepares a player. A repair in `getFromPrepared` or in `main.ts` has to go into our own `compilePlayer` (`internal/jsworker/players.go`), and `PlayerFormat` (`internal/jsworker/wire/requests.go`) goes up with it.
 - It also helps when the port does not fail but answers wrongly. After a refused link Moombox asks ejs for a second opinion, and goes on with ejs if the two differ.
 - Commit all that has changed: `jspage/`, `internal/jsassets/`, the note, and the ledger with the new pin and an open item for the port.
 
@@ -225,9 +232,9 @@ bash .github/scripts/live-tests.sh cipher
 1. Set its version in `jspage/package.json`, exact, and run `npm install --ignore-scripts` in `jspage/`. A pull request by Dependabot has done this much and no more: do the rest on its branch.
 2. In `jspage/`: `npm ci --ignore-scripts && node build.mjs && npm test`. A build that stops says what is missing, and `jspage/README.md` says what to do about it ("When the build stops").
 3. `go test ./internal/js...`
-4. Run the two proofs. Nothing else shows whether the page is still good enough:
-   - `MOOMBOX_BOTGUARD_POOL=<folder> go test ./internal/jsworker/` has BotGuard answer saved challenges. They are on the maintainer's PC only, because they hold an address: never print, copy or commit one.
-   - `bash .github/scripts/live-tests.sh tokens` makes tokens and shows whether YouTube accepts them.
+4. Prove it: `bash .github/scripts/live-tests.sh --video <ID of a live video> tokens` makes tokens and shows whether YouTube accepts them. Nothing else shows whether the page is still good enough.
+
+   Saved challenges, if the owner has kept them, show within a minute and without the network whether a change of ours broke something: `MOOMBOX_BOTGUARD_POOL=<main checkout>/.superpowers/botguard-challenges go test ./internal/jsworker/`. The folder may not be there. They are from December 2026 and say nothing about today's BotGuard. They hold the owner's address: never print, copy or share them.
 5. Commit `jspage/` and `internal/jsassets/` together, and the ledger with the new pin.
 
 ### Updating the engine
@@ -241,14 +248,20 @@ bash .github/scripts/live-tests.sh cipher
 
    If that is newer than ours, stop: SQLite decides libc, so the engine waits for SQLite (upstream-ports.md § Vendored pins). `go get` would raise libc without a word, and CI fails then.
 2. `go get modernc.org/libquickjs@<version> && go mod tidy`
-3. Set `Version` in `internal/jsengine/engine.go`, and give `Protocol` in `internal/jsworker/wire/frame.go` a new value. Compiled players are good for one engine only. With the old `Protocol`, a Moombox whose program file an update has just replaced would hand its players to a worker with the new engine.
+3. Set `Version` in `internal/jsengine/engine.go`. Compiled players are good for one engine only. They carry this name, so those of the old engine count as missing.
 4. Build and prove it as for jsdom, steps 2 to 4. Run `TestEjsPortVectors` over fetched players, too.
-5. If the new engine has `Intl` (`typeof Intl`), a page shows more of its time zone than before. Then run `tokens` once more with `TZ=UTC`, which is what a container has. Tokens from Node, which has `Intl`, were refused there.
+5. If the new engine has `Intl` (`typeof Intl`), a page shows more of its time zone than before. Then prove it once more in the zone that a container has: `TZ=UTC bash .github/scripts/live-tests.sh --video <ID of a live video> tokens`. Tokens from Node, which has `Intl`, were refused there.
 6. Update the ledger: the pin, and *The script engine's open flaws*.
+
+### Other updates that reach the scripts
+
+- **esbuild** (`jspage/package.json`) puts the page's script together, so a new one changes the page. It needs all that a new jsdom needs, steps 2 to 5 there. Dependabot proposes it, too.
+- **`modernc.org/sqlite`** brings the engine a new libc. Set `modernc.org/libc` to the version that it names. If that is past 1.82.9, scripts on Windows are an hour off in summer, and CI does not notice, because it runs in UTC. `go test ./internal/jsengine/` does, on a Windows PC whose zone has summer time. Leave SQLite where it is until that is solved.
+- **`github.com/dop251/goja`** is the parser of the Go port. Run `TestEjsPortVectors` over fetched players, as in step 4 of [the proper way](#the-proper-way).
 
 ### Following BgUtils
 
-Moombox takes no package of it. Port a change by hand to the file that the ledger names, then run the two proofs from [Updating jsdom](#updating-jsdom), step 4. How BotGuard is called, and with what headers Google is asked, is part of what YouTube judges. So a small change can spoil every token, and only the live check shows it.
+Moombox takes no package of it. Port a change by hand to the file that the ledger names, then prove it as in [Updating jsdom](#updating-jsdom), step 4. How BotGuard is called, and with what headers Google is asked, is part of what YouTube judges. So a small change can spoil every token, and only the live check shows it.
 
 ## What Checks What
 
@@ -259,8 +272,8 @@ Moombox takes no package of it. Port a change by hand to the file that the ledge
 | `npm test` in `jspage/` | the build works, and stops when something is missing | `npm ci --ignore-scripts` there, and Go |
 | `go test -count=1 -timeout 30m -v -run TestEjsPortVectors ./internal/jsworker/` | the port gives upstream's answers for every player at hand | the players, by `fetch-ejs-vector-players.sh` |
 | `MOOMBOX_EJS_VECTORS_ALL=1 go test -count=1 -timeout 30m -v -run TestEjsVectors ./internal/jsworker/` | ejs itself does, on our engine | the same, and about 10 s for each |
-| `MOOMBOX_BOTGUARD_POOL=<folder> go test ./internal/jsworker/` | BotGuard answers on our page | the saved challenges |
-| `bash .github/scripts/live-tests.sh tokens` | YouTube accepts our tokens, by both routes | the network, and the ID of a live video; it is signed out |
+| `MOOMBOX_BOTGUARD_POOL=<folder> go test ./internal/jsworker/` | our page still does what it did in December 2026 | the saved challenges, if there are any ([Updating jsdom](#updating-jsdom), step 4) |
+| `bash .github/scripts/live-tests.sh --video <ID of a live video> tokens` | YouTube accepts our tokens, by both routes | the network, signed out |
 | `bash .github/scripts/live-tests.sh cipher` | the port and ejs solve today's player | the network |
 | `bash .github/scripts/live-tests.sh youtube` (or `twitch`) | extraction works today | the network, and the owner's session |
 | `bash .github/scripts/live-tests.sh port-verify` | every client that is asked still answers; run it once after a client port | the same, and FFmpeg |
