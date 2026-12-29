@@ -125,8 +125,10 @@ func JSToJSON(code string, vars map[string]string, strict bool) (string, error) 
 //     is one token. (Only the escapes that yt-dlp does not know either, \v, \0
 //     and octal ones, lose their backslash.)
 //   - The time it takes grows with the length of code and no faster, whatever
-//     somebody has written into the page. JSToJSON can search on to the end of
-//     the text again and again.
+//     somebody has written into the page, but for one thing: a single octal or
+//     hex number that is very long (parseJSInt). An octal one takes 0.1 s at
+//     256 KB and more than a second at 1 MB, so the caller has to limit the
+//     length. JSToJSON can search on to the end of the text again and again.
 //
 // A call outside of a string does not become JSON, and a template string with an
 // expression in it is an error, as is a string or a comment that never closes.

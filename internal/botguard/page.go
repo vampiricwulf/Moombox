@@ -144,8 +144,9 @@ func ChallengeFromPage(html []byte) (canonical, reason string) {
 // their objects may be, all together, to be read. YouTube has one call, of about 40 KB. But
 // somebody can put hundreds into a description. One that never ends is searched to the end
 // of the page. And if the description is on the page twice, one can begin in the first copy
-// and end in the second. To read a megabyte takes up to half a second, whatever is in it
-// (utils.JSLiteralToJSON).
+// and end in the second. To read a megabyte takes up to half a second, or more if it is one
+// long number (utils.JSLiteralToJSON). maxCallBytes keeps that to a fraction of a second
+// too.
 const (
 	maxCalls     = 10
 	maxCallBytes = 256 << 10
