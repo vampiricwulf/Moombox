@@ -8,13 +8,13 @@ This document provides a comprehensive technical reference for Moombox's interna
 
 These are hard requirements that must be followed in all code changes:
 
-- **Launcher/supervisor pattern via `_MOOMBOX_CHILD` env var.** The binary operates in two modes. Without the env var it acts as a launcher that spawns itself as a child. With `_MOOMBOX_CHILD=1` it runs the full application. Exit code 42 (`exitCodeRestart`) signals the launcher to respawn. This enables seamless restarts for config changes and binary updates.
+- **Launcher/supervisor pattern via `_MOOMBOX_CHILD` env var.** Without the env var the binary acts as a launcher that spawns itself as a child. With `_MOOMBOX_CHILD=1` it runs the full application. (There is a third role, the script worker. It has an argument of its own, which `main` looks for before all else; § The Script Worker.) Exit code 42 (`exitCodeRestart`) signals the launcher to respawn. This enables seamless restarts for config changes and binary updates.
 - **All goroutines MUST have panic recovery.** Every `go func()` must include an inline `defer func() { if r := recover(); ... }()`. No exceptions. HTTP handlers use `RecoveryMiddleware`. Database callbacks use `safeCallJobUpdate`/`safeCallJobsChange`. Monitor callbacks wrap `OnVideoFound`/`OnStreamFound` with deferred recovery.
-- **Logger interface is anonymous per-struct -- NEVER extract to a named interface.** Each struct that needs logging declares its own anonymous `logger interface { Debug/Info/Warn/Error }` field. This is intentional for loose coupling. Do not create a shared `Logger` type or named interface in a common package. A few packages have a name for it that is their own and not exported, because several of their types share it (`type logger = interface` in `internal/worker/worker.go`, for example).
+- **Logger interface is anonymous per-struct -- NEVER extract to a named interface.** Each struct that needs logging declares its own anonymous `logger interface { Debug/Info/Warn/Error }` field. This is intentional for loose coupling. Do not create a shared `Logger` type or named interface in a common package. A few packages have a name of their own for the same shape, because several of their types take it: an alias, such as `type logger = interface` in `internal/worker/worker.go`, or an interface, such as `DownloaderLogger` in `internal/engine/downloader.go`.
 - **Database partial updates use `UpdateJobFields()` with dynamic SET clauses.** Pass a `map[string]any` of field names to values. The method dynamically builds the SQL SET clause, auto-updates `updated_at`, and triggers `OnJobUpdate` subscribers. Never write raw UPDATE SQL for job fields outside this pattern.
 - **Callback closures for cross-cutting service wiring, NOT interfaces.** Services are wired together in `main.go` using function closures (`OnVideoFound`, `OnStreamFound`, `OnSchedule`, `OnCookieRefreshNeeded`, etc.) and struct-based dependency injection. There are no service registry patterns or interface-based DI containers.
 - **JobStatus is `type JobStatus string`.** Timestamps are ISO 8601 strings (RFC3339). Optional numeric fields (sequence numbers, dimensions, file sizes) use pointers (`*int`, `*int64`, `*float64`) where nil means "not set." Boolean fields in the database use integer 0/1 but are exposed as Go `bool` in the `Job` struct.
-- **Cross-platform via build tags.** Windows x64, Linux x64, and Linux arm64 are supported. Platform-specific behavior is isolated in per-package `_windows.go` / `_unix.go` files: `createNoWindow = 0x08000000` (launcher, Windows only), kernel32 disk queries (`internal/disk/disk_windows.go` vs `disk_unix.go` via statfs), flock-based single-instance locking (`single_instance_unix.go`), and the ping-based `.exe~` cleanup (`launcher_windows.go`). The connectivity monitor (`internal/connectivity`) needs no split: it dials TCP through a plain `net.Dialer`, so its three files carry no build tags. Linux stubs produce correct no-op or functional fallback behavior; Windows-only features degrade with clear UI messaging.
+- **Cross-platform via build tags.** Windows x64, Linux x64, and Linux arm64 are supported. Platform-specific behavior is isolated in per-package `_windows.go` / `_unix.go` files: starting a process without a console window (`createNoWindow` in the launcher, `hideWindow` in `internal/jshost`; Windows only), kernel32 disk queries (`internal/disk/disk_windows.go` vs `disk_unix.go` via statfs), flock-based single-instance locking (`single_instance_unix.go`), and the ping-based `.exe~` cleanup (`launcher_windows.go`). The connectivity monitor (`internal/connectivity`) needs no split: it dials TCP through a plain `net.Dialer`, so its three files carry no build tags. Linux stubs produce correct no-op or functional fallback behavior; Windows-only features degrade with clear UI messaging.
 
 ## Process Model
 
@@ -282,7 +282,7 @@ After all services are created, `main.go` wires the event callbacks:
 - `log.SetLineRouter(db.RouteLogToJobs)` (per-job log buffers) — synchronous, inside every log call, so a line logged before a status write is routed before the write can untrack its job — and `log.SubscribeLines()` -> `wsHub.BroadcastLog(text, seq)` (`wireLogForwarding`), each frame numbered as the logger's ring numbered the line
 - `cookieRefresh.OnRecoveryNeeded(platform, cause)` -> `runCookieRecovery()` in a background goroutine: `autoCookieSvc.RefreshCookiesDetailed()`, then notifies on the triggering platform's own verdict (OK / Failed / Unknown). The cause says whether a failed API check or a signed-out page asked; only the first may log that the recovery succeeded
 
-- `potProvider.OnMint` / `WorkerSolver.OnResult` -> the watch over YouTube tokens and signatures (`ythelper.Watch.Report`), and the open alerts that a success closes; `Watch.OnChange` -> `nudgeDashboardStatus()`, the TUI's warning and the webhooks. A minute after the start the watch's check runs once for each of the two
+- `potProvider.OnMint` / `WorkerSolver.OnResult` -> the watch over YouTube tokens and signatures (`ythelper.Watch.Report`), and the open alerts that a success closes; `Watch.OnChange` -> `nudgeDashboardStatus()`, the TUI's warning and the webhooks. A minute after the start Moombox checks by itself: tokens once, and signatures twice, once for each of the current player's two families
 
 All monitor `OnVideoFound`/`OnStreamFound` callbacks are wrapped with `defer func() { if r := recover() }()` for panic isolation.
 
@@ -359,6 +359,7 @@ The lists below are the `internal/` imports of each package as `go list -f '{{jo
 - `internal/potoken` imports: `botguard`, `httpx`, `jshost`, `jsworker/wire`
 - `internal/ythelper` imports: `jshost` (its errors)
 - `internal/jshost` imports: `childproc`, `jsworker/wire`
+- `internal/jsworker/wire` imports: `jsengine` (the engine's version is a part of the protocol)
 - `internal/jsworker` imports: `cipher` (the port of ejs), `jsassets`, `jsengine`, `jsworker/wire`
 - `internal/botguard` imports: `utils`
 - `internal/cookies` imports: `constants`, `cookies/dpapi`, `httpx`, `sqliteuri`, `utils` (`cookies/dpapi` imports only `sqliteuri`)
@@ -891,10 +892,10 @@ The TUI uses non-blocking channel sends to prevent the event loop from blocking:
 
 ### Shared Work on Tokens and Players
 
-Tokens and players take long to make, and many can want the same one at once: ten recordings that begin together after a restart need one player and one page for BotGuard. So such work belongs to nobody who waits for it:
+Tokens and players take long to make, and many can want the same one at once: ten recordings that begin together after a restart need one player and one page for BotGuard.
 
-- Equal requests for a token share one mint, and different ones come one after the other from the same page, so those ten recordings cost one BotGuard run.
-- A player's script is fetched once and prepared once for all who need it. That goes on when they leave, and what comes of it is kept.
+- **What everybody can use belongs to nobody who waits for it.** A player's script is fetched once and prepared once for all who need it, and YouTube's homepage is loaded once for all tokens. That goes on when they leave, and what comes of it is kept.
+- **A token is made for the caller that asks for it first,** and with that caller's context. Equal requests wait for the same mint. If that has ended only because of the first caller, whose context was over or who had too little time to wait for a script worker, the others ask again. Different tokens come one after the other from the same page, so those ten recordings cost one BotGuard run.
 - A caller leaves when its own context ends. While no script worker can be started, one with little time leaves at once (`MayWait`, `internal/jshost/errors.go`).
 - Nobody holds a mutex while waiting for the worker or for YouTube. The host, the token maker, the provider and the solver each have one for what they remember, and take it only for that.
 

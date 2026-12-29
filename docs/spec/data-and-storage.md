@@ -1770,7 +1770,7 @@ Beside the log sits `<log name>-crash.log` (`moombox-crash.log` for the default 
 
 ## Players on Disk (`Moombox/players`)
 
-To answer YouTube's challenges Moombox runs YouTube's own video player (platform-services.md § Cipher Solver). It keeps what it needs for that in the user's own cache folder: `%LOCALAPPDATA%\Moombox\players` on Windows, `~/.cache/Moombox/players` on Linux (`CompiledDir`, `internal/cipher/compiled_store.go`), and with that on the volume in the Docker image, where `HOME` is `/data`. The temporary folder would not do, because on Linux it belongs to all users, and the script worker runs what lies here.
+To answer YouTube's challenges Moombox runs YouTube's own video player (platform-services.md § Cipher Solver). It keeps what it needs for that in the user's own cache folder: `%LOCALAPPDATA%\Moombox\players` on Windows, and on Linux `$XDG_CACHE_HOME/Moombox/players`, or `~/.cache/Moombox/players` if that variable is not set (`CompiledDir`, `internal/cipher/compiled_store.go`). In the Docker image `HOME` is `/data`, so it is on the volume. The temporary folder would not do, because on Linux it belongs to all users, and the script worker runs what lies here.
 
 ```
 Moombox/players/
@@ -1781,7 +1781,7 @@ Moombox/players/
     └── <key>.sigspec.json           the signature patterns learned from the player, by length
 ```
 
-Moombox creates missing folders for their owner alone (`utils.MkdirOwnerOnly`), and leaves one that is there as it is. Everything in here is made again when it is missing. If the system names no such folder, or it cannot be used, compiled players are not kept, and the scripts go to `yt-cipher` in the temporary folder. Tokens and YouTube's homepage are never written to disk.
+Moombox creates `players` and `player_cache` for their owner alone (`utils.MkdirOwnerOnly`; on Windows they have the permissions of the user's cache folder instead). If `Moombox` above them is missing too, it gets the ordinary ones (0755), and a folder that is there is left as it is. Everything in here is made again when it is missing. Removing Moombox leaves the folder behind. It can be deleted by hand, then or at any other time. If the system names no such folder, or it cannot be used, compiled players are not kept, and the scripts go to `yt-cipher` in the temporary folder. Tokens and YouTube's homepage are never written to disk.
 
 **A compiled player** has three parts: the SHA-256 of everything after the first line, a line of JSON, and the code. The JSON says which script the player was made from (its address, YouTube's date and its SHA-256), who prepared it, when YouTube last confirmed that script, and the four versions that the code depends on: the engine's, the port's, ejs's and that of the text around the player (`PlayerFormat`). `<tag>` stands for these four. So each version has files of its own, and two releases that share the folder, as during an update, do not take each other's.
 
