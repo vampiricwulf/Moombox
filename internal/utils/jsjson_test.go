@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func mustJSON(t *testing.T, s string) any {
@@ -209,7 +210,7 @@ func TestJSLiteralToJSONLeavesTextAlone(t *testing.T) {
 		for _, quote := range []string{"'", `"`} {
 			quoted := quote + strings.NewReplacer(`\`, `\\`, quote, `\`+quote).Replace(text) + quote
 			code := "{" + quoted + ": " + quoted + ", k: [" + quoted + ",],}"
-			got, err := JSLiteralToJSON(code, nil, false)
+			got, err := JSLiteralToJSON(code)
 			if err != nil {
 				t.Errorf("%s: %v", code, err)
 				continue
@@ -223,8 +224,64 @@ func TestJSLiteralToJSONLeavesTextAlone(t *testing.T) {
 	}
 	// Outside of a string it is no literal, and nothing makes one of it.
 	for _, code := range []string{"{a: Array(1)}", "{a: new Map([[1,2]])}", "{a: new Foo(1)}", `{a: parseInt(" 12 ")}`} {
-		if got, err := JSLiteralToJSON(code, nil, false); err != nil || json.Valid([]byte(got)) {
+		if got, err := JSLiteralToJSON(code); err != nil || json.Valid([]byte(got)) {
 			t.Errorf("%s became %s, %v", code, got, err)
+		}
+	}
+	// A template string is text as long as there is nothing to compute in it.
+	if got, err := JSLiteralToJSON("{a: `$Array(1) {b}`}"); err != nil || got != `{"a": "$Array(1) {b}"}` {
+		t.Errorf("a template string became %s, %v", got, err)
+	}
+	if got, err := JSLiteralToJSON("{a: `Array(1) ${b}`}"); err == nil {
+		t.Errorf("a template string with a variable became %s", got)
+	}
+}
+
+// TestUnclosedStringsAndComments: they are an error. Python leaves them as they
+// are, and what comes out is not JSON either.
+//
+// Mutant: the check for the last alternative of jsMainRe removed (a panic, for
+// a quote at the end).
+func TestUnclosedStringsAndComments(t *testing.T) {
+	for _, code := range []string{"'", "{a: 'b}", `{a: "b\"}`, "{a: `b}", "{a: 1 /* b}", "{a: 1, /* b}", "{a: 1 /*/}"} {
+		if got, err := JSToJSON(code, nil, false); err == nil {
+			t.Errorf("JSToJSON made %s of %s", got, code)
+		}
+		if got, err := JSLiteralToJSON(code); err == nil {
+			t.Errorf("JSLiteralToJSON made %s of %s", got, code)
+		}
+	}
+}
+
+// TestJSLiteralToJSONIsNotSlowedDown: what this reads can have text of others in
+// it. A video's description, 5,000 characters, must not make it search on to
+// the end of the text after every token.
+//
+// Mutant: the last alternative of jsMainRe removed (more than 100 times as long
+// as plain text).
+func TestJSLiteralToJSONIsNotSlowedDown(t *testing.T) {
+	object := func(unit string) string {
+		const length = 245 << 10
+		description := strings.Repeat(unit, 5000/len(unit))
+		return "{" + description + strings.Repeat("ab 12 ", (length-len(description))/len("ab 12 ")) + "}"
+	}
+	convert := func(code string) (time.Duration, error) {
+		start := time.Now()
+		_, err := JSLiteralToJSON(code)
+		return time.Since(start), err
+	}
+	for _, unit := range []string{"a/*", "a/*\n", "a,/*", `a\'`, `a\"`, "a\\`"} {
+		var took, plain time.Duration
+		var err error
+		for range 3 { // the machine may have something else to do
+			plain, _ = convert(object("ab "))
+			took, err = convert(object(unit))
+			if took <= 10*plain || took > 100*plain {
+				break
+			}
+		}
+		if err == nil || took > 10*plain {
+			t.Errorf("a description of %q took %v and plain text %v; the error is %v", unit, took, plain, err)
 		}
 	}
 }

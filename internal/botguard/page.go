@@ -66,6 +66,7 @@ const (
 	atnNoCall         = "no ytAtN call on page"
 	atnUnbalanced     = "ytAtN argument never closes"
 	atnTooLong        = "ytAtN argument is too long"
+	atnNoRoom         = "ytAtN argument not read, the calls before it were too long"
 	atnJSConvert      = "JS-to-JSON conversion failed"
 	atnOuterParse     = "outer object is not JSON"
 	atnNoRKey         = "no R key"
@@ -143,7 +144,8 @@ func ChallengeFromPage(html []byte) (canonical, reason string) {
 // their objects may be, all together, to be read. YouTube has one call, of about 40 KB. But
 // somebody can put hundreds into a description. One that never ends is searched to the end
 // of the page. And if the description is on the page twice, one can begin in the first copy
-// and end in the second, and a few megabytes take a second to read.
+// and end in the second. To read a megabyte takes up to half a second, whatever is in it
+// (utils.JSLiteralToJSON).
 const (
 	maxCalls     = 10
 	maxCallBytes = 256 << 10
@@ -170,12 +172,15 @@ func readAttestation(html []byte) (found attestation, reason string) {
 		// The regex ends on the literal '{'; rescan from there so the object's
 		// true extent comes from brace balancing, not from the first `})`.
 		obj, ok := utils.ScanBalancedJSONObject(html[loc[1]-1:])
-		if !ok {
+		switch {
+		case !ok:
 			reason = atnUnbalanced
 			continue
-		}
-		if len(obj) > room {
+		case len(obj) > maxCallBytes:
 			reason = atnTooLong
+			continue
+		case len(obj) > room:
+			reason = atnNoRoom
 			continue
 		}
 		room -= len(obj)
@@ -194,7 +199,7 @@ func readCall(obj []byte) (attestation, string) {
 	// string. It must not be utils.JSToJSON, which rewrites text that looks like
 	// code: BotGuard has to get its program and the challenge as YouTube wrote
 	// them.
-	jsonStr, err := utils.JSLiteralToJSON(string(obj), nil, false)
+	jsonStr, err := utils.JSLiteralToJSON(string(obj))
 	if err != nil {
 		return attestation{}, atnJSConvert
 	}

@@ -2,6 +2,7 @@ package utils
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"regexp"
@@ -55,7 +56,13 @@ var (
 		`|(?:[eE]|[a-df-zA-DF-Z_$])[.a-zA-Z_$0-9]*` +
 		`|\b(?:0[xX][0-9a-fA-F]+|0+[0-7]+)(?:` + jsSkip + `:)?` +
 		`|[0-9]+` + jsSkip + `:` +
-		`|!+`)
+		`|!+` +
+		// Ours, not Python's: a string or a comment that never closes, to the
+		// end of the text. As the last alternative it takes only what the ones
+		// above leave, and that is an error (jsTokensToJSON). Without it the
+		// search for the end would start again after every token behind the
+		// first quote or /*.
+		`|((?:['"` + "`" + `]|/\*).*)`)
 
 	jsHexKeyRe   = regexp.MustCompile(`(?s)^(0[xX][0-9a-fA-F]+)` + jsSkip + `(:?)$`)
 	jsOctKeyRe   = regexp.MustCompile(`(?s)^(0+[0-7]+)` + jsSkip + `(:?)$`)
@@ -104,23 +111,43 @@ func JSToJSON(code string, vars map[string]string, strict bool) (string, error) 
 		code = jsParseIntRe.ReplaceAllString(code, `$1`)
 		code = jsIIFERe.ReplaceAllString(code, `$1`)
 	}
-	return JSLiteralToJSON(code, vars, strict)
+	return jsTokensToJSON(code, vars, strict, true)
 }
 
-// JSLiteralToJSON converts a JavaScript object literal into strict JSON as
-// JSToJSON does, but without what that does first: it turns Array(...),
-// new Map(...), new Date(...), any other constructor call, parseInt(...) and a
-// function called in place into JSON, and it does so all over the raw text,
-// strings included. Out of the text 'Array(1)' comes "[1]". Here each string is
-// one token and comes out as it is, but for the escapes that yt-dlp does not
-// know either: \v, \0 and octal ones lose their backslash. So this is for a
-// caller to whom an altered text is worse than an error, and who expects a plain
-// literal: a call outside of a string does not become JSON.
-func JSLiteralToJSON(code string, vars map[string]string, strict bool) (string, error) {
+// JSLiteralToJSON converts a plain JavaScript object literal into strict JSON:
+// one without calls and without template strings that compute something. It is
+// for text out of a page, for which JSToJSON is not:
+//
+//   - Strings come out as they are. JSToJSON begins by turning Array(...),
+//     new Map(...), new Date(...), any other constructor call, parseInt(...) and
+//     a function called in place into JSON, and it does so all over the raw text,
+//     strings included: out of the text 'Array(1)' comes "[1]". Here each string
+//     is one token. (Only the escapes that yt-dlp does not know either, \v, \0
+//     and octal ones, lose their backslash.)
+//   - The time it takes grows with the length of code and no faster, whatever
+//     somebody has written into the page. JSToJSON can search on to the end of
+//     the text again and again.
+//
+// A call outside of a string does not become JSON, and a template string with an
+// expression in it is an error, as is a string or a comment that never closes.
+func JSLiteralToJSON(code string) (string, error) {
+	return jsTokensToJSON(code, nil, false, false)
+}
+
+// jsTokensToJSON is what JSToJSON and JSLiteralToJSON have in common: it goes
+// through code token by token. templates says whether a template string may have
+// an expression in it, which JSToJSON then converts.
+func jsTokensToJSON(code string, vars map[string]string, strict, templates bool) (string, error) {
 	var sb strings.Builder
 	last := 0
-	for _, loc := range jsMainRe.FindAllStringIndex(code, -1) {
+	for _, loc := range jsMainRe.FindAllStringSubmatchIndex(code, -1) {
 		start, end := loc[0], loc[1]
+		if loc[2] >= 0 { // the last alternative of jsMainRe
+			return "", errors.New("js_to_json: a string or a comment never closes")
+		}
+		if !templates && code[start] == '`' && jsTemplateRe.MatchString(code[start:end]) {
+			return "", errors.New("js_to_json: a template string with an expression in a plain literal")
+		}
 		sb.WriteString(code[last:start])
 		repl, err := jsFixKV(code, start, code[start:end], vars, strict)
 		if err != nil {

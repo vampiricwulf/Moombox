@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/treeguard"
 )
@@ -165,23 +166,24 @@ func TestAPageThatLacksSomething(t *testing.T) {
 
 func TestAPageWithoutAChallenge(t *testing.T) {
 	for name, c := range map[string]struct{ call, reason string }{
-		"no call":                   {`<script>var x = 1;</script>`, atnNoCall},
-		"a call that never ends":    {`<script>window.ytAtN({R: "unclosed`, atnUnbalanced},
-		"a call with a broken Map":  {"<script>window.ytAtN({R: `${new Map([1])}`});</script>", atnJSConvert},
-		"a call with code in it":    {`<script>window.ytAtN({R: new Map([["bgChallenge", 1]])});</script>`, atnOuterParse},
-		"no value for R":            {`<script>window.ytAtN({R: });</script>`, atnOuterParse},
-		"no R":                      {`<script>window.ytAtN({Q: "{}"});</script>`, atnNoRKey},
-		"R is no JSON":              {`<script>window.ytAtN({R: "not json"});</script>`, atnRParse},
-		"R is a name":               {`<script>window.ytAtN({R: window});</script>`, atnRParse},
-		"R is a number":             {`<script>window.ytAtN({R: 1});</script>`, atnRParse},
-		"R is null":                 {`<script>window.ytAtN({R: null});</script>`, atnRParse},
-		"R is without one":          {`<script>window.ytAtN({R: "{\"noChallenge\":1}"});</script>`, atnNoChallenge},
-		"it is no object":           {ytAtN(`{bgChallenge: "text"}`), atnChallengeShape},
-		"it is null":                {ytAtN(`{bgChallenge: null}`), atnChallengeShape},
-		"it has no program":         {ytAtN(`{bgChallenge: {globalName: "g"}}`), atnNoProgram},
-		"its program is empty":      {ytAtN(`{bgChallenge: {program: ""}}`), atnNoProgram},
-		"it names no script":        {ytAtN(`{bgChallenge: {program: "P", globalName: "g"}}`), atnNoInterpURL},
-		"its script has no address": {ytAtN(`{"bgChallenge":` + challengeWith("") + `}`), atnNoInterpURL},
+		"no call":                    {`<script>var x = 1;</script>`, atnNoCall},
+		"a call that never ends":     {`<script>window.ytAtN({R: "unclosed`, atnUnbalanced},
+		"a call with a variable":     {"<script>window.ytAtN({R: `${x}`});</script>", atnJSConvert},
+		"a call with half a comment": {`<script>window.ytAtN({R: 1 /* });</script>`, atnJSConvert},
+		"a call with code in it":     {`<script>window.ytAtN({R: new Map([["bgChallenge", 1]])});</script>`, atnOuterParse},
+		"no value for R":             {`<script>window.ytAtN({R: });</script>`, atnOuterParse},
+		"no R":                       {`<script>window.ytAtN({Q: "{}"});</script>`, atnNoRKey},
+		"R is no JSON":               {`<script>window.ytAtN({R: "not json"});</script>`, atnRParse},
+		"R is a name":                {`<script>window.ytAtN({R: window});</script>`, atnRParse},
+		"R is a number":              {`<script>window.ytAtN({R: 1});</script>`, atnRParse},
+		"R is null":                  {`<script>window.ytAtN({R: null});</script>`, atnRParse},
+		"R is without one":           {`<script>window.ytAtN({R: "{\"noChallenge\":1}"});</script>`, atnNoChallenge},
+		"it is no object":            {ytAtN(`{bgChallenge: "text"}`), atnChallengeShape},
+		"it is null":                 {ytAtN(`{bgChallenge: null}`), atnChallengeShape},
+		"it has no program":          {ytAtN(`{bgChallenge: {globalName: "g"}}`), atnNoProgram},
+		"its program is empty":       {ytAtN(`{bgChallenge: {program: ""}}`), atnNoProgram},
+		"it names no script":         {ytAtN(`{bgChallenge: {program: "P", globalName: "g"}}`), atnNoInterpURL},
+		"its script has no address":  {ytAtN(`{"bgChallenge":` + challengeWith("") + `}`), atnNoInterpURL},
 		"its script is no object": {ytAtN(`{bgChallenge: {program: "P", interpreterUrl: "//www.google.com/js/th/abc.js"}}`),
 			atnInterpURLShape},
 	} {
@@ -248,7 +250,34 @@ func TestAPageWithLongCalls(t *testing.T) {
 	wantGenuine(t, "as long as it may be", setting(settings)+call(r, maxCallBytes))
 	wantRefused(t, "too long", setting(settings)+call(r, maxCallBytes+1), atnTooLong)
 	wantGenuine(t, "after one that is too long", call("Q:1", maxCallBytes+1)+homepage(genuine))
-	wantRefused(t, "after one that leaves no room", call("Q:1", maxCallBytes-10)+homepage(genuine), atnTooLong)
+	wantRefused(t, "after one that leaves no room", call("Q:1", maxCallBytes-10)+homepage(genuine), atnNoRoom)
+	wantGenuine(t, "after one that finds no room", call("Q:1", maxCallBytes-2000)+call("Q:1", 3000)+homepage(genuine))
+}
+
+// Whatever a description begins and does not end, YouTube's own call is found, and it takes
+// no longer than with a harmless one.
+func TestAPageWithAHostileDescription(t *testing.T) {
+	read := func(unit string) (time.Duration, string) {
+		description := "}window.ytAtN({" + strings.Repeat(unit, 5000/len(unit))
+		page := setting(settings) + description + strings.Repeat("ab 12 ", (245<<10)/len("ab 12 ")) + description + homepage(genuine)
+		start := time.Now()
+		got, _ := ChallengeFromPage([]byte(page))
+		return time.Since(start), got
+	}
+	for _, unit := range []string{"a/*", "a,/*"} {
+		var took, plain time.Duration
+		var got string
+		for range 3 { // the machine may have something else to do
+			plain, _ = read("ab ")
+			took, got = read(unit)
+			if took <= 10*plain || took > 100*plain {
+				break
+			}
+		}
+		if got != canonical || took > 10*plain {
+			t.Errorf("a description of %s took %v and a harmless one %v; the challenge is %s", unit, took, plain, got)
+		}
+	}
 }
 
 // The worker looks the interpreter up under this name among all that a page has.
