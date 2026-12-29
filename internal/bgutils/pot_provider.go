@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,6 +29,11 @@ type inflightEntry struct {
 	// would run the doomed mint again for every waiter, each one held up by
 	// the one before it.
 	leaderGone bool
+	// leaderHurried records that the leader did not have the time to wait for a
+	// script worker (jshost.MayWait) when its mint returned. Only then can
+	// jshost.ErrUnavailable be the leader's answer alone. One that still had the
+	// time had it all along, and was refused as everybody else would be.
+	leaderHurried bool
 }
 
 // isContextErr reports whether err is a context's cancellation or deadline.
@@ -207,11 +213,16 @@ func (pp *PotProvider) GeneratePoToken(ctx context.Context, contentBinding strin
 	}
 	entry.err = err
 	entry.leaderGone = ctx.Err() != nil
+	entry.leaderHurried = !jshost.MayWait(ctx)
 
 	// The waiters come first, then the log and the listener.
 	pp.mu.Lock()
 	if err == nil && entry.gen == pp.cacheGen {
 		pp.sessionCache[contentBinding] = entry.session
+	} else if err == nil && bypassCache {
+		// This token was to take the place of the one held, and is outdated itself by
+		// now. The one held is older still, and may be the refused one.
+		delete(pp.sessionCache, contentBinding)
 	}
 	delete(pp.inflight, inflightKey)
 	onMint := pp.onMint
@@ -231,10 +242,12 @@ func (pp *PotProvider) GeneratePoToken(ctx context.Context, contentBinding strin
 
 // mint asks the maker for a token. A panic in the maker becomes the mint's error:
 // one that escaped would leave the entry in flight, and everybody who asks for
-// this binding from then on would wait for it for ever.
+// this binding from then on would wait for it for ever. The log gets the stack,
+// because the error says what happened and not where.
 func (pp *PotProvider) mint(ctx context.Context, contentBinding string, fresh bool) (token string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
+			pp.logger.Error("[PotProvider] the token maker panicked", "panic", r, "stack", string(debug.Stack()))
 			token, err = "", fmt.Errorf("the token maker panicked: %v", r)
 		}
 	}()
@@ -257,17 +270,24 @@ func (pp *PotProvider) mint(ctx context.Context, contentBinding string, fresh bo
 // it; the mint that the caller leaves behind does.
 func (pp *PotProvider) awaitMint(ctx context.Context, entry *inflightEntry) (session *SessionData, askAgain bool, err error) {
 	hadTime := false // when this caller met the outage that is on
-	turnedAway := func() bool {
+	// giveUp is why this caller does not wait on, or nil. That its own context has
+	// ended comes first: then nothing that happens to others is the reason.
+	giveUp := func() error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if pp.maker.CanStart() {
 			hadTime = false // the next outage is another wait
-			return false
+			return nil
 		}
-		hadTime = hadTime || jshost.MayWait(ctx)
-		return !hadTime
-	}
-	if turnedAway() {
+		if hadTime = hadTime || jshost.MayWait(ctx); hadTime {
+			return nil
+		}
 		pp.generateErrors.Add(1)
-		return nil, false, jshost.ErrUnavailable
+		return jshost.ErrUnavailable
+	}
+	if err := giveUp(); err != nil {
+		return nil, false, err
 	}
 	pp.inflightWaits.Add(1)
 	pp.logger.Debug("[PotProvider] waiting for inflight request")
@@ -281,24 +301,25 @@ func (pp *PotProvider) awaitMint(ctx context.Context, entry *inflightEntry) (ses
 	for {
 		select {
 		case <-entry.done:
+			if ctx.Err() != nil {
+				break // out of the select: giveUp has this caller's answer
+			}
 			// The leader's own context ending is not an answer for a caller
 			// whose context is live: a cancelled monitor probe must not hand
 			// "context canceled" to a job's mint for the same video, which would
-			// go on without a token and 403. Nor is ErrUnavailable for one that
-			// has the time to wait, because it can be the leader's alone, whose
-			// time was short; one that has not would be told the same. Any other
-			// failure, a time limit inside the mint included, is the answer (see
-			// leaderGone).
+			// go on without a token and 403. Nor is the ErrUnavailable of a
+			// leader whose time was short for one that has the time to wait; one
+			// that has not would be told the same. Any other failure, a time limit
+			// inside the mint included, is the answer (see leaderGone and
+			// leaderHurried).
 			leaderLeft := entry.leaderGone && isContextErr(entry.err)
-			leaderHurried := errors.Is(entry.err, jshost.ErrUnavailable) && jshost.MayWait(ctx)
-			return entry.session, (leaderLeft || leaderHurried) && ctx.Err() == nil, entry.err
+			turnedAway := entry.leaderHurried && errors.Is(entry.err, jshost.ErrUnavailable)
+			return entry.session, leaderLeft || turnedAway && jshost.MayWait(ctx), entry.err
 		case <-ctx.Done():
-			return nil, false, ctx.Err()
 		case <-lookAgain:
-			if turnedAway() {
-				pp.generateErrors.Add(1)
-				return nil, false, jshost.ErrUnavailable
-			}
+		}
+		if err := giveUp(); err != nil {
+			return nil, false, err
 		}
 	}
 }

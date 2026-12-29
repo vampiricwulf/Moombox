@@ -206,11 +206,14 @@ func TestPotProvider_ContextCancelDuringInflight(t *testing.T) {
 
 // A panic in the maker is that mint's error, for its caller and for those who wait for
 // it. If it escaped, the mint would stay in flight for ever, and with it every later
-// request for the same binding.
+// request for the same binding. It is a fault of the program and no bad day of YouTube's,
+// so the log says where it happened, once and as an error.
 //
-// Mutant: the recover removed (the leader's goroutine panics).
+// Mutants: the recover removed (the leader's goroutine panics); the line dropped, or
+// without the stack.
 func TestAPanicInTheMakerIsTheMintsError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		logs := &recordingLogger{}
 		release := make(chan struct{})
 		var asked atomic.Int32
 		pp := NewPotProvider(&fakeMaker{mint: func(context.Context, string, bool) (string, error) {
@@ -219,7 +222,7 @@ func TestAPanicInTheMakerIsTheMintsError(t *testing.T) {
 				panic("a nil page")
 			}
 			return "token", nil
-		}}, &testLogger{})
+		}}, logs)
 
 		leader := ask(context.Background(), t, pp, "VIDEOID", false)
 		synctest.Wait()
@@ -230,6 +233,13 @@ func TestAPanicInTheMakerIsTheMintsError(t *testing.T) {
 			if r := <-c; r.err == nil || !strings.Contains(r.err.Error(), "a nil page") {
 				t.Errorf("%s = %q, %v; want an error that says what the panic said", name, r.token, r.err)
 			}
+		}
+		faults := logs.matching(func(l logLine) bool { return l.level == "error" })
+		if len(faults) != 1 {
+			t.Fatalf("Error lines = %v, want one", faults)
+		}
+		if stack, _ := faults[0].attrs()["stack"].(string); !strings.Contains(stack, "TestAPanicInTheMakerIsTheMintsError") {
+			t.Errorf("the Error line = %v, want the stack with the place of the panic", faults[0])
 		}
 		if r := <-ask(context.Background(), t, pp, "VIDEOID", false); r.err != nil || r.token != "token" {
 			t.Errorf("the next request = %q, %v; want a token", r.token, r.err)

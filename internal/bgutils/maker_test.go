@@ -16,6 +16,8 @@ type fakeMaker struct {
 	mint func(ctx context.Context, binding string, fresh bool) (string, error)
 	// whileTold runs inside LinkRefused and Drop, before they return.
 	whileTold func()
+	// whileAsked runs inside CanStart, before it answers.
+	whileAsked func()
 
 	down  atomic.Bool // no script worker can be started
 	holds atomic.Bool // a minter is held
@@ -64,7 +66,13 @@ func (m *fakeMaker) Drop() {
 }
 
 func (m *fakeMaker) HoldsMinter() bool { return m.holds.Load() }
-func (m *fakeMaker) CanStart() bool    { return !m.down.Load() }
+
+func (m *fakeMaker) CanStart() bool {
+	if m.whileAsked != nil {
+		m.whileAsked()
+	}
+	return !m.down.Load()
+}
 
 // reply is what one request came to, and how long it took.
 type reply struct {

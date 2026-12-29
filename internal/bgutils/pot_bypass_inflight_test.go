@@ -2,7 +2,10 @@ package bgutils
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 )
@@ -111,4 +114,72 @@ func TestABypassMintJoinsAnotherOne(t *testing.T) {
 			t.Errorf("the maker was told %q, want one mint", got)
 		}
 	})
+}
+
+// The video and the audio of a file have one binding, and are refused together. Each
+// reports its refusal and asks for a new token: the second report outdates the mint that
+// the first one began, and the second request joins that mint. So the new token is not
+// kept, and the refused one must not stay in its place: the binding is mostly the
+// account's, and every later job would begin with it for hours. Other bindings' tokens
+// are none of this.
+//
+// Mutants: the old token left where it is (the next request gets token-1); every token
+// dropped (the other binding gets a new one).
+func TestAPairOfRefusalsLeavesNoRefusedToken(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var asked atomic.Int32
+		pp := NewPotProvider(&fakeMaker{mint: func(_ context.Context, _ string, fresh bool) (string, error) {
+			n := asked.Add(1)
+			if fresh {
+				<-release
+			}
+			return fmt.Sprintf("token-%d", n), nil
+		}}, &testLogger{})
+		ctx := context.Background()
+		expect := func(who string, c <-chan reply, want string) {
+			t.Helper()
+			if r := <-c; r.err != nil || r.token != want {
+				t.Errorf("%s = %q, %v; want %s", who, r.token, r.err, want)
+			}
+		}
+		expect("the token of both links", ask(ctx, t, pp, "ACCOUNT", false), "token-1")
+		expect("another binding's token", ask(ctx, t, pp, "OTHER", false), "token-2")
+
+		pp.LinkRefused()
+		video := ask(ctx, t, pp, "ACCOUNT", true)
+		synctest.Wait()
+		pp.LinkRefused()
+		audio := ask(ctx, t, pp, "ACCOUNT", true)
+		synctest.Wait()
+		close(release)
+		expect("the video's new token", video, "token-3")
+		expect("the audio's new token", audio, "token-3")
+
+		expect("the next job's token", ask(ctx, t, pp, "ACCOUNT", false), "token-4")
+		expect("the other binding's token afterwards", ask(ctx, t, pp, "OTHER", false), "token-2")
+	})
+}
+
+// A renewal that failed takes nothing away: the finished token is still handed out. It is
+// all there is, and it may be good, because a link can be refused for other reasons than
+// its token.
+//
+// Mutant: the old token dropped after a failed mint too (it is made again).
+func TestAFailedRenewalLeavesTheFinishedToken(t *testing.T) {
+	maker := &fakeMaker{mint: func(_ context.Context, binding string, fresh bool) (string, error) {
+		if fresh {
+			return "", errors.New("YouTube's homepage could not be read")
+		}
+		return "token-for-" + binding, nil
+	}}
+	pp := NewPotProvider(maker, &testLogger{})
+	mustMint(t, pp, "ACCOUNT")
+	if tok, err := pp.GeneratePoTokenString(context.Background(), "ACCOUNT", true); err == nil {
+		t.Fatalf("the renewal = %q, want the maker's error", tok)
+	}
+	mustMint(t, pp, "ACCOUNT")
+	if got, want := maker.told(), []string{"mint ACCOUNT", "mint ACCOUNT fresh"}; !slices.Equal(got, want) {
+		t.Errorf("the maker was told %q, want %q", got, want)
+	}
 }

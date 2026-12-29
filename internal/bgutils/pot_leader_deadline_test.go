@@ -6,15 +6,18 @@ import (
 	"fmt"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 // A time limit that ran out INSIDE a mint, such as the one on reading YouTube's
 // homepage, is the answer for those who wait for it, not the leader's leaving.
 // Otherwise every waiter would run the doomed mint again in turn, each held up by the
-// one before it, the last for all of them.
+// one before it, the last for all of them. The leader here has as little time as the
+// recovery from a 403, which is no reason to ask again either: the mint did not fail for
+// want of time to wait for a worker.
 //
-// Mutant: retry on `isContextErr(entry.err) && ctx.Err() == nil`, without leaderGone
-// (the waiters' own mints reach the maker).
+// Mutants: retry on `isContextErr(entry.err) && ctx.Err() == nil`, without leaderGone, or
+// on any failure of a leader whose time is short (the waiters' own mints reach the maker).
 func TestAMintTimeoutIsTheWaitersAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
@@ -24,7 +27,7 @@ func TestAMintTimeoutIsTheWaitersAnswer(t *testing.T) {
 		}}
 		pp := NewPotProvider(maker, &testLogger{})
 
-		replies := []<-chan reply{ask(context.Background(), t, pp, "SAMEVIDEO", false)}
+		replies := []<-chan reply{ask(within(t, 45*time.Second), t, pp, "SAMEVIDEO", false)}
 		synctest.Wait() // the leader
 		for range 3 {
 			replies = append(replies, ask(context.Background(), t, pp, "SAMEVIDEO", false))
