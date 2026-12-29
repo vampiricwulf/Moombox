@@ -302,28 +302,20 @@ func (e *Engine) mustEnd() bool {
 // poll is how the engine asks whether to go on. Anything but 0 ends the code
 // that is running, past every catch and finally in it.
 func (e *Engine) poll(*libc.TLS, uintptr, uintptr) int32 {
-	room := int64(0)
-	if !e.cut {
-		room = e.frameRoom()
-		e.outgrown = room < 0
-	}
+	e.outgrown = e.outgrown || !e.cut && e.frameRoom() < 0
 	if e.mustEnd() {
 		return 1
 	}
-	// Every step until the next poll can be a call. With room for all their
-	// frames none of them needs to be seen.
-	e.askAfter(int32(min(room/maxFrame, pollSteps)))
+	e.askAfter(pollSteps)
 	return 0
 }
 
-// pollSteps is how many steps a script runs at most before the engine asks
-// again. The engine's own number is 10,000, but one step can sort an array or
-// search a megabyte of text, and 10,000 of those take 7 to 20 s. Asking costs
-// about 16 ns and 6 more for each call in progress: see frameRoom.
+// pollSteps is how many steps a script runs before the engine asks again. The
+// engine's own number is 10,000, but one step can sort an array or search a
+// megabyte of text, and 10,000 of those take 7 to 20 s. Asking every 100 costs
+// too little to measure, unless hundreds of calls are in progress: see
+// frameRoom.
 const pollSteps = 100
-
-// maxFrame is the most that the frame of one call takes: see frameRoom.
-const maxFrame = 65535 * (3*16 + 8)
 
 // frameRoom returns how many bytes the engine has left when the frames of the
 // calls in progress are counted, and less than 0 when they do not fit. The
@@ -334,26 +326,12 @@ const maxFrame = 65535 * (3*16 + 8)
 // one another ask the system for 15 GB in a fraction of a second, and give it
 // back before anybody looks.
 //
-// Every call in progress is looked at, each time. Nothing less would do:
+// Every call in progress is looked at, each time, at about 6 ns for each:
 // between two polls a script can leave every call and make as many others.
-//
-// And a script can count its steps, and so begin and end its calls between two
-// polls. That is why poll asks again before more calls can have begun than
-// there is room for, at every step in the end. An empty engine of 128 MB asks
-// every 34 steps, and only one with 367 MB to spare asks every 100.
-//
-// What that costs, in an engine of 128 MB: about 4 % of the time of BotGuard
-// and of the port's work on a player, all of it for asking every 34 steps
-// instead of every 100. A loop that does nothing else takes a sixth longer 100
-// calls deep, up to twice as long 300 deep, four times 1,000 deep and up to
-// twenty times 5,000 deep; one that works on arrays in each round, twice as
-// long 1,000 deep and three times 5,000 deep. With every step asking, an empty
-// loop takes a third longer. The time limit holds for all of it as before.
-//
-// What the engine allocates between two polls is not held against the frames
-// until the second. So for those steps a script can have its engine's limit in
-// allocations and beside it the frames that fitted before: less than twice the
-// limit together.
+// What begins and ends between two polls is not seen. A script that counts its
+// steps can have 367 MB in frames there, or its engine's limit in allocations
+// beside the frames that fitted, and only the worker's look at its whole
+// process stands behind that.
 //
 // A script that has filled its engine has nothing left for a frame. It ends at
 // the next poll, also when it has caught the refusal.

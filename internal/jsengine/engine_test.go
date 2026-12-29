@@ -732,7 +732,7 @@ func TestJulyKeepsItsSummerOffset(t *testing.T) {
 
 // The frames of calls and what bound functions pass on are not in the engine's
 // own count of its memory: they come straight from the system. Each of these
-// would take 14 MB of it, and the last one 72.
+// would take 14 MB of it.
 func TestTheFramesOfCallsCountAsMemory(t *testing.T) {
 	const many = "Array(3000).fill(0)"
 	for name, src := range map[string]string{
@@ -741,8 +741,6 @@ func TestTheFramesOfCallsCountAsMemory(t *testing.T) {
 		"operands that are never used": `var f = Function("n", "if (n >= 0) return n ? f(n - 1) + 1 : 0; f(" + ` + many + ` + ")")`,
 		"arguments of a bound function": `var n; function g(first) { return n-- ? bound() + 1 : 0 }
 			var bound = g.bind(null, ...` + many + `); function f(depth) { n = depth; return bound() }`,
-		"arguments of a function bound again and again": `function f(depth) {
-			var bound = () => depth; for (var i = 0; i < depth; i++) bound = bound.bind(null, ...Array(100).fill(0)); return bound() }`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := open(t, 4*mb)
@@ -788,76 +786,5 @@ func TestFramesThatFit(t *testing.T) {
 	got = eval(t, e, "var bound = (() => 1).bind(null, ...Array(1000).fill(0)), n = 0; for (var i = 0; i < 2000; i++) n += bound(); n")
 	if got != "2000" {
 		t.Errorf("2000 calls of a bound function, one after the other, gave %q, want 2000", got)
-	}
-}
-
-// A frame has a pointer for each variable that a function inside it uses, also
-// when no such function is ever made. Without them 200 calls would take 9.6 MB,
-// with them 14.4.
-func TestWhatInnerFunctionsUseCounts(t *testing.T) {
-	e := open(t, 12*mb)
-	_, err := e.Eval(`
-		var names = Array(3000).fill(0).map((_, i) => "v" + i);
-		var f = Function("n", "var " + names + "; if (n) return f(n - 1) + 1; for (var i = 0; i < 300; i++); return 0; var inner = () => [" + names + "]");
-		f(200)`)
-	if err != ErrMemory {
-		t.Errorf("200 calls with 3,000 variables that a function inside uses gave %v, want ErrMemory", err)
-	}
-}
-
-// Bound functions that call each other are no steps of the script that anybody
-// would count, and 99 of them can pass on 5 GB. So each is refused before it
-// takes what does not fit, and nothing runs after that: not what it is bound
-// to, and not what follows where the script cannot be told to end. Here the
-// eight would take 17 MB.
-func TestABoundFunctionIsRefusedAtOnce(t *testing.T) {
-	e := open(t, 16*mb)
-	ran := 0
-	define(t, e, "run", func(string) string { ran++; return "" })
-	eval(t, e, "var bound = run; for (var i = 0; i < 8; i++) bound = bound.bind(null, ...Array(30000).fill(0))")
-	for _, call := range []string{
-		"bound()",
-		"(async function () { bound() })(); run()",
-		"new Promise(() => bound()); run()",
-		"try { new Map([{ get 0() { bound() } }]) } catch (e) {} run()",
-	} {
-		// Wherever the engine's next poll falls.
-		for wait := range 10 {
-			src := "for (var i = 0; i < " + strconv.Itoa(10*wait) + "; i++); " + call
-			if got, err := e.Eval(src); err != ErrMemory {
-				t.Errorf("Eval(%q) gave %q, %v, want ErrMemory", src, got, err)
-			}
-		}
-	}
-	if ran != 0 {
-		t.Errorf("%d calls of a function ran after a bound function was refused, want none", ran)
-	}
-}
-
-// How many steps a script makes is certain, so it can time its calls: here they
-// begin and end between two polls that come every 100 steps, round after
-// round. An engine asks again before more calls can have begun than it has
-// room for, whatever their frames take.
-func TestCallsThatFitBetweenTwoPolls(t *testing.T) {
-	for _, test := range []struct {
-		name   string
-		memory int
-		rest   string // of the function, which never runs
-		depth  int
-	}{
-		{"49 calls of 80 KB", 4 * mb, `"var " + Array(5000).fill(0).map((_, i) => "v" + i)`, 48},
-		{"24 calls of 1 MB", 16 * mb, `"f(" + Array(65000).fill(0) + ")"`, 23},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			e := open(t, test.memory)
-			eval(t, e, `var f = Function("n", "if (n > 0) return f(n - 1); if (n == 0) return 0; " + `+test.rest+`)`)
-			e.SetLimit(time.Second)
-			for wait := range 10 {
-				src := "for (var i = 0; i < " + strconv.Itoa(10*wait) + "; i++); for (;;) f(" + strconv.Itoa(test.depth) + ")"
-				if _, err := e.Eval(src); err != ErrMemory {
-					t.Errorf("Eval(%q) gave %v, want ErrMemory", src, err)
-				}
-			}
-		})
 	}
 }

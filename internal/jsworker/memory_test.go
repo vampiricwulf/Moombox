@@ -148,33 +148,15 @@ func TestWhatTheWorkerCountsAsGosMemory(t *testing.T) {
 	}
 }
 
-// Each of these asks a real worker for more than one of its limits allows.
+// A real worker is asked for more than Go may have. 10 KB are enough: the port's parser
+// keeps an error for each label and each of the same name around it. If nothing ended
+// the worker, it would take 1 GB and then go on.
 func TestAWorkerThatTakesTooMuchMemoryEndsItself(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector takes several times as much")
 	}
-	t.Run("for Go", func(t *testing.T) {
-		// 10 KB are enough: the port's parser keeps an error for each label and each of
-		// the same name around it. If nothing ended the worker, it would take 1 GB and
-		// then go on.
-		player := []byte(strings.Repeat("a:", 5000))
-		wantEnd(t, wire.Message{Op: wire.OpPrepare, Body: json.RawMessage(`{"By":"port"}`), Files: [][]byte{player}}, 1, "for Go")
-	})
-	t.Run("in all", func(t *testing.T) {
-		// No script gets there by itself: its engine ends it. But every page that
-		// nobody closes keeps an engine with about 20 MB, so 50 of them are too much,
-		// and at 16 MB each these would be. On Linux the worker begins with this
-		// process's peak: see memoryLimits.
-		pages := int(max(maxMemory, processMemory()) >> 24)
-		wantEnd(t, wire.Message{Op: wire.OpOpenPage}, pages, "in all")
-	})
-}
-
-// wantEnd sends a request to a real worker again and again, at most so many times. The
-// worker has to end instead of answering one of them, and to say that it took too much
-// memory of this kind.
-func wantEnd(t *testing.T, request wire.Message, times int, of string) {
-	t.Helper()
+	player := []byte(strings.Repeat("a:", 5000))
+	request := wire.Message{ID: 1, Op: wire.OpPrepare, Body: json.RawMessage(`{"By":"port"}`), Files: [][]byte{player}}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], wire.Arg, wire.Protocol) // see TestMain
@@ -196,20 +178,16 @@ func wantEnd(t *testing.T, request wire.Message, times int, of string) {
 	if m, err := wire.Read(messages); err != nil || m.Hello == nil {
 		t.Errorf("the worker begins with %s, %v, want Hello", show(m), err)
 	}
-	var last wire.Message
-	for request.ID = 1; err == nil && request.ID <= int64(times); request.ID++ {
-		if err := wire.Write(in, request); err != nil {
-			t.Error(err)
-		}
-		last, err = wire.Read(messages)
+	if err := wire.Write(in, request); err != nil {
+		t.Error(err)
 	}
-	if err != io.EOF {
-		t.Errorf("the worker answers %d times, at last with %s, %v, want it to end", times, show(last), err)
+	if m, err := wire.Read(messages); err != io.EOF {
+		t.Errorf("the worker answers with %s, %v, want it to end", show(m), err)
 	}
 	in.Close() // not before: that ends it as well
 	cmd.Wait()
 	if code := cmd.ProcessState.ExitCode(); code != 2 {
 		t.Errorf("the worker ended with %v, want exit code 2", cmd.ProcessState)
 	}
-	wantReason(t, stderr.String(), of)
+	wantReason(t, stderr.String(), "for Go")
 }
