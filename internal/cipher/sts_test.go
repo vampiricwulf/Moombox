@@ -3,26 +3,21 @@ package cipher
 import "testing"
 
 func TestStsRegex(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected string
-	}{
-		// Inputs include the surrounding object-literal boundaries because
-		// stsRegex now requires `,` or `{` before and `,` or `}` after to
-		// avoid false matches inside comments / strings (audit D3).
+	for _, tt := range []struct{ input, want string }{
 		{`{signatureTimestamp:19850,`, "19850"},
 		{`,sts:20123}`, "20123"},
 		{`,signatureTimestamp: 20456,`, "20456"},
-	}
-
-	for _, tt := range tests {
-		m := stsRegex.FindStringSubmatch(tt.input)
-		if m == nil {
-			t.Errorf("no match for %q", tt.input)
-			continue
+		// Only a property of an object counts, and only with a number like this one.
+		{`// signatureTimestamp: 19850, see below`, ""},
+		{`{hosts:20123}`, ""},
+		{`{sts:20123.5}`, ""},
+	} {
+		got := ""
+		if m := stsRegex.FindStringSubmatch(tt.input); m != nil {
+			got = m[1]
 		}
-		if m[1] != tt.expected {
-			t.Errorf("expected %q, got %q for input %q", tt.expected, m[1], tt.input)
+		if got != tt.want {
+			t.Errorf("%q gives %q, want %q", tt.input, got, tt.want)
 		}
 	}
 }

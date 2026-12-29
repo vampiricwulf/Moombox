@@ -174,7 +174,7 @@ func bigArrayPool() string {
 // Mutants: createSolver not escaping the signature (the '%' rows fail);
 // the prototype-helper call dropped (no fin, so nothing transforms); the
 // side-effect calls kept (boom() throws); any route's match broken (no
-// solver, ErrExtractorMismatch); findArgs or resolveOp computing another key
+// solver, an error); findArgs or resolveOp computing another key
 // (the pool call sets no alr, so the URL has no s and n is unchanged);
 // findArgs' two-argument branch dropped, or one of its operators (the
 // pool-args rows of two literals); one of resolveOp's operator cases or its
@@ -226,17 +226,23 @@ func TestPreprocessPlayerRoutes(t *testing.T) {
 }
 
 // TestPreprocessPlayerFindsNoBuilder: a player of the right shape with no
-// URL-builder function, and a player of another shape, are refused with
-// ErrExtractorMismatch rather than prepared into a copy that cannot answer.
+// URL-builder function, and a player of another shape, are refused rather than
+// prepared into a copy that cannot answer.
 func TestPreprocessPlayerFindsNoBuilder(t *testing.T) {
-	for name, src := range map[string]string{
-		"no builder":    synthPlayer(`var B=function(a){return a};`),
-		"another shape": `var a=1;var b=2;var c=3;`,
-		"unparsable":    `(function(){`,
+	for name, c := range map[string]struct{ src, want string }{
+		"no builder":    {synthPlayer(`var B=function(a){return a};`), "no URL-builder function"},
+		"another shape": {`var a=1;var b=2;var c=3;`, "unexpected structure"},
+		"unparsable":    {`(function(){`, "parse player"},
 	} {
-		if _, _, err := preprocessPlayer(src); !errors.Is(err, ErrExtractorMismatch) {
-			t.Errorf("%s: err = %v, want ErrExtractorMismatch", name, err)
-		}
+		wantRefused(t, name, c.src, c.want)
+	}
+}
+
+// wantRefused checks that the port does not prepare a player, and says why.
+func wantRefused(t *testing.T, name, src, why string) {
+	t.Helper()
+	if _, _, err := preprocessPlayer(src); err == nil || !strings.Contains(err.Error(), why) {
+		t.Errorf("%s: %v, want an error with %q", name, err, why)
 	}
 }
 
@@ -371,10 +377,7 @@ func TestPreprocessPlayerRefusesWhatWouldTakeTooMuch(t *testing.T) {
 		"too many that give no solver":   {synthPlayer(strings.Repeat(noSolver+";", maxBuilders+1) + builderAlr), "look like"},
 		"some bytes that are not a text": {"\xff" + synthPlayer(builderAlr), "the player is not UTF-8"},
 	} {
-		_, _, err := preprocessPlayer(c.src)
-		if !errors.Is(err, ErrExtractorMismatch) || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s: %v, want ErrExtractorMismatch and %q", name, err, c.want)
-		}
+		wantRefused(t, name, c.src, c.want)
 	}
 	prog, err := parser.ParseFile(nil, "", "var "+strings.Repeat(noSolver+",", 2*maxBuilders)+"y", 0)
 	if err != nil {

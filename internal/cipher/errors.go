@@ -3,20 +3,13 @@ package cipher
 import "errors"
 
 // Exported sentinel errors for cipher-package failures that consumers may
-// classify (e.g. cipher-rotation vs network-blip vs extractor-needs-update).
+// classify (e.g. a player that nobody can solve vs a network blip).
 // Producers wrap these with `fmt.Errorf("...: %w", ErrXxx)` so consumers
 // can match via `errors.Is(err, ErrXxx)` while still surfacing the
 // contextual prefix.
 //
 // Audit cross-cutting C3 sentinel migration follow-on.
 var (
-	// ErrExtractorMismatch signals that the Go port of ejs (PreparePlayer)
-	// could not prepare the player: it does not parse, it is not in either of
-	// the two shapes ejs knows, or no URL-builder function is found in it.
-	// Typically means YouTube changed the player in a way ejs does not handle
-	// yet.
-	ErrExtractorMismatch = errors.New("cipher extractor pattern did not match player JS")
-
 	// ErrPlayerJSFetch signals a network-layer failure fetching the
 	// player.js file. Typically transient; consumer can retry with backoff.
 	ErrPlayerJSFetch = errors.New("failed to fetch player JS")

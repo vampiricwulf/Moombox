@@ -18,6 +18,7 @@ package cipher
 // is, bumps ejsPortRevision.
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -111,23 +112,22 @@ type prepareStats struct {
 // preprocessPlayer is ejs preprocessPlayer: the returned text runs as the body
 // of function(_result){...} (internal/jsworker) and leaves _result.n and
 // _result.sig, each a function of one challenge. A player in which no
-// URL-builder function is found is an error wrapping ErrExtractorMismatch,
-// where ejs would prepare a copy whose every answer throws "no solutions":
-// that copy is not worth compiling.
+// URL-builder function is found is an error, where ejs would prepare a copy
+// whose every answer throws "no solutions": that copy is not worth compiling.
 func preprocessPlayer(src string) (code string, st prepareStats, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			code, err = "", fmt.Errorf("%w: preparing the player panicked: %v", ErrExtractorMismatch, r)
+			code, err = "", fmt.Errorf("preparing the player panicked: %v", r)
 		}
 	}()
 	if !utf8.ValidString(src) { // the parser would keep an error for each bad byte
-		return "", st, fmt.Errorf("%w: the player is not UTF-8", ErrExtractorMismatch)
+		return "", st, errors.New("the player is not UTF-8")
 	}
 	// Without the option the parser would read any file that the player names as
 	// its source map.
 	prog, err := parser.ParseFile(nil, "", src, 0, parser.WithDisableSourceMaps)
 	if err != nil {
-		return "", st, fmt.Errorf("%w: parse player: %v", ErrExtractorMismatch, err)
+		return "", st, fmt.Errorf("parse player: %w", err)
 	}
 	p := &ejsPort{src: src}
 	block, dropFirst, err := modifyPlayerBlock(prog)
@@ -188,14 +188,13 @@ func preprocessPlayer(src string) (code string, st prepareStats, err error) {
 			routes = append(routes, route)
 		}
 		if p.builders > maxBuilders {
-			return "", st, fmt.Errorf("%w: more than %d functions look like the URL builder", ErrExtractorMismatch, maxBuilders)
+			return "", st, fmt.Errorf("more than %d functions look like the URL builder", maxBuilders)
 		}
 	}
 	st.solvers = len(solvers)
 	st.routes = strings.Join(routes, ",")
 	if len(solvers) == 0 {
-		return "", st, fmt.Errorf("%w: no URL-builder function found (%d statements kept, string pool found: %v)",
-			ErrExtractorMismatch, st.kept, st.pool)
+		return "", st, fmt.Errorf("no URL-builder function found (%d statements kept, string pool found: %v)", st.kept, st.pool)
 	}
 
 	var b strings.Builder
@@ -295,7 +294,7 @@ func modifyPlayerBlock(prog *ast.Program) (block *ast.BlockStatement, dropFirst 
 			}
 		}
 	}
-	return nil, false, fmt.Errorf("%w: unexpected structure (%d top-level statements)", ErrExtractorMismatch, len(prog.Body))
+	return nil, false, fmt.Errorf("unexpected structure (%d top-level statements)", len(prog.Body))
 }
 
 // helperKey is the shape ejs's matchesStructure compares a prototype helper

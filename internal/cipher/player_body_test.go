@@ -523,6 +523,24 @@ func TestATimestampDoesNotOutliveItsBody(t *testing.T) {
 		})
 	})
 
+	// After a refused link nobody joins a download that is under way, so there can be two.
+	// Here both bring the old script, and the one that is for the timestamp is the slower
+	// one. By the time it ends, somebody has got the new script.
+	t.Run("two downloads at once", func(t *testing.T) {
+		yt := serveScripts(t, old)
+		s := newRawPlayers(t)
+		synctest.Test(t, func(t *testing.T) {
+			first := underWay(t, yt, playerBody(s))
+			s.LinkRefused(mainURL)
+			second := underWay(t, yt, getSts(s))
+			first()
+			yt.serve(now)
+			wantBody(t, s, bodyID, VariantMain, now)
+			second()
+			wantTimestamp(t, s, "20002")
+		})
+	})
+
 	// Then every fetch reads the old one from the disk and gets the new one from YouTube.
 	t.Run("the cache cannot take the new one", func(t *testing.T) {
 		yt := serveScripts(t, old)
