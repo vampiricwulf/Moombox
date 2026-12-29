@@ -169,6 +169,49 @@ func TestAPatternThatWasNotDecided(t *testing.T) {
 	}
 }
 
+// A pattern does not say which script it is from. One of the old script would stay beside
+// the new one, and answer when there is no worker.
+func TestAPatternOfAnOldScript(t *testing.T) {
+	// changing has the daily question find a new script, a second after the answer to sig.
+	changing := func(t *testing.T, w *solverWorld, sig string) {
+		t.Helper()
+		time.Sleep(24 * time.Hour)
+		w.youTubeChanges(VariantMain)
+		w.wantSig(t, "from the old script", sig)
+		time.Sleep(time.Minute)
+		w.wantDid(t, "after the question", "prepare", "port main#1", "port main#2")
+	}
+	runInPatternWorld(t, "it is being learned when the script changes", func(t *testing.T, w *solverWorld) {
+		w.wantN(t, "at first", "port main#1")
+		w.failing(func(n solverNote) error {
+			switch n.doing {
+			case "recheck":
+				time.Sleep(time.Second)
+			case "probe":
+				time.Sleep(2 * time.Second)
+			}
+			return nil
+		})
+		changing(t, w, solverSigA)
+		w.wantPattern(t, "after the change", solverSigB, false)
+		w.wantSig(t, "from the new script", solverSigA)
+		w.wantPattern(t, "from the new script", solverSigB, true)
+	})
+	runInPatternWorld(t, "it could not be learned from the old one", func(t *testing.T, w *solverWorld) {
+		w.failing(func(n solverNote) error {
+			if n.doing == "probe" && n.what == "port main#1" {
+				return wire.NewError(wire.KindScript, "no solutions")
+			}
+			return nil
+		})
+		w.wantSig(t, "at first", solverSigA)
+		changing(t, w, solverSigA)
+		w.wantSig(t, "from the new script", solverSigA)
+		w.wantDid(t, "in the end", "probe", "port main#1", "port main#2")
+		w.wantPattern(t, "from the new script", solverSigB, true)
+	})
+}
+
 // An answer to somebody who has gone helps nobody, and the end of its time is what a
 // caller has to hear.
 func TestAnEndedCallerGetsNoPattern(t *testing.T) {

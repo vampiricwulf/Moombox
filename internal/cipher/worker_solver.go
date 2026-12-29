@@ -852,7 +852,14 @@ func (s *WorkerSolver) learn(ctx context.Context, one *oneSolve, answer string) 
 			spec = append(spec, int(r))
 		}
 		if got, ok := applySigSpec(in, spec); ok && got == answer {
-			s.files.putSigSpec(p.id, len(in), spec)
+			// A pattern does not say which script it is from. One of an old script would
+			// stay beside the new one.
+			s.mu.Lock()
+			current := one.by.edition == p.slots[one.by.way.variant()].edition
+			s.mu.Unlock()
+			if current {
+				s.files.putSigSpec(p.id, len(in), spec)
+			}
 			again = true // when it is dropped
 		}
 	case ctx.Err() != nil, noWorker(err) != nil, workerKind(err) == wire.KindNotLoaded:
@@ -1016,7 +1023,8 @@ func (p *solverPlayer) stayWith(w solveWay) (other string) {
 }
 
 // newScript forgets everything about the script with this digest, because YouTube has
-// replaced it. The port has the first try with the new one.
+// replaced it. The port has the first try with the new one, and patterns that could not be
+// learned can be learned from it.
 func (p *solverPlayer) newScript(variant, replaced string) {
 	port, ejs := solveWayOf(wire.ByPort, variant), solveWayOf(wire.ByEjs, variant)
 	slot := p.slots[variant]
@@ -1024,6 +1032,7 @@ func (p *solverPlayer) newScript(variant, replaced string) {
 	slot.edition++
 	p.refused[port], p.refused[ejs] = nil, nil
 	p.first = min(p.first, port)
+	clear(p.noPattern)
 }
 
 // playerSlot is the place for the compiled form of one script. There is one of it at any
