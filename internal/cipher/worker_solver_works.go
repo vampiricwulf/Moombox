@@ -59,8 +59,10 @@ func (s *WorkerSolver) joinWay(p *solverPlayer, w solveWay, file *CompiledPlayer
 	return s.join(p, w.String(), func(*solverWork) error { return s.loadOrPrepare(p, w, file) })
 }
 
+// joinRecheck is the question to YouTube whether it still has the script that c is made
+// of. Each of a player's two scripts has its own.
 func (s *WorkerSolver) joinRecheck(p *solverPlayer, c *loadedPlayer) *solverWork {
-	return s.join(p, "recheck", func(*solverWork) error { return s.recheck(p, c) })
+	return s.join(p, "recheck "+c.way.variant(), func(*solverWork) error { return s.recheck(p, c) })
 }
 
 // joinPreparation is the work that has a script prepared, by the port or by ejs. What
@@ -315,15 +317,21 @@ func (s *WorkerSolver) refuse(p *solverPlayer, f *wayFailed, body PlayerBody) er
 // it is not, the port gets the new one at once, whether or not somebody waits for it.
 func (s *WorkerSolver) recheck(p *solverPlayer, c *loadedPlayer) error {
 	variant := c.way.variant()
+	answered := false
+	defer func() { // also when the question ends with a panic
+		if !answered {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			p.unreachable = wallClock()
+		}
+	}()
 	changed, err := s.files.Recheck(context.Background(), p.id, variant, c.body)
 	now := wallClock()
 	if err != nil {
 		s.logger.Debug("cipher: YouTube could not be asked whether a player's script has changed", "playerID", p.id, "script", variant)
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		p.unreachable = now
 		return nil
 	}
+	answered = true
 	s.logger.Debug("cipher: asked YouTube whether a player's script has changed", "playerID", p.id, "script", variant, "changed", changed)
 	slot := p.slots[variant]
 	s.mu.Lock()
@@ -332,7 +340,7 @@ func (s *WorkerSolver) recheck(p *solverPlayer, c *loadedPlayer) error {
 	case changed && !old:
 		p.scriptIs(variant, anotherScript, now)
 	case !old:
-		slot.checked = now
+		slot.checked, slot.doubted = now, false
 	}
 	if changed {
 		s.joinWay(p, solveWayOf(wire.ByPort, variant), nil)

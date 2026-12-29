@@ -198,6 +198,18 @@ func (w *solverWorld) youTubeHas(variant string, number int) {
 	w.scripts[variant] = number
 }
 
+// clockGoesBack sets the computer's clock back. That of a bubble cannot be set. But for the
+// solver it is the same when what it remembers of its scripts has happened later.
+func (w *solverWorld) clockGoesBack(by time.Duration) {
+	w.solver.mu.Lock()
+	defer w.solver.mu.Unlock()
+	for _, p := range w.solver.players {
+		for _, slot := range p.slots {
+			slot.checked = slot.checked.Add(by)
+		}
+	}
+}
+
 // failing says what goes wrong from now on.
 func (w *solverWorld) failing(fails func(n solverNote) error) {
 	w.mu.Lock()
@@ -1481,6 +1493,29 @@ func TestTheFilesSeeANewScript(t *testing.T) {
 		if got := w.file(t, VariantMain).Checked; !got.Equal(confirmed) {
 			t.Errorf("the old file counts as confirmed at %v, want %v as before", got, confirmed)
 		}
+	})
+	runInSolverWorld(t, "and another server's word about the old one comes late", func(t *testing.T, w *solverWorld) {
+		w.wantN(t, "at first", "port main#1")
+		time.Sleep(24 * time.Hour)
+		w.failing(func(n solverNote) error {
+			if n.doing == "recheck" {
+				time.Sleep(3 * time.Minute)
+				w.youTubeHas(VariantMain, 1) // is what this server says
+			}
+			return nil
+		})
+		w.wantN(t, "a day later", "port main#1") // and it is asked
+		w.youTubeHas(VariantMain, 2)
+		w.somebodyFetches()
+		w.wantN(t, "with a new script", "port main#2")
+		time.Sleep(150 * time.Second)
+		w.linkRefused()
+		time.Sleep(31 * time.Second)
+		w.youTubeHas(VariantMain, 2)
+		w.failing(nil)
+		w.forget()
+		w.wantN(t, "after a refused link", "port main#2")
+		w.wantDid(t, "after a refused link", "recheck", "main") // it was not about the new one
 	})
 	runInSolverWorld(t, "in the solver's own fetch", func(t *testing.T, w *solverWorld) {
 		const odd = "anOddChallenge16"
