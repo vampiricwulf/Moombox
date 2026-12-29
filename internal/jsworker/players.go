@@ -70,8 +70,8 @@ func prepareWithEjs(ctx context.Context, js string) (string, error) {
 // body of a function, as in ejs, and leaves two solvers in _result, n and sig.
 // Here they end up in the global variable __solvers.
 //
-// Moombox keeps the code on disk. After a change to the text around the player,
-// code from before it must not be used any more.
+// Moombox keeps the code on disk. When the text around the player changes,
+// wire.PlayerFormat has to change too, or code from before would still be used.
 func compilePlayer(prepared string) ([]byte, error) {
 	// With an opening parenthesis instead of the ! the engine would read everything
 	// up to the closing one twice.

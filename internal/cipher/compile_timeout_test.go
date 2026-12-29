@@ -285,9 +285,8 @@ func TestGetSolversRefusesAPlayerThePortCannotPrepare(t *testing.T) {
 // refusal (R3-9), or a timed-out compile is run again for the full bound.
 // A body that then replaces the cached one still ends it.
 //
-// Mutants: PlayerJS unrefusing on Changed (the refusal ends after the cold
-// fetch); Replaced set on a cold fetch (the same); Replaced never set (the
-// refusal outlives the real change).
+// Mutants: onChange hearing of a body that comes again (the refusal ends after
+// the cold fetch), or of none (it outlives the real change).
 func TestRefusalOutlivesAColdRefetchOfTheSameBody(t *testing.T) {
 	const playerID = "eeee5555"
 	playerURL := playerURLForID(playerID)

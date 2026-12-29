@@ -16,9 +16,9 @@ const (
 	// Moombox on the same database.
 	Arg = "-js-worker"
 
-	// Protocol has to change when the messages do, and when jsengine.Version does:
-	// Moombox keeps compiled players on disk and hands them to whatever worker is
-	// there.
+	// Protocol has to change when the messages do, and when jsengine.Version or
+	// PlayerFormat does: Moombox keeps compiled players on disk and hands them to
+	// whatever worker is there.
 	Protocol = "1"
 
 	// ExitOtherRelease is the exit code of a worker that was asked for another

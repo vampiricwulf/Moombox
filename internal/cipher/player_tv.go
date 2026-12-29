@@ -17,7 +17,8 @@ type TVPlayerSource interface {
 // TVPlayerJS satisfies TVPlayerSource. It does not go through the resolver's
 // player cache: see fetchTVPlayerJS.
 func (s *GojaResolver) TVPlayerJS(ctx context.Context, playerID string) (string, error) {
-	return fetchTVPlayerJS(ctx, playerID)
+	body, err := fetchTVPlayerJS(ctx, playerID)
+	return body.JS, err
 }
 
 // fetchTVPlayerJS downloads the tv body of a player and hands it back. It
@@ -31,19 +32,14 @@ func (s *GojaResolver) TVPlayerJS(ctx context.Context, playerID string) (string,
 // player that needs it.
 //
 // The GET is fetchPlayerBody's.
-func fetchTVPlayerJS(ctx context.Context, playerID string) (string, error) {
-	// The tv body of the player's own family: tv_tcl for a `tcl` player.
-	bare, tcl := splitPlayerID(playerID)
-	tvURL := playerVariantURL(bare, tvVariantPath)
-	if tcl {
-		tvURL = playerVariantURL(bare, tvTCLVariantPath)
-	}
+func fetchTVPlayerJS(ctx context.Context, playerID string) (PlayerBody, error) {
+	tvURL := variantURL(playerID, VariantTV)
 	// A player id that is not one (PlayerIDFromURL's hash of a URL it could
 	// not read) names no tv file.
-	if PlayerIDOf(tvURL) != bare {
-		return "", fmt.Errorf("%w: %q is not a player id, so it has no tv variant", ErrPlayerJSFetch, playerID)
+	if bare, _ := splitPlayerID(playerID); PlayerIDOf(tvURL) != bare {
+		return PlayerBody{}, fmt.Errorf("%w: %q is not a player id, so it has no tv variant", ErrPlayerJSFetch, playerID)
 	}
-	return fetchPlayerBody(ctx, tvURL)
+	return fetchPlayerBody(ctx, tvURL, "")
 }
 
 // Compile-time check: GojaResolver can yield the tv body.
