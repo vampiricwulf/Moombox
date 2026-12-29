@@ -88,8 +88,8 @@ from the Docker host only.
 
 From a checkout of the repository, `docker build -t moombox .` (or
 `docker build --platform linux/arm64 -t moombox:arm64 .`) builds the same image,
-helper bundle and all, with no local Go or Node.js toolchain. In the compose
-file, comment out `image:` and uncomment `build: .`.
+with no local Go toolchain. In the compose file, comment out `image:` and
+uncomment `build: .`.
 
 ## The seeded configuration
 
@@ -114,8 +114,6 @@ cookie_file = "/data/cookies.txt"
 auto_check_updates = false
 
 [memory]
-
-[bgutils]
 
 [connectivity]
 ```
@@ -167,7 +165,7 @@ container):
 | `/data/staging/` | Downloads in progress. |
 | `/data/cookies.txt` | Your cookie file. |
 | `/data/browser-profile/` | Optional Firefox profile to import cookies from. |
-| `/data/.cache/Moombox/sidecar/` | The BotGuard helper's runtime, unpacked once and reused across container recreations. |
+| `/data/.cache/Moombox/players/` | YouTube player scripts that Moombox has prepared (a few MB), so that a recreated container finds them again. Those unused for 7 days are deleted. |
 
 To keep finished downloads on a bigger disk, add a second mount over the
 output directory:
@@ -206,7 +204,7 @@ user:
 |---|---|---|
 | `TZ` | unset (UTC) | Time zone for `${start_date}` / `${start_time}` in new file names and for log timestamps, for example `TZ=America/Los_Angeles`. Existing archives are not renamed. |
 | `MOOMBOX_NO_TUI` | `1` | Keeps Moombox headless even if the container has a terminal. Leave it set. |
-| `HOME` | `/data` | Keeps the helper's cache on the volume. |
+| `HOME` | `/data` | Keeps the prepared YouTube players on the volume. |
 | `MOOMBOX_CONFIG` | `/data/config.toml` | Where the entrypoint looks for (and seeds) the configuration, and the `-config` it starts Moombox with. `README-docker.txt` goes in the same folder. |
 
 The general variables in [Command line → Environment variables](../reference/cli.md#environment-variables)

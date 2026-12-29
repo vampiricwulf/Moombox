@@ -91,10 +91,9 @@ The dashboard and the TUI show the same sections:
 | Downloader | Downloader | [Downloader](downloader.md) |
 | Cookies | Cookies | [Cookies](cookies.md) |
 | Disk | Disk | [Disk, memory and connectivity](disk-memory-connectivity.md) |
-| Updates | Updates | [Updates, BotGuard and Twitch](updates-bgutils-twitch.md) |
+| Updates | Updates | [Updates and Twitch](updates-bgutils-twitch.md) |
 | System | — | Only the **Restart Moombox** button. In the TUI, restart with ++r++ ++p++. |
-| BotGuard | BotGuard Sidecar | [Updates, BotGuard and Twitch](updates-bgutils-twitch.md) |
-| Twitch | Twitch | [Updates, BotGuard and Twitch](updates-bgutils-twitch.md) |
+| Twitch | Twitch | [Updates and Twitch](updates-bgutils-twitch.md) |
 | Memory | Memory | [Disk, memory and connectivity](disk-memory-connectivity.md) |
 | Channels | Channels | [Channels](channels.md) (and the guide, [Channels and monitoring](../guide/channels.md)) |
 | Integrations | Integrations | [Notifications](notifications.md) |
@@ -139,8 +138,6 @@ These settings are read only when Moombox starts, so a change needs a restart:
 | Logs | `log_max_file_size`, `log_max_files` |
 | Cookies | `cookie_file`, `browser_profile_dir`, `refresh_interval`, and the refresh timer half of `auto_enabled` |
 | Connectivity | `probe_targets` |
-| Memory | `sidecar_hard_limit_mb` |
-| BotGuard | `use_sidecar` |
 | Twitch | `client_id` |
 
 Both UIs mark these fields:
@@ -148,10 +145,10 @@ Both UIs mark these fields:
 - The dashboard puts a **Restart** badge on them, and after a save that
   changed one it shows a **Restart Required** prompt: *Some settings require
   a restart to take effect (port, network access, HTTPS/TLS, connectivity
-  probe targets, database path, log settings, cookie settings, sidecar
-  settings, Twitch Client-ID). Restart Moombox now?* The list is always the
-  same; it names the kinds of setting that need a restart, not only the ones
-  you changed. Answering **Restart** restarts Moombox in place; in-progress
+  probe targets, database path, log settings, cookie settings, Twitch
+  Client-ID). Restart Moombox now?* The list is always the same; it names the
+  kinds of setting that need a restart, not only the ones you changed.
+  Answering **Restart** restarts Moombox in place; in-progress
   downloads are saved on shutdown and resume on startup. Only values you
   saved from this page count, and only when they differ from what the form
   showed when it was loaded.
@@ -246,11 +243,11 @@ at once, and the launcher does not restart it.
 
 !!! tip "Check what was actually loaded"
     After a hand edit, read the first few log lines (the dashboard's **Logs**
-    tab, filtered to **Warn**, or `moombox.log`). Every replaced value and
-    every retired key is listed there. A **misspelled or unknown key is not
-    reported**: Moombox silently ignores it, and the next save drops it from
-    the file. If a hand edit seems to have no effect, check the key's spelling
-    and the `[section]` it sits under against the section pages.
+    tab, filtered to **Warn**, or `moombox.log`). Every replaced value, every
+    [retired key](#retired-keys) and every misspelled or unknown key is listed
+    there. Moombox ignores a key it does not know, and the next save drops it
+    from the file. If a hand edit seems to have no effect, check the key's
+    spelling and the `[section]` it sits under against the section pages.
 
 ## Durations
 
@@ -327,26 +324,30 @@ time Moombox saves it.
 
 ### New sections are added for you
 
-When the file has no `[memory]`, `[bgutils]` or `[connectivity]` section
-(a file from before they existed), Moombox fills them with defaults and saves
-the file once at startup, logging *Auto-persisted new config sections to
-disk*. That way the current values show up in both UIs. Any other missing key
-simply takes its default.
+When the file has no `[memory]` or `[connectivity]` section (a file from
+before they existed), Moombox fills them with defaults and saves the file once
+at startup, logging *Auto-persisted new config sections to disk*. That way the
+current values show up in both UIs. Any other missing key simply takes its
+default.
 
 ### Retired keys
 
-`downloader.po_token` and `downloader.visitor_data` are no longer used. They
-were accepted as a manual proof-of-origin token override, but PO tokens are
-now minted per session by the BotGuard sidecar
-([`bgutils.use_sidecar`](updates-bgutils-twitch.md#bgutilsuse_sidecar)), and
-a pasted token would expire within hours anyway. If your file still has them,
-Moombox ignores them, logs
+Some keys of older versions are no longer used:
+
+| Key | What it was, and why it is gone |
+|---|---|
+| `bgutils.use_sidecar` | Switched the old helper for YouTube's PO tokens and signatures on or off. The [YouTube helper](../guide/youtube.md#po-tokens-and-the-youtube-helper) runs only while it is needed, so switching it off would save nothing. If you had this at `false`, Moombox makes PO tokens again, and that costs no memory between downloads. |
+| `memory.sidecar_soft_limit_mb`, `memory.sidecar_hard_limit_mb` | Limited the memory of the old helper, which ran all the time. The YouTube helper has fixed limits and ends by itself. |
+| `downloader.po_token`, `downloader.visitor_data` | Were accepted as a manual PO token override. Moombox makes the tokens itself, and a pasted one would expire within hours. |
+
+You do not have to do anything about them. If your file still has one, Moombox
+ignores it, logs
 
 ```text
 Config key is no longer used and is ignored — the next save removes it from the file key=downloader.po_token
 ```
 
-and drops them at the next save. You can delete the lines yourself (with
+and drops it at the next save. You can also delete the lines yourself (with
 Moombox stopped).
 
 ### Keys Moombox writes itself
@@ -373,7 +374,7 @@ alone:
 | [Downloader](downloader.md) | `[downloader]`: file naming, quality, concurrency, memory for reordering, chat, stall and interruption timeouts |
 | [Cookies](cookies.md) | `[cookies]`: cookie file, browser login and refresh, profile import, status-bar platforms, Windows DPAPI fallback |
 | [Disk, memory and connectivity](disk-memory-connectivity.md) | `[disk]`, `[memory]`, `[connectivity]` |
-| [Updates, BotGuard and Twitch](updates-bgutils-twitch.md) | `[updates]`, `[bgutils]`, `[twitch]` |
+| [Updates and Twitch](updates-bgutils-twitch.md) | `[updates]`, `[twitch]` |
 | [Channels](channels.md) | `[[channels]]`: one block per monitored channel, with per-channel overrides |
 | [Notifications](notifications.md) | `[[notifications]]`: Discord webhooks |
 
@@ -455,13 +456,8 @@ disk_critical_percent = 95      # above the warning; backlog waits from here
 auto_check_updates = true       # on startup and every 24 hours
 # last_run_version, last_failure_marker_seen, skipped_version: written by Moombox
 
-[bgutils]
-use_sidecar = true              # BotGuard sidecar for PO tokens and signatures
-
 [memory]
 go_soft_limit_mb = 256          # 0 disables
-sidecar_soft_limit_mb = 200     # one GC, then a restart when idle; 0 disables
-sidecar_hard_limit_mb = 512     # 0 = V8's own default
 
 [connectivity]
 probe_targets = ["1.1.1.1:443", "8.8.8.8:443", "9.9.9.9:443"]

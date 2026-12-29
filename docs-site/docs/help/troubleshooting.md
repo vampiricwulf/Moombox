@@ -76,9 +76,8 @@ go tool pprof -inuse_space -base heap-t0.pprof heap-t1.pprof
     Docker with a copy of your configuration.
 
 At `DEBUG` level Moombox also logs a memory line every two minutes
-(`[Memory] Sys: … Heap: …`, including the BotGuard sidecar's memory when it
-runs). The memory caps themselves are on
-[Disk, memory and connectivity](../configuration/disk-memory-connectivity.md).
+(`[Memory] Sys: … Heap: …`). The memory limit itself is on
+[Disk, memory and connectivity](../configuration/disk-memory-connectivity.md#memory).
 
 ## Moombox will not start
 
@@ -437,38 +436,45 @@ downloader.segment_workers N is high — a large simultaneous fan-out to YouTube
 Lower [`downloader.segment_workers`](../configuration/downloader.md#downloadersegment_workers)
 (default 12).
 
-### BotGuard sidecar down
+### YouTube tokens or signatures are failing
 
-The TUI's status bar shows **SIDECAR DOWN** (or **POT**) in red, and a
-*BotGuard Sidecar Down* notification arrives after a minute: *The BotGuard
-sidecar has been unhealthy for over 60 s — PO-token minting is unavailable,
-and signatures are left to the in-process goja solver, until it returns*. Moombox keeps
-restarting it and keeps recording on formats that need no token, so some
-qualities may be missing. *BotGuard Sidecar Restored* follows when it is back.
+The dashboard's status bar shows **YouTube tokens failing**, **YouTube
+signatures failing** or, for both, **YouTube helper failing**. The TUI's shows
+`TOKENS FAILING`, `SIGS FAILING` or `HELPER DOWN` in red (`POT`, `SIG` or `YT`
+on a narrow terminal). You also get a notification: *YouTube Tokens Failing*,
+*YouTube Signatures Failing* or *YouTube Helper Failing*.
 
-If it never starts:
+Moombox has then failed three times in a row to make the PO tokens YouTube
+asks for, or to solve YouTube's signatures. It keeps recording on formats that
+need neither, so some qualities may be missing. It also checks again by
+itself, every 5 minutes and, after the first hour, every 30 minutes, and takes
+the warning back when it works again.
 
-- On Linux it needs **glibc**; on Alpine and other musl systems it cannot run.
-  Use a glibc distribution or the Docker image.
-- It unpacks roughly 115 to 150 MB, depending on platform, into your cache
-  folder on first start (`%LOCALAPPDATA%\Moombox\sidecar` or
-  `~/.cache/Moombox/sidecar`), and later keeps the YouTube players it prepares
-  there too. A full or read-only cache folder stops it.
-- If it is killed for memory, raise
-  [`memory.sidecar_hard_limit_mb`](../configuration/disk-memory-connectivity.md#memorysidecar_hard_limit_mb)
-  (restart required).
-- Make sure [`bgutils.use_sidecar`](../configuration/updates-bgutils-twitch.md#bgutilsuse_sidecar)
-  is on.
+If the warning stays:
 
-See [YouTube → PO tokens](../guide/youtube.md).
+- **Read the reason first.** It is in the hover text of the dashboard's
+  warning, in the notification under **Reason**, and in the log.
+- **Signatures fail:** most likely YouTube has published a player version that
+  Moombox cannot read yet. Check for an update; fixes for this arrive as
+  releases (see [Updating](../getting-started/updating.md)).
+- **Tokens fail:** check that this machine reaches YouTube, through your
+  [proxy](../configuration/network.md#outbound-proxy) if you use one. If it
+  does and the warning lasts for more than a day, check for an update.
+- **Both fail:** usually the YouTube helper, one more copy of the Moombox
+  program, cannot start. If you replaced the program file while Moombox was
+  running, restart Moombox. Otherwise look for what stops it, such as security
+  software that blocks the program, or too little free memory.
+
+More on this in
+[YouTube](../guide/youtube.md#when-tokens-or-signatures-fail).
 
 ### A recording starts at the live edge, or has gaps
 
 Recording from the first second needs PO tokens and solved player challenges.
-When those are unavailable (sidecar down, a new YouTube player version),
-Moombox records the live HLS playlist instead, which starts near the live
-edge. The same happens for a broadcast that has been running longer than
-YouTube keeps from its start; the job log says why. Check for a
+When Moombox [cannot get those](#youtube-tokens-or-signatures-are-failing), it
+records the live HLS playlist instead, which starts near the live edge. The
+same happens for a broadcast that has been running longer than YouTube keeps
+from its start; the job log says why. Check for a
 Moombox update. For interruptions, quality changes and set-aside recordings
 after a restart, see [YouTube](../guide/youtube.md). On Twitch, ad breaks and
 expired segments are covered in [Twitch](../guide/twitch.md).
@@ -567,6 +573,19 @@ while it is muxed the staged parts and the finished file exist side by side,
 so leave room for about twice your largest recording. See
 [Storage and files](../guide/storage.md).
 
+### The `Moombox/sidecar` folder is still there
+
+Versions up to 2.10.4 unpacked Node.js into your cache folder, 110 to 150 MB:
+`%LOCALAPPDATA%\Moombox\sidecar` on Windows, `~/.cache/Moombox/sidecar` on
+Linux (or under `$XDG_CACHE_HOME`), `/data/.cache/Moombox/sidecar` in the
+Docker image. Newer versions do not use it, and delete it once they have
+started properly. They look only in the cache folder of the account they run
+under, so one that Moombox left under another account stays.
+
+You can delete the folder yourself. Take only `sidecar`: the `Moombox` folder
+around it also holds the prepared YouTube players and, on Windows, the lock
+file of the running Moombox.
+
 ## Internet outages
 
 When Moombox loses the internet it logs *Internet connectivity lost*, pauses
@@ -603,12 +622,9 @@ See [Notifications](../guide/notifications.md).
   [`memory.go_soft_limit_mb`](../configuration/disk-memory-connectivity.md#memorygo_soft_limit_mb)
   (256 MB): above it the garbage collector works harder, but nothing is
   killed.
-- The BotGuard sidecar settles around 150 MB and can spike to 400–500 MB.
-  Above
-  [`memory.sidecar_soft_limit_mb`](../configuration/disk-memory-connectivity.md#memorysidecar_soft_limit_mb)
-  (200 MB) Moombox asks it for one garbage collection, and restarts it if it
-  stays above that for about 10 minutes while nothing is recording. Cached
-  players leave its memory after 15 minutes unused.
+- The [YouTube helper](../guide/youtube.md#po-tokens-and-the-youtube-helper),
+  which shows up as one more `moombox` process, takes memory only while it
+  runs. It ends about 30 seconds after its last task and gives all of it back.
 - Each download may hold out-of-order segments in memory while one segment
   is retried, up to
   [`reorder_buffer_mb`](../configuration/downloader.md#downloaderreorder_buffer_mb)

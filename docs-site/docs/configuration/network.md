@@ -497,12 +497,12 @@ variables instead.
 - Lowercase spellings (`https_proxy`, …) work too; `ALL_PROXY` is not read.
   A value without a scheme, such as `proxy.corp:3128`, is read as `http://`.
 
-The BotGuard helper (the sidecar that mints PO tokens) is given the same HTTPS
-proxy and `NO_PROXY`, so its tokens come from the same address as the
-downloads that use them. It cannot use a `socks5://` proxy: with one, the
-helper connects directly and the log says so. Behind a proxy that intercepts
-TLS, also point `NODE_EXTRA_CA_CERTS` at the proxy's CA certificate, because
-the helper does not read the system certificate store.
+The requests for YouTube's
+[PO tokens](../guide/youtube.md#po-tokens-and-the-youtube-helper) go through
+the proxy too, so tokens come from the same address as the downloads that use
+them. YouTube refuses them otherwise. Behind a proxy that intercepts TLS, put
+the proxy's CA certificate into the system's certificate store, which Moombox
+uses for all its requests.
 
 Set the variables in the environment Moombox starts from: your shell or
 service unit on Linux, the user or system environment variables on Windows,

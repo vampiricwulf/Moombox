@@ -98,7 +98,7 @@ nav:
       - Downloader: configuration/downloader.md
       - Cookies: configuration/cookies.md
       - Disk, memory and connectivity: configuration/disk-memory-connectivity.md
-      - Updates, sidecar and Twitch: configuration/updates-bgutils-twitch.md
+      - Updates and Twitch: configuration/updates-bgutils-twitch.md
       - Channels: configuration/channels.md
       - Notifications: configuration/notifications.md
   - Reference:

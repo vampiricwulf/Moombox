@@ -183,6 +183,42 @@ the version it started with until you fully stop and start Moombox. Everything
 works meanwhile, and the log says so at INFO level. Improvements to the
 launcher itself take effect after the next full restart.
 
+## Coming from 2.10.4 or earlier
+
+Up to 2.10.4, Moombox contained a complete Node.js, which ran all the time to
+deal with YouTube's scripts. Newer versions have none. They run the scripts in
+the [YouTube helper](../guide/youtube.md#po-tokens-and-the-youtube-helper), one
+more copy of Moombox that lives only while it works. Update as usual; there is
+nothing to prepare. This is what you will notice:
+
+- **Moombox is smaller.** On Windows the program file is about 50 MB instead
+  of 84, and Moombox takes less memory while nothing is downloading.
+- **One more `moombox` process shows up for moments.** That is the YouTube
+  helper, and normal. It ends by itself about 30 seconds after its last task.
+- **The old files go.** Node.js was unpacked into your cache folder
+  (`Moombox/sidecar`, 110 to 150 MB). The new version deletes that folder once
+  it has started properly. If you go back to an older version, that one
+  unpacks it again. See also
+  [Troubleshooting](../help/troubleshooting.md#the-moomboxsidecar-folder-is-still-there).
+- **Three settings are gone:** `bgutils.use_sidecar`,
+  `memory.sidecar_soft_limit_mb` and `memory.sidecar_hard_limit_mb`. A
+  `config.toml` that still has them loads all the same (see
+  [Retired keys](../configuration/index.md#retired-keys)).
+- **If you had set `use_sidecar = false`,** Moombox makes YouTube's PO tokens
+  again. That no longer costs memory between downloads.
+- **The warnings say what fails.** The one alert about the sidecar has become
+  three: *YouTube Tokens Failing*, *YouTube Signatures Failing* and, for both,
+  *YouTube Helper Failing*. The events of the notifications are still called
+  `sidecar_down` and `sidecar_restored`, so your filters and mentions go on
+  working.
+- **Behind a proxy:** requests for PO tokens now go the same way as all
+  others, through a `socks5://` proxy too. `NODE_EXTRA_CA_CERTS` has no effect
+  any more. See [Outbound proxy](../configuration/network.md#outbound-proxy).
+- **On Linux,** Moombox no longer needs glibc. Only Node.js did.
+- **If you read `GET /api/status`:** it has `youtubeHelper` instead of
+  `botguardSidecar`. See the
+  [API reference](../reference/api.md#status-monitors-and-logs).
+
 ## Skipping a release
 
 Select **Skip this version** in the dashboard dialog, or press ++s++ in the

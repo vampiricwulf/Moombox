@@ -134,6 +134,12 @@ An allowlist: when set, the target receives only these events. When absent
 The [Notifications guide](../guide/notifications.md) describes what
 triggers each one.
 
+`sidecar_down` and `sidecar_restored` are the events of the
+[YouTube helper](../guide/youtube.md#when-tokens-or-signatures-fail): YouTube's
+tokens or signatures keep failing, and work again. The dashboard's chips call
+them **YouTube Helper Failing** and **YouTube Helper Working Again**; in this
+file and in the terminal UI they have the plain names.
+
 Some events are **covered by an older or broader name**, so you do not need
 to list both:
 

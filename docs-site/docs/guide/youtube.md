@@ -131,7 +131,7 @@ reasons are:
 | the stream's start was already gone from YouTube's ~120 h window | YouTube had already dropped the opening. |
 | every DASH format of a kind the job needs was DRM-protected | Only DRM-protected video or audio was on offer. |
 | every DASH format of a kind the job needs was DRM-protected, and a post-live stream's HLS holds only its last ~2 h | The same, for a broadcast that had just ended: YouTube's HLS copy of a post-live stream covers only its last two hours or so. |
-| no GVS token could be minted for the from-start formats (missing_pot) | The from-start formats need a PO token and none could be made (see [PO tokens](#po-tokens-and-the-botguard-sidecar)). |
+| no GVS token could be minted for the from-start formats (missing_pot) | The from-start formats need a PO token and none could be made (see [PO tokens](#po-tokens-and-the-youtube-helper)). |
 | the player's JS challenges could not be solved and no split pair that needs none was left | See [Signature and n-parameter challenges](#signature-and-n-parameter-challenges). |
 
 Such a recording starts wherever the capture joined, often far into the
@@ -379,88 +379,74 @@ encrypted, or a live playlist turns encrypted mid-stream — the job ends in
 No cookie, retry, Reinitialize or quality change helps; Moombox does not
 decrypt DRM.
 
-## PO tokens and the BotGuard sidecar
+## PO tokens and the YouTube helper
 
 YouTube increasingly asks the web player to prove it is a real browser. The
 proof is a **PO token** ("proof of origin"), produced by Google's BotGuard
 challenge, and YouTube requires it on the video-stream URLs of many formats.
 A request without one is refused.
 
-Moombox produces real PO tokens with a small helper process, the **BotGuard
-sidecar**: a Node.js runtime bundled inside the Moombox binary, running
-Google's BotGuard script in a simulated browser page. You do not install
-anything; it is on by default
-([`bgutils.use_sidecar`](../configuration/updates-bgutils-twitch.md#bgutilsuse_sidecar)).
+Moombox makes real PO tokens by itself. For that, and to answer YouTube's
+[player challenges](#signature-and-n-parameter-challenges), it has to run
+scripts that YouTube sends. They run in the **YouTube helper**: one more copy
+of Moombox, which starts when there is something to run and ends by itself
+about 30 seconds after its last task. There is nothing to install, to switch
+on or to set.
 
-- **First start.** The sidecar's files are unpacked from the Moombox binary
-  into your cache folder the first time it runs — `%LOCALAPPDATA%\Moombox\sidecar`
-  on Windows, `~/.cache/Moombox/sidecar` on Linux (or under
-  `$XDG_CACHE_HOME`; `/data/.cache/Moombox/sidecar` in the Docker image).
-  The log then says *BotGuard sidecar ready*. Startup has up to 60 seconds.
-- **Network.** The sidecar goes through the same HTTPS proxy as Moombox (the
-  one set by the `HTTPS_PROXY` / `NO_PROXY` environment variables), so its
+- **In the task manager** you see one more `moombox` process while the helper
+  works. That is normal. It also appears about a minute after every start,
+  when Moombox tries out tokens and signatures once, so that a problem shows
+  before the next stream and not during it.
+- **Memory.** The helper takes memory only while it runs. Between downloads it
+  is gone.
+- **Closed off.** YouTube's scripts run in the helper and nowhere else. It
+  opens no files and no network connections: Moombox fetches what the scripts
+  need and hands it over.
+- **Network.** The requests for tokens therefore go through the same
+  [proxy](../configuration/network.md#outbound-proxy) as everything else, so
   tokens come from the same address as the downloads.
 - **Caching.** A token is reused for up to six hours for the same video
-  binding, so the sidecar is asked rarely.
-- **Signatures.** The sidecar also solves YouTube's player challenges (next
-  section).
+  binding, so the helper is needed rarely.
 - **The token endpoint.** The same tokens can be handed to yt-dlp; see
   [yt-dlp plugin](ytdlp-plugin.md).
 
-### Memory limits
+### When tokens or signatures fail
 
-The sidecar typically settles around 150 MB and can briefly reach 400–500 MB
-while solving a BotGuard challenge. Two settings bound it:
+A single failure is no warning yet. Moombox tries again by itself after 30
+seconds, and once more a minute later. If both tries fail too, about a minute
+and a half after the first failure, a warning appears in both UIs and a
+notification is sent:
 
-- [`memory.sidecar_soft_limit_mb`](../configuration/disk-memory-connectivity.md#memorysidecar_soft_limit_mb)
-  (default 200) — when Moombox's periodic check (about every two minutes)
-  finds the sidecar above this, it asks it to free memory once; the log says
-  *sidecar soft limit hit; ran GC*. If it stays above for about 10 minutes
-  while nothing is live, downloading or muxing, Moombox restarts the sidecar
-  (at most every 6 hours).
-- [`memory.sidecar_hard_limit_mb`](../configuration/disk-memory-connectivity.md#memorysidecar_hard_limit_mb)
-  (default 512) — the sidecar's hard heap ceiling. Reaching it kills the
-  sidecar, which Moombox then restarts. Moombox also restarts it, between
-  requests, once its heap reaches 80% of this limit. Keep it comfortably above the soft
-  limit.
+| What fails | Dashboard | Terminal UI (narrow) | Notification | What suffers |
+|---|---|---|---|---|
+| PO tokens | **YouTube tokens failing** | `TOKENS FAILING` (`POT`) | *YouTube Tokens Failing* | Some YouTube downloads, such as members-only and age-restricted videos, may fail. |
+| Signatures, `n` included | **YouTube signatures failing** | `SIGS FAILING` (`SIG`) | *YouTube Signatures Failing* | Most YouTube downloads may fail or use lower quality. |
+| Both | **YouTube helper failing** | `HELPER DOWN` (`YT`) | *YouTube Helper Failing* | Most YouTube downloads may fail or use lower quality. |
 
-### When the sidecar is down
-
-If the sidecar dies or fails to start, Moombox restarts it after 5 seconds,
-then 15 seconds, then 1 minute, then every 5 minutes until it comes back.
-While it is down:
-
-- the terminal UI's status bar shows **SIDECAR DOWN** in red (**POT** on a
-  narrow terminal), and the dashboard's status bar shows **PO tokens:
-  sidecar down**;
-- a *BotGuard Sidecar Down* notification is sent (event **Sidecar Down**,
-  which pings your mention by default), and *BotGuard Sidecar Restored* when
-  it is back (event **Sidecar Restored**, no ping);
-- no new PO tokens can be minted, and signatures are solved in-process
-  (the scrambling patterns learned while the sidecar ran first, then
-  Moombox's own copy of the sidecar's solver), after a minute's wait for the
-  sidecar to come back.
+- **The reason** is in the hover text of the dashboard's warning, in the
+  notification (field **Reason**) and in the log.
+- **Moombox checks again by itself**, every 5 minutes and, after the first
+  hour, every 30 minutes. The dashboard's hover text says when the next check
+  is due. As soon as one succeeds the warning goes, and *YouTube Tokens
+  Working Again*, *YouTube Signatures Working Again* or *YouTube Helper
+  Working Again* is sent. You do not have to restart anything.
+- **The notifications** belong to the events `sidecar_down` (the warnings,
+  which ping your mention by default) and `sidecar_restored` (the all-clears,
+  no ping); see [Notifications](notifications.md#system).
+- **While Moombox is offline** or waits out a
+  [rate limit or a captcha](#rate-limits-and-captchas), it runs no checks and
+  raises no such warning. Those have messages of their own.
 
 Moombox does not stop recording. It works around the missing pieces: a VOD
 switches to a copy that needs neither a token nor the player JavaScript,
 looked up again without cookies; a live capture falls back to formats that
 need neither, and if there are none, to the live HLS playlist (recorded from
-the live edge). The job's log says which path it took and why. Some
-qualities may be missing until the sidecar is back.
+the live edge). If the helper cannot be started at all, a download first waits
+up to a minute for it. The job's log says which path it took and why. Some
+qualities may be missing until the warning has gone.
 
-### Turning the sidecar off (the goja fallback)
-
-Setting **Enable sidecar** off (dashboard Settings → **BotGuard**;
-needs a restart) leaves only an in-process fallback. Its stand-in for a
-browser page is too incomplete for BotGuard's challenge, so **it mints no PO
-tokens at all**. Signatures and
-the `n` parameter are still solved in-process: first by the scrambling
-patterns learned while the sidecar was running, then by Moombox's own copy of
-the solver the sidecar runs. Expect fewer formats, recordings that start at
-the live edge more often, and a startup warning (*BotGuard sidecar disabled
-in config; no PO tokens will be minted, and signatures are left to the
-in-process goja solver*). Turn it off only to diagnose a
-problem with the sidecar itself.
+What you can do about a warning that stays is in
+[Troubleshooting](../help/troubleshooting.md#youtube-tokens-or-signatures-are-failing).
 
 ## Signature and n-parameter challenges
 
@@ -468,45 +454,54 @@ YouTube scrambles many stream URLs: a **signature** that must be unscrambled
 and an **`n` parameter** that must be answered by running code from YouTube's
 player JavaScript. A URL with either one unanswered is refused.
 
-Moombox downloads the player script, keeps it cached (in the system temp
-folder under `yt-cipher`, revalidated with YouTube on each use), and solves
-the challenges:
+Moombox downloads the player script, prepares it, and solves both kinds of
+challenge with it in the [YouTube helper](#po-tokens-and-the-youtube-helper).
+The prepared script is kept, so that the next download with the same player
+version starts faster:
 
-- **Signatures** are solved by the sidecar. The first signature of each
-  length a player produces also teaches Moombox that player's scrambling
-  pattern, which it keeps on disk and can reuse while the sidecar is down;
-  the in-process solver answers the rest, last.
-- **`n` challenges** are solved by the sidecar, with an in-process solver as
-  a last resort.
+- It is in `Moombox/players` in your cache folder:
+  `%LOCALAPPDATA%\Moombox\players` on Windows, `~/.cache/Moombox/players` on
+  Linux (or under `$XDG_CACHE_HOME`), `/data/.cache/Moombox/players` in the
+  Docker image.
+- The folder takes a few MB. Moombox deletes the files it has not used for 7
+  days. If you delete them yourself, it makes them again.
+- Once a day while a player is in use, and after YouTube has refused a link,
+  Moombox asks YouTube whether the script has changed.
+- If Moombox has no cache folder it can write to, everything works as usual,
+  but nothing is kept.
 
-While the sidecar is off or down, Moombox picks formats as usual as long as
-the in-process solver can answer the player. Only for a player it cannot
-answer either does it prefer the formats that need no player JavaScript, and
-the job log then warns that *some formats may be missing*.
+The script as YouTube sent it is kept apart from that, in the system temp
+folder under `yt-cipher`.
 
 YouTube publishes each player version as several files. Moombox solves with
-the main one. If the sidecar cannot solve with it, it tries the TV file of
-the same version, and only after that the in-process solver, Moombox's own
-copy of the same solver, which rarely succeeds where the sidecar failed on
-both files. Each step is logged once per player version, as a warning:
+the main one or, if that does not work, with the TV file of the same version.
+Behind its own solver stands yt-dlp's, unchanged, as the safety net. It is
+asked when Moombox's own finds no answer in either file, and it is slow: a new
+player version takes it about ten seconds on a fast PC, and longer on a small
+board. Moombox logs a warning, once per player version, when it has to use the
+TV file or yt-dlp's solver. Downloads carry on, and there is nothing to do.
 
-- *the sidecar cannot solve with this player's main variant; its tv variant
-  solves, and is used for this player from now on*: nothing to do, downloads
-  carry on.
-- *the sidecar could not solve for this player; goja, the last solver asked,
-  is tried*: expect failed or lower-quality downloads until a Moombox update
-  brings a solver for that player version.
+Two more things help to get the answers right:
+
+- The first signature of each length a player produces teaches Moombox that
+  player's scrambling pattern. It keeps the pattern on disk and can use it
+  even while the helper cannot run.
+- When YouTube refuses a link, yt-dlp's solver checks Moombox's answers in the
+  background, once per player version. If they differ, Moombox uses yt-dlp's
+  from then on. The helper keeps one processor core busy for about ten seconds
+  meanwhile.
 
 A URL whose `n` no solver can answer is never sent. When the challenges
-cannot be solved at all — a new player version neither the sidecar nor the
-in-process solver understands yet, or the player script cannot be
-downloaded — Moombox drops every format that needs them and uses
-the ones that do not (log line *the player's JS challenges cannot be solved
-— dropping every format that needs them*). For a live capture that means the
-formats that need no player JavaScript, recorded from the start, or failing
-those, the live HLS playlist. If this happens in the middle of a live
-recording, the part so far is kept as its own file and recording continues in
-a new part on the fallback path.
+cannot be solved at all — a new player version no solver understands yet, or
+a player script that cannot be downloaded — Moombox drops every format that
+needs them and uses the ones that do not (log line *the player's JS challenges
+cannot be solved — dropping every format that needs them*). For a live capture
+that means the formats that need no player JavaScript, recorded from the
+start, or failing those, the live HLS playlist. If this happens in the middle
+of a live recording, the part so far is kept as its own file and recording
+continues in a new part on the fallback path. While it lasts, new jobs prefer
+formats that need no player JavaScript from the outset, and the job's log
+warns that some formats may be missing.
 
 !!! tip
     A new YouTube player version can occasionally break challenge solving
@@ -590,5 +585,3 @@ YouTube lifts it, or when Moombox connects from a different address.
 | [`monitors.membership_discovery`](../configuration/monitors.md#monitorsmembership_discovery) | Members-only discovery |
 | [`monitors.latency_backfill`](../configuration/monitors.md#monitorslatency_backfill) | Asking YouTube the latency setting of old recordings |
 | [`monitors.decapi_check_interval`](../configuration/monitors.md#monitorsdecapi_check_interval) | DecAPI polling |
-| [`bgutils.use_sidecar`](../configuration/updates-bgutils-twitch.md#bgutilsuse_sidecar) | BotGuard sidecar on/off |
-| [`memory.sidecar_soft_limit_mb`](../configuration/disk-memory-connectivity.md#memorysidecar_soft_limit_mb), [`memory.sidecar_hard_limit_mb`](../configuration/disk-memory-connectivity.md#memorysidecar_hard_limit_mb) | Sidecar memory |

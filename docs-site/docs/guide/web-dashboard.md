@@ -604,8 +604,8 @@ files on disk and log levels, see [Paths and logs](../configuration/paths-and-lo
 
 Settings is split into sections: **Network**, **Paths**, **Logs**,
 **Monitors**, **Downloader**, **Cookies**, **Disk**, **Updates**, **System**,
-**BotGuard**, **Twitch**, **Memory**, **Channels** and **Integrations**. Each
-setting is documented in the [Configuration reference](../configuration/index.md).
+**Twitch**, **Memory**, **Channels** and **Integrations**. Each setting is
+documented in the [Configuration reference](../configuration/index.md).
 
 - While you have unsaved edits, a yellow bar says "You have unsaved changes"
   with **Discard** and **Save**. **Save Settings** and **Reload** are also at
@@ -660,10 +660,12 @@ Warnings
       the browser sign-in for that platform starts; otherwise (remote
       browser, Docker) the cookie import panel in Settings opens. See
       [Cookies](cookies.md).
-    - **PO tokens: sidecar down** — the BotGuard sidecar is not running, so
-      signature-protected YouTube formats and PO tokens are unavailable.
-      Moombox is already retrying; there is nothing to click. See
-      [YouTube](youtube.md).
+    - **YouTube tokens failing**, **YouTube signatures failing** or **YouTube
+      helper failing** (both) — Moombox cannot make YouTube's PO tokens or
+      solve its signatures, so some or most YouTube downloads may fail or use
+      lower quality. Hover for the reason and the time of the next check.
+      Moombox checks again by itself; there is nothing to click. See
+      [YouTube](youtube.md#when-tokens-or-signatures-fail).
 
 YT / TW badges
 :   Cookie status for each platform you archive from (the platforms in

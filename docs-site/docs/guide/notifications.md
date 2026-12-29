@@ -147,8 +147,8 @@ connection down it could not be delivered.
 | `crash_recovered` (Crash Recovered) | *Recovered From Crash* | Moombox crashed and was restarted automatically. Names the cause from the crash output where there is one, and the file that kept it. |
 | `channel_unhealthy` (Channel Unhealthy) | *Channel Not Responding* | A channel failed 20 checks in a row on every monitor watching it — it may be renamed, banned or misconfigured, and its streams are being missed. When the cause is the YouTube feed answering 404, the alert says so: that is common when YouTube is busy and usually clears by itself. |
 | `channel_healthy` (Channel Recovered) | *Channel Responding Again* | That channel answers again. |
-| `sidecar_down` (Sidecar Down) | *BotGuard Sidecar Down* | The BotGuard sidecar has been unhealthy for 60 seconds and could not be restarted. Until it returns, no PO tokens are minted, and signatures and `n` are solved in-process. |
-| `sidecar_restored` (Sidecar Restored) | *BotGuard Sidecar Restored* | The sidecar is healthy again. |
+| `sidecar_down` (YouTube Helper Failing) | *YouTube Tokens Failing*, *YouTube Signatures Failing*, *YouTube Helper Failing* | Moombox failed three times in a row, over about a minute and a half, to make YouTube's PO tokens or to solve its signatures. If both start to fail together, you get one message, *YouTube Helper Failing*. It says what suffers and, under **Reason**, why. Moombox keeps checking by itself; see [YouTube](youtube.md#when-tokens-or-signatures-fail). |
+| `sidecar_restored` (YouTube Helper Working Again) | *YouTube Tokens Working Again*, *YouTube Signatures Working Again*, *YouTube Helper Working Again* | What failed works again. |
 | `captcha_required` (Captcha Required) | *YouTube Captcha Required*, *YouTube Captcha Cleared* | YouTube answered with a captcha. Sent once per spell, naming the first video refused; solve it in a browser signed in to the same YouTube account (or on the same network if you use no cookies). The *Cleared* message follows when YouTube answers normally again. |
 
 ### Alerts and their all-clears
