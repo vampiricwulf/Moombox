@@ -1,5 +1,7 @@
 *.syso binary
 *.ico binary
+# The compiled scripts in internal/jsassets
+*.qbc.gz binary
 
 # Go source files always use LF, even on Windows checkouts with
 # core.autocrlf=true. Without this, gofmt's CRLF→LF normalisation
@@ -32,6 +34,9 @@ internal/docs/citation_allowlist.txt text eol=lf
 # Pinning both to LF makes that gate usable (ci.yml runs it).
 go.mod text eol=lf
 go.sum text eol=lf
+
+# jspage/build.mjs writes this file with LF, on every system the same bytes.
+jspage/THIRD-PARTY-NOTICES.txt text eol=lf
 
 # tools/fetch-node rewrites this tracked manifest with LF; without the pin a
 # core.autocrlf=true checkout shows it modified with identical content.

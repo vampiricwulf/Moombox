@@ -1,0 +1,8 @@
+{
+  "engine": "libquickjs v0.14.0",
+  "jsdom": "31.3.0",
+  "ejs": "c47fb1b54215afa4f6a3d557ad65bb724022f6ba",
+  "inputs": "c9e966ba729856ad04f0fa78f4f08e8100d80e267edf3b7073a01315373cf677",
+  "PageSHA256": "8a66353de3a5a7db37e7b8601c6c864d87f32975405619cf719788c8aeb1d722",
+  "EjsSHA256": "b62bd586b8776f44b67da9875fcd4bac326980ec94bd5132a4620287bf1c534e"
+}

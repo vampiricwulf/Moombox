@@ -1,0 +1,19 @@
+{
+  "name": "moombox-jspage",
+  "private": true,
+  "description": "Turns jsdom and yt-dlp's ejs into the two compiled scripts committed in internal/jsassets. Only an update of jsdom, ejs or the script engine needs it.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "astring": "1.9.0",
+    "jsdom": "31.3.0",
+    "meriyah": "7.4.2"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

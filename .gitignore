@@ -48,6 +48,9 @@ browser-profile/
 # Frontend test harness deps (web/tests/package-lock.json IS committed)
 web/tests/node_modules/
 
+# What builds the scripts in internal/jsassets (jspage/package-lock.json IS committed)
+jspage/node_modules/
+
 # Cache
 .cache/
 
