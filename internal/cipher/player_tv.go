@@ -17,8 +17,8 @@ import (
 // The GET is fetchPlayerBody's.
 func fetchTVPlayerJS(ctx context.Context, playerID string) (PlayerBody, error) {
 	tvURL := variantURL(playerID, VariantTV)
-	// A player id that is not one (PlayerIDFromURL's hash of a URL it could
-	// not read) names no tv file.
+	// PlayerIDFromURL takes whatever stands behind /player/ for an id. What
+	// cannot be one names no tv file.
 	if bare, _ := splitPlayerID(playerID); PlayerIDOf(tvURL) != bare {
 		return PlayerBody{}, fmt.Errorf("%w: %q is not a player id, so it has no tv variant", ErrPlayerJSFetch, playerID)
 	}
