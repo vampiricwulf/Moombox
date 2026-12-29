@@ -1781,7 +1781,7 @@ Moombox extracts the embedded Node.js binary and BotGuard sidecar payload to a p
 
 ```
 %LOCALAPPDATA%/Moombox/sidecar/
-├── moombox-sidecar[.exe]            (the Node binary: at v24.22.3, ~94 MB on Windows and ~123-127 MB on Linux, extracted from the platform's gzipped ~36-46 MB node-<goos>-<goarch>.gz)
+├── moombox-sidecar[.exe]            (the Node binary: at v24.24.0, ~91 MB on Windows and ~123-127 MB on Linux, extracted from the platform's gzipped ~36-46 MB node-<goos>-<goarch>.gz)
 ├── package.json
 ├── package-lock.json
 ├── version.txt                      (the embedded Node manifest + "sidecar@<sha256 of sidecar.tar.gz>" — cache-invalidation key)
@@ -1795,7 +1795,7 @@ Moombox extracts the embedded Node.js binary and BotGuard sidecar payload to a p
 └── players/                         (the players the sidecar has prepared, player-store.js; MOOMBOX_SIDECAR_PLAYER_DIR)
 ```
 
-All told the first extraction is roughly 115 MB on Windows, ~146 MB on linux-amd64 and ~142 MB on linux-arm64; the operator docs say "roughly 115-150 MB" so the figure survives a Node pin bump.
+All told the first extraction is roughly 110 MB on Windows, ~146 MB on linux-amd64 and ~142 MB on linux-arm64; the operator docs say "roughly 115-150 MB" so the figure survives a Node pin bump.
 
 ### Lifecycle
 

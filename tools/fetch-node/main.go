@@ -47,10 +47,10 @@ import (
 // weekly vulnerability scan fails when this is behind a v24 security release
 // (-check-security, security.go).
 //
-// Last bumped: 2026-11-12 — v24.22.3, the v24 LTS (Krypton) security release
-// of 2026-11-10 that -check-security reported against v24.22.2. The release
-// index lists it with OpenSSL 3.5.9, as v24.22.2 had.
-const nodeVersion = "v24.22.3"
+// Last bumped: 2026-12-28 — v24.24.0, the v24 LTS (Krypton) security release
+// of 2026-12-07 that -check-security reported against v24.22.3. The release
+// index lists it with the same V8 (13.6.233.17) as v24.22.3 had.
+const nodeVersion = "v24.24.0"
 
 // nodeTarget describes one platform's Node release artifact.
 type nodeTarget struct {
@@ -71,19 +71,19 @@ func nodeTargets() []nodeTarget {
 			goos: "windows", goarch: "amd64",
 			archiveType: "zip", binaryName: "node.exe",
 			embedName: "node-windows-amd64.gz", urlInfix: "win-x64",
-			expectedSHA: "e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f",
+			expectedSHA: "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc",
 		},
 		{
 			goos: "linux", goarch: "amd64",
 			archiveType: "tar.xz", binaryName: "node",
 			embedName: "node-linux-amd64.gz", urlInfix: "linux-x64",
-			expectedSHA: "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb",
+			expectedSHA: "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17",
 		},
 		{
 			goos: "linux", goarch: "arm64",
 			archiveType: "tar.xz", binaryName: "node",
 			embedName: "node-linux-arm64.gz", urlInfix: "linux-arm64",
-			expectedSHA: "6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c",
+			expectedSHA: "1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31",
 		},
 	}
 }
@@ -304,7 +304,7 @@ func extractFromTarXz(xzBytes []byte, binaryName string) ([]byte, error) {
 			return nil, fmt.Errorf("tar header: %w", err)
 		}
 		// Linux Node tarballs put node at bin/node under a versioned dir,
-		// e.g. node-v24.22.3-linux-x64/bin/node
+		// e.g. node-v24.24.0-linux-x64/bin/node
 		if filepath.Base(hdr.Name) == binaryName && strings.Contains(hdr.Name, "/bin/") {
 			data, err := io.ReadAll(tr)
 			if err != nil {
