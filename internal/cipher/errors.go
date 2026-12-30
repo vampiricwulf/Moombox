@@ -41,11 +41,10 @@ var ErrNoSolverAnswers = errors.New("cipher: no solver has an answer for YouTube
 // ErrNUnsolved signals a stream URL that carries an n challenge without a valid
 // answer: the solver failed, or answered with something that is not an answer
 // (checkNResult), or there was no player or no solver to ask, or the n does not
-// percent-decode (errNUndecodable), or the answer could not be put in the
-// challenge's place.
-// RoutedResolveURL (and so ResolveFormatURL) and RoutedDecryptNInURL return
-// it, wrapping the cause. An n that went unanswered because the caller's own
-// context ended is not one of these: it fails with that context's error.
+// percent-decode (errNUndecodable). RoutedResolveURL (and so ResolveFormatURL)
+// and RoutedDecryptNInURL return it, wrapping the cause. An n that went
+// unanswered because the caller's own context ended is not one of these: it
+// fails with that context's error.
 //
 // It used to be no error at all: the URL went out with its n as YouTube sent
 // it, and a Warn said "downloads may be throttled". yt-dlp dropped that
