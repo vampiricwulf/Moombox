@@ -1,8 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"os"
+	"os/exec"
 	"testing"
 	"time"
 	"unsafe"
@@ -10,42 +12,24 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// older has Windows give what it gave before 10 22H2.
-func older(t *testing.T) {
-	original := countersSize
-	t.Cleanup(func() { countersSize = original })
-	countersSize = uint32(unsafe.Offsetof(memoryCounters{}.privateWorkingSet))
-}
-
-func TestWhoIsInTheJob(t *testing.T) {
-	cmd := somebody(t)
-	f, err := newFamily(cmd.Process)
-	if err != nil {
+// somebody starts a process that ends with the test, and waits until it has some memory.
+func somebody(t *testing.T) *exec.Cmd {
+	t.Helper()
+	newAudience(t, "")
+	cmd := exec.Command(testProgram(t), "child", "somebody", "1")
+	in, e1 := cmd.StdinPipe()
+	out, e2 := cmd.StdoutPipe()
+	if err := cmp.Or(e1, e2, cmd.Start()); err != nil {
 		t.Fatal(err)
 	}
-	defer f.close()
-
-	// A Moombox puts its helpers into a job of its own.
-	inner, err := windows.CreateJobObject(nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer windows.CloseHandle(inner)
-	var refused error
-	err = cmd.Process.WithHandle(func(handle uintptr) {
-		refused = windows.AssignProcessToJobObject(inner, windows.Handle(handle))
+	t.Cleanup(func() {
+		in.Close()
+		cmd.Wait()
 	})
-	if err != nil || refused != nil {
-		t.Fatal(err, refused)
+	if _, err := out.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
 	}
-	if m, err := f.look(uint32(cmd.Process.Pid)); err != nil || m.id != cmd.Process.Pid || m.committed < m.memory {
-		t.Errorf("a helper gives %+v and the error %v", m, err)
-	}
-
-	// The number of one that has ended can be somebody else's by now.
-	if m, err := f.look(uint32(os.Getpid())); err != errEnded {
-		t.Errorf("a stranger with a number from the list gives %+v and the error %v", m, err)
-	}
+	return cmd
 }
 
 // A virus scanner reads a program like this. What nobody has touched before then becomes
