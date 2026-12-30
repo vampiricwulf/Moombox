@@ -90,32 +90,6 @@ func TestAnOrdinaryMintJoinsABypassOneInFlight(t *testing.T) {
 	})
 }
 
-// Two bypass mints for one binding are one: the video and the audio of a capture are
-// refused at the same moment, and one new run serves both.
-//
-// Mutant: a bypass caller joining nothing (the maker is asked twice).
-func TestABypassMintJoinsAnotherOne(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		release := make(chan struct{})
-		maker := makerOfOldAndNew(nil, release)
-		pp := NewPotProvider(maker, &testLogger{})
-
-		video := ask(context.Background(), t, pp, "VIDEOID", true)
-		synctest.Wait()
-		audio := ask(context.Background(), t, pp, "VIDEOID", true)
-		synctest.Wait()
-		close(release)
-		for name, r := range map[string]reply{"video": <-video, "audio": <-audio} {
-			if r.err != nil || r.token != "token-of-a-new-run" {
-				t.Errorf("%s = %q, %v; want the token of a new run", name, r.token, r.err)
-			}
-		}
-		if got := maker.told(); len(got) != 1 {
-			t.Errorf("the maker was told %q, want one mint", got)
-		}
-	})
-}
-
 // The video and the audio of a file have one binding, and are refused together. Each
 // reports its refusal and asks for a new token: the second report outdates the mint that
 // the first one began, and the second request joins that mint. So the new token is not

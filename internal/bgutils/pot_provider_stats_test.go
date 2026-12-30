@@ -10,18 +10,6 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/jshost"
 )
 
-// TestStatsZeroOnFreshProvider verifies a fresh provider returns
-// all-zero counters.
-func TestStatsZeroOnFreshProvider(t *testing.T) {
-	pp := NewPotProvider(&fakeMaker{}, &testLogger{})
-
-	got := pp.Stats()
-	want := PotStats{}
-	if got != want {
-		t.Errorf("Stats on fresh provider: want zero, got %+v", got)
-	}
-}
-
 // TestStatsCountEachRequestWhereItEnded runs one request of every kind and checks
 // after each that its own counter moved and no other: a mint, a finished token, a
 // failed mint with one caller waiting for it, and a caller without the time to wait

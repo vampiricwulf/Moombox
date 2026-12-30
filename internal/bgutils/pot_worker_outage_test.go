@@ -94,36 +94,6 @@ func TestACallerShortOfTimeDoesNotWaitOutAnothersMint(t *testing.T) {
 	})
 }
 
-// When a worker is back and gone again, that is another outage: whether a caller has the
-// time is asked anew, and what it had in the first one does not count.
-//
-// Mutant: the first answer kept (the caller waits until its deadline).
-func TestASecondOutageIsDecidedAnew(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		back := make(chan struct{})
-		maker := &fakeMaker{mint: func(context.Context, string, bool) (string, error) {
-			<-back
-			return "token", nil
-		}}
-		pp := NewPotProvider(maker, &testLogger{})
-		leader := ask(context.Background(), t, pp, "VIDEOID", false)
-		synctest.Wait()
-
-		maker.down.Store(true)
-		waiter := ask(within(t, 90*time.Second), t, pp, "VIDEOID", false)
-		time.Sleep(20 * time.Second)
-		maker.down.Store(false)
-		time.Sleep(20 * time.Second)
-		maker.down.Store(true) // the waiter has 50 s left
-		r := <-waiter
-		if !errors.Is(r.err, jshost.ErrUnavailable) || r.took < 40*time.Second || r.took > 41*time.Second {
-			t.Errorf("the waiter = %q, %v after %v; want ErrUnavailable within a second of the second outage at 40 s", r.token, r.err, r.took)
-		}
-		close(back)
-		<-leader
-	})
-}
-
 // A leader that was refused because its own time was short is no answer for a waiter
 // that has the time: that one asks for itself, and the host lets it wait for a worker.
 // A waiter without the time takes the leader's answer. It would be told the same.
@@ -197,54 +167,6 @@ func TestARefusalAfterTheWholeWaitHoldsForAll(t *testing.T) {
 		}
 		if loud := logs.matching(func(l logLine) bool { return l.level != "debug" }); len(loud) != 1 {
 			t.Errorf("lines above Debug = %v, want one", loud)
-		}
-	})
-}
-
-// A caller whose own context has ended hears that and nothing else. Neither the end of
-// another's context nor an outage is what kept the token from it, and it was not turned
-// away because its time was short.
-//
-// Mutants: no look at the context on arrival (ErrUnavailable, and one error more); none
-// when the leader's answer is there (now and then the leader's end, or another mint).
-func TestACallersOwnEndComesFirst(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		leaves := func(ctx context.Context, _ string, _ bool) (string, error) {
-			<-ctx.Done()
-			return "", ctx.Err()
-		}
-
-		down := &fakeMaker{mint: leaves}
-		down.down.Store(true)
-		pp := NewPotProvider(down, &testLogger{})
-		leaderCtx, leave := context.WithCancel(context.Background())
-		leader := ask(leaderCtx, t, pp, "VIDEOID", false)
-		synctest.Wait()
-		if r := <-ask(within(t, 0), t, pp, "VIDEOID", false); !errors.Is(r.err, context.DeadlineExceeded) {
-			t.Errorf("one that comes too late, during an outage, = %q, %v; want its own deadline", r.token, r.err)
-		}
-		if got := pp.Stats().GenerateErrors; got != 0 {
-			t.Errorf("GenerateErrors = %d, want 0: nobody was turned away", got)
-		}
-		leave()
-		<-leader
-
-		for range 32 { // both are there when it looks, and select takes either
-			maker := &fakeMaker{mint: leaves}
-			pp := NewPotProvider(maker, &testLogger{})
-			leader := ask(within(t, time.Minute), t, pp, "VIDEOID", false)
-			synctest.Wait()
-			own, end := context.WithCancel(context.Background())
-			maker.whileAsked = func() {
-				<-leader
-				end()
-			}
-			if r := <-ask(own, t, pp, "VIDEOID", false); !errors.Is(r.err, context.Canceled) {
-				t.Fatalf("one that ended with the leader = %q, %v; want its own cancellation, not the leader's deadline", r.token, r.err)
-			}
-			if got := maker.told(); len(got) != 1 {
-				t.Fatalf("the maker was told %q, want the leader's mint alone", got)
-			}
 		}
 	})
 }

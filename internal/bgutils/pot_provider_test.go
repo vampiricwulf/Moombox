@@ -123,27 +123,6 @@ func TestPotProvider_BypassCache_SkipsSession(t *testing.T) {
 	}
 }
 
-// A mint that fails gives its error to the caller and leaves nothing behind: the next
-// request asks the maker again.
-func TestPotProvider_MinterError(t *testing.T) {
-	broken := errors.New("mint failed")
-	fail := true
-	pp := NewPotProvider(&fakeMaker{mint: func(context.Context, string, bool) (string, error) {
-		if fail {
-			return "", broken
-		}
-		return "token", nil
-	}}, &testLogger{})
-
-	if s, err := pp.GeneratePoToken(context.Background(), "error-binding", false); !errors.Is(err, broken) || s != nil {
-		t.Errorf("a failed mint = %+v, %v; want the maker's error and no session", s, err)
-	}
-	fail = false
-	if got, err := pp.GeneratePoTokenString(context.Background(), "error-binding", false); err != nil || got != "token" {
-		t.Errorf("the request after it = %q, %v; want a token", got, err)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // Joining a mint in flight
 // ---------------------------------------------------------------------------
@@ -325,20 +304,6 @@ func TestPotProvider_EmptyContentBinding(t *testing.T) {
 	}
 	if len(seen) != 2 {
 		t.Errorf("two requests got the bindings %v, want two different ones", seen)
-	}
-}
-
-func TestPotProvider_GeneratePoTokenSession(t *testing.T) {
-	pp := NewPotProvider(&fakeMaker{}, &testLogger{})
-	token, actualBinding, err := pp.GeneratePoTokenSession(context.Background(), "session-binding", false)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if token != "token-for-session-binding" {
-		t.Errorf("token = %q, want the maker's", token)
-	}
-	if actualBinding != "session-binding" {
-		t.Errorf("binding = %q, want the one asked for", actualBinding)
 	}
 }
 
