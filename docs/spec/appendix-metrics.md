@@ -9,12 +9,10 @@
 > Regenerate the table and the totals with:
 > ```bash
 > # per-package source lines / file counts
-> for d in $(find internal -type d); do
->   printf "%-32s %6s lines %3s src %3s test\n" "$d" \
->     "$(find "$d" -maxdepth 1 -name '*.go' ! -name '*_test.go' -exec cat {} + 2>/dev/null | wc -l)" \
->     "$(find "$d" -maxdepth 1 -name '*.go' ! -name '*_test.go' | wc -l)" \
->     "$(find "$d" -maxdepth 1 -name '*_test.go' | wc -l)"
-> done | sort -k2 -rn
+> git ls-files 'internal/*.go' | xargs wc -l | awk '$2 != "total" {
+>   d = $2; sub(/\/[^\/]*$/, "", d); n[d]
+>   if ($2 ~ /_test\.go$/) t[d]++; else { s[d]++; l[d] += $1 }
+> } END { for (d in n) printf "%-34s %6d lines %3d src %3d test\n", d, l[d], s[d], t[d] }' | sort -k2 -rn
 >
 > # the totals: lines and files
 > for t in cmd internal tools; do for want in -v -e; do
