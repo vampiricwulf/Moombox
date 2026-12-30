@@ -452,10 +452,7 @@ func (d *SegmentDownloader) runDashLoop(ctx context.Context) error {
 }
 
 // handleDashError processes HTTP errors during DASH segment downloads.
-// fetchErr carries the body snippet that fetchSegment captured on
-// non-2xx responses; it's inspected here to distinguish cipher-related
-// 403s (empty/generic body) from PO-token / bot-challenge 403s (which
-// solving again won't fix). Returns:
+// fetchErr is what the fetch ended with. Returns:
 //   - nil: retry (continue the loop)
 //   - errStreamDone: clean exit (stream ended or gave up)
 //   - other error: stop with that error (ErrQualityLost, etc.)
@@ -475,13 +472,6 @@ func (d *SegmentDownloader) handleDashError(ctx context.Context, statusCode int,
 		if statusCode == 403 {
 			hasBytes := d.bytesWritten.Load() > 0
 			fireCipher := !hasBytes || rs.consecutiveGoneErrors >= postBytes403CipherThreshold
-			// Audit engine.md #25: gate the cipher fire on body inspection.
-			// A 403 whose body indicates PO-token rejection or bot detection
-			// is NOT a cipher problem, and the callback would drop what was
-			// learned from a player that is not at fault.
-			if fireCipher && !is403LikelyCipher(fetchErr) {
-				fireCipher = false
-			}
 			if fireCipher && d.cipherFailureFired.CompareAndSwap(false, true) &&
 				d.OnCipherFailure != nil {
 				// Callback returns a freshly-resolved BaseURL (or "")
@@ -562,7 +552,8 @@ func (d *SegmentDownloader) handleDashError(ctx context.Context, statusCode int,
 //
 // New patterns get added here as YouTube's anti-bot prose evolves; the
 // cost of a false negative (treat a real non-cipher 403 as cipher) is
-// one extraneous solve, so missing entries here are recoverable.
+// one question about a player that is not at fault, so missing entries
+// here are recoverable.
 var non403CipherMarkers = []string{
 	"missing_pot", // PO token required but absent / rejected
 	"po token",    // upstream prose for the same condition
@@ -729,12 +720,11 @@ func (d *SegmentDownloader) handleGoneError(ctx context.Context, statusCode int,
 			// is — the segment demonstrably exists, so a 403 that outlives
 			// the cipher swap (handleDashError fires OnCipherFailure on the
 			// first pre-bytes 403) is stale credentials: a PO token the edge
-			// now refuses, whose "missing_pot" body also suppresses that
-			// swap. The refresh at the top of this function needs
-			// hasStartedDownloading, so without this one the hold re-sent the
-			// same refused credentials for its whole budget and ended with
-			// nothing written, while the same start with the head 40 or more
-			// ahead recovered in place through catch-up's
+			// now refuses, which no swap helps. The refresh at the top of
+			// this function needs hasStartedDownloading, so without this one
+			// the hold re-sent the same refused credentials for its whole
+			// budget and ended with nothing written, while the same start with
+			// the head 40 or more ahead recovered in place through catch-up's
 			// fetchSegmentWithRetry, which refreshes below the head. The gate
 			// is that refresh's: a 403 only (a 410 is evicted, and no refresh
 			// brings it back), a burst past postBytes403CipherThreshold (the

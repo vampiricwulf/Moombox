@@ -271,13 +271,12 @@ func TestDashHuntRetriesSq0AfterTheCipherSwap(t *testing.T) {
 // TestDashHuntRefreshesARefusedSq0BelowTheHead pins the hold's credential
 // refresh: a manifest-free start held on sq=0 below a known head is holding a
 // segment that exists, so a 403 that outlives the cipher swap is stale
-// credentials — a PO token the edge now refuses, whose "missing_pot" body
-// also suppresses the swap — and the hold refreshes them as the post-bytes
-// branch does. It used to re-send them for its whole budget and end with
-// nothing written, while the same start 40 or more behind the head recovered
-// through catch-up's own refresh. A 410 is evicted and is never refreshed: a
-// refresh is a player-response round trip, a mint and a cipher-solver wipe
-// that cannot bring it back.
+// credentials — a PO token the edge now refuses — and the hold refreshes them
+// as the post-bytes branch does. It used to re-send them for its whole budget
+// and end with nothing written, while the same start 40 or more behind the
+// head recovered through catch-up's own refresh. A 410 is evicted and is never
+// refreshed: a refresh is a player-response round trip and a mint, which cannot
+// bring it back.
 //
 // Mutants:
 //   - no refresh in the hold: the stale-token row records nothing.

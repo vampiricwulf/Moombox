@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,7 +14,8 @@ import (
 )
 
 // An answer that names the token says that the player is not at fault: nobody has to learn it
-// anew.
+// anew. The hook for a refused DASH segment is asked all the same, because the token has to go,
+// and it can tell the two apart by then.
 func TestRefusalNamesToken(t *testing.T) {
 	for body, want := range map[string]bool{"missing_pot": true, "": false} {
 		serveEngineInMemory(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -27,6 +29,19 @@ func TestRefusalNamesToken(t *testing.T) {
 			}
 			if got := d.RefusalNamesToken(); got != want {
 				t.Errorf("after %q RefusalNamesToken = %v, want %v", body, got, want)
+			}
+
+			dash := NewSegmentDownloader(DownloaderOptions{BaseURL: inMemoryOrigin + "/videoplayback/sq/1", OutputFile: filepath.Join(t.TempDir(), "video_stream")})
+			var asked []bool
+			dash.OnCipherFailure = func() string {
+				asked = append(asked, dash.RefusalNamesToken())
+				return ""
+			}
+			if err := dash.Start(t.Context()); !dash.StoppedOnRefusal() {
+				t.Fatalf("DASH: Start = %v, want a run that is refused", err)
+			}
+			if !slices.Equal(asked, []bool{want}) {
+				t.Errorf("after %q the hook was asked %d times, and heard %v, want once and %v", body, len(asked), asked, want)
 			}
 		})
 	}

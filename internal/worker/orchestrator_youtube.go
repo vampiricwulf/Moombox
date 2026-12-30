@@ -1509,9 +1509,7 @@ func qualityChangeQuiet(waiting bool, sinceLastSeg time.Duration) time.Duration 
 // for a download, and OnCredentialRefresh of a manifest-free one each time, every
 // 5 s at most. Then the maker hears of the link twice, which costs one more BotGuard
 // run at most. What they miss is an HLS playlist that is refused, because they are
-// for segments, a second refusal of a DASH or HLS capture, and an answer to a DASH
-// segment that names the token: the engine leaves OnCipherFailure alone then,
-// because that has the player hear of the link as well, which is not at fault.
+// for segments, and a second refusal of a DASH or HLS capture.
 func (o *DownloadOrchestrator) reportRefusedLinks(jobCtx *JobContext, stopped *DownloadResult) {
 	for _, s := range []struct {
 		d    *engine.SegmentDownloader

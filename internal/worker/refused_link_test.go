@@ -414,6 +414,45 @@ func captureReportsTheLinkThatItHas(t *testing.T, which int) {
 	check("two recoveries without a new URL", false, newPlayer, newPlayer)
 }
 
+// When no new token can be made, the old one rides the URL that a recovery gets. In the link
+// of another response it is new. When there is no response either, the recovery solves the
+// setup's URL again: to YouTube that is the same link, which has had its token all the time.
+// The next refusal must not take the token for a new one then: a link that has had its token
+// for only a few minutes speaks against the token's route (potoken.Maker.LinkRefused).
+func TestATokenIsNewOnlyInANewLink(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		response := func() *youtube.VideoInfo {
+			info := manifestlessPotInfo("web_creator", "web_creator")
+			info.ExtractedAt, info.GvsBinding, info.GvsBindingKind = time.Now(), "ACCOUNT", youtube.BindingDataSyncID
+			return info
+		}
+		fresh := func() *youtube.VideoInfo { return nil }
+		stubRefreshVideoInfo(t, func() *youtube.VideoInfo { return fresh() })
+		built := recordDownloaders(t)
+		solver, _ := nSolver(solvedAs, nil)
+		maker := &recordingMaker{numbered: true, trouble: func(context.Context) error { return errors.New("no script worker") }}
+		job, _ := vodPotJob(t)
+		job.YT = youtube.NewService(nil, discardLogger{})
+		if _, err := DownloadManifestlessDash(t.Context(), job, response(), solver, nil, bgutils.NewPotProvider(maker, discardLogger{}), nil); err != nil {
+			t.Fatal(err)
+		}
+		maker.heard(t, "the setup", linkAges{}, "mint ACCOUNT")
+		refused := func(link string, age time.Duration) {
+			t.Helper()
+			time.Sleep(15 * time.Minute)
+			if url, token := (*built)[0].OnCredentialRefresh(); url == "" || token != "" {
+				t.Errorf("%s: the recovery gives %q and the token %q, want a URL alone", link, url, token)
+			}
+			maker.heard(t, link, linkAges{age, age}, "link refused token-for-ACCOUNT-1", "mint ACCOUNT fresh")
+		}
+		refused("the setup's link", 15*time.Minute)
+		refused("the same, solved again", 30*time.Minute)
+		fresh = response
+		refused("the same, solved once more", 45*time.Minute)
+		refused("the link of another response", 15*time.Minute)
+	})
+}
+
 // saying is the piece of a live link's path that says when the link ends: so long from now.
 // For 0 the link says nothing.
 func saying(left time.Duration) string {
@@ -660,8 +699,8 @@ func (y *refusingYouTube) refuse(w http.ResponseWriter) {
 // token: the finished one is in the refused link. The token maker hears of it before
 // anything else asks for a token, also before the player response is read again: a token
 // made for that in between would come from what is used up, and go with the others. In the
-// captures here nobody else tells the maker, because the hook that does is only for a
-// refused segment, and for DASH only if the answer does not name the token. The playlist
+// HLS captures here nobody else tells the maker, because the hook that does is only for a
+// refused segment. In the DASH ones each hook has told it before. The playlist
 // of a quality that was taken away is no refusal: nobody is told, and the new link takes
 // the finished token. Nor is the 410 past the last segment, with which the DASH stream
 // ends: there it is the segment that is missing.
@@ -675,9 +714,9 @@ func TestARebuildAfterARefusalGetsANewToken(t *testing.T) {
 	anew := []string{"mint ACCOUNT", "link refused " + first, "mint VIDEO", "mint ACCOUNT"}
 	unchanged := []string{"mint ACCOUNT", "mint VIDEO"}
 	later := []string{"mint ACCOUNT", "mint VIDEO", "link refused " + first, "mint VIDEO", "mint ACCOUNT"}
-	both := func(told []string) []string { // a DASH capture has a link for the picture and one for the sound
+	both := func(told []string) []string { // a DASH capture has a link for the picture and one for the sound, each reported twice
 		i := slices.Index(told, "link refused "+first)
-		return slices.Insert(slices.Clone(told), i, told[i])
+		return slices.Insert(slices.Clone(told), i, told[i], told[i], told[i])
 	}
 	for _, tc := range []struct {
 		name    string

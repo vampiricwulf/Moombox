@@ -53,13 +53,19 @@ func (h *linkHolder) fromSetup() bool { return h.get().since.Equal(h.began) }
 
 // renew notes what a refresh hands the engine: a new link, or a new token for the one there
 // is. As with the engine, an empty URL or token leaves the present one. That token is new in
-// the new link.
+// the new link, unless the URL is from the same response: then it is the same link, whose
+// challenges were only solved again.
 func (h *linkHolder) renew(fresh mediaLink) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	switch {
 	case fresh.url != "":
-		fresh.token = cmp.Or(fresh.token, h.link.token)
+		if fresh.token == "" {
+			fresh.token = h.link.token
+			if fresh.since.Equal(h.link.since) {
+				fresh.tokenSince = h.link.tokenSince
+			}
+		}
 		h.link = fresh
 	case fresh.token != "":
 		h.link.token, h.link.tokenSince = fresh.token, fresh.tokenSince
