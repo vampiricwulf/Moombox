@@ -319,8 +319,9 @@ func TestATokenThatWaitedForAnAdIsAskedForAgain(t *testing.T) {
 
 // A manifest-free capture renews its link in place, every five hours at the latest. What is
 // refused afterwards is the new one: its token, its age, and the player that has solved
-// something in it, of which the solver hears. The two downloads can come from two clients, and
-// each of these has its player. The renewal itself reports nothing.
+// something in it, of which the solver hears unless the answer names the token. The two
+// downloads can come from two clients, and each of these has its player. The renewal itself
+// reports nothing.
 //
 // When the response cannot be read, only the token is new, on a URL that is hours old. The one
 // from the setup is even older, and does not come back. And at the end of the link nobody
@@ -329,14 +330,16 @@ func TestATokenThatWaitedForAnAdIsAskedForAgain(t *testing.T) {
 func TestAManifestFreeCaptureReportsTheLinkThatItHas(t *testing.T) {
 	for which, download := range []string{"the picture", "the sound"} {
 		t.Run(download, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) { captureReportsTheLinkThatItHas(t, which) })
+			refused := refusedDownload(t)
+			synctest.Test(t, func(t *testing.T) { captureReportsTheLinkThatItHas(t, which, refused) })
 		})
 	}
 }
 
 // captureReportsTheLinkThatItHas is that test for one of a capture's two downloads, 0 for the
 // picture and 1 for the sound. Nothing happens to the other one, which keeps the setup's link.
-func captureReportsTheLinkThatItHas(t *testing.T, which int) {
+// refused is a download whose answer names the token.
+func captureReportsTheLinkThatItHas(t *testing.T, which int, refused *engine.SegmentDownloader) {
 	const visitor, renewal, newPlayer = "vd-setup", "mint vd-setup fresh", "https://www.youtube.com/s/player/00000002/player_ias.vflset/en_US/base.js"
 	responses := func(player, host string) *youtube.VideoInfo {
 		info := manifestlessPotInfo("web_creator", "web_creator")
@@ -362,7 +365,8 @@ func captureReportsTheLinkThatItHas(t *testing.T, which int) {
 		t.Fatal(err)
 	}
 	asks := (*built)[which]
-	hook := []*engine.SegmentDownloader{res.VideoDownloader, res.AudioDownloader}[which].OnCipherFailure
+	download := []**engine.SegmentDownloader{&res.VideoDownloader, &res.AudioDownloader}[which]
+	hook := (*download).OnCipherFailure
 	check := func(when string, visitorStays bool, player ...string) {
 		t.Helper()
 		if got := blamed(); !slices.Equal(got, player) {
@@ -408,10 +412,11 @@ func captureReportsTheLinkThatItHas(t *testing.T, which int) {
 		t.Errorf("without a response the recovery gives %q and %q, want a token alone", url, token)
 	}
 	time.Sleep(time.Second)
+	*download = refused // for its token
 	asks.OnCredentialRefresh()
 	maker.heard(t, "two recoveries without a new URL", linkAges{time.Second, 3*time.Hour + 46*time.Second},
 		"link refused token-for-vd-setup-3", renewal, "link refused token-for-vd-setup-4", renewal)
-	check("two recoveries without a new URL", false, newPlayer, newPlayer)
+	check("two recoveries, the second for the token", false, newPlayer)
 }
 
 // When no new token can be made, the old one rides the URL that a recovery gets. In the link
@@ -467,24 +472,36 @@ func saying(left time.Duration) string {
 // no n is solved in a link that is over: the rebuild gets another one.
 //
 // The solver hears of the player that solved something in the link. That is the one of the
-// client which the playlist or the manifest came from. If nothing had to be solved, it hears of
-// none.
+// client which the playlist or the manifest came from. If nothing had to be solved, or if the
+// answer names the token, it hears of none.
 func TestTheHooksOfACaptureReportItsLink(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		hls     bool
 		n       string // the challenge in the link
+		named   bool   // the token, by the answer
 		after   time.Duration
 		over    bool
 		players []string // that the solver hears of by each hook
 	}{
-		{"HLS", true, "/n/" + nChal, 71 * time.Second, false, []string{nPlayer}},
-		{"HLS, without a challenge", true, "", 71 * time.Second, false, nil},
-		{"HLS, at its end", true, "/n/" + nChal, 350 * time.Minute, true, nil},
-		{"DASH", false, "", 45 * time.Second, false, []string{nPlayer}},
-		{"DASH, at its end", false, "", 350 * time.Minute, true, nil},
+		{"HLS", true, "/n/" + nChal, false, 71 * time.Second, false, []string{nPlayer}},
+		{"HLS, without a challenge", true, "", false, 71 * time.Second, false, nil},
+		{"HLS, refused for its token", true, "/n/" + nChal, true, 71 * time.Second, false, nil},
+		{"HLS, at its end", true, "/n/" + nChal, false, 350 * time.Minute, true, nil},
+		{"DASH", false, "", false, 45 * time.Second, false, []string{nPlayer}},
+		{"DASH, refused for its token", false, "", true, 45 * time.Second, false, nil},
+		{"DASH, at its end", false, "", false, 350 * time.Minute, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.named {
+				refused := []*engine.SegmentDownloader{refusedDownload(t), refusedDownload(t)}
+				prev := newSegmentDownloader
+				newSegmentDownloader = func(engine.DownloaderOptions) (d *engine.SegmentDownloader) {
+					d, refused = refused[0], refused[1:]
+					return d
+				}
+				t.Cleanup(func() { newSegmentDownloader = prev })
+			}
 			synctest.Test(t, func(t *testing.T) {
 				solver, solved := nSolver(solvedAs, nil)
 				maker := &recordingMaker{}
@@ -788,9 +805,8 @@ func TestARebuildAfterARefusalGetsANewToken(t *testing.T) {
 // And the monitor saw the quality change, which is why the old link has nothing more: the
 // downloads can still say that they lost it, because they end what they are doing first.
 //
-// The answer here names the token, so no player hears of the refusal. The maker hears of it as
-// soon as the stream is known to be live: before the loop waits, or it would be too late to
-// count (potoken.Maker.LinkRefused).
+// The maker hears of the refusal as soon as the stream is known to be live: before the loop
+// waits, or it would be too late to count (potoken.Maker.LinkRefused).
 func TestHowARunEndsDecidesWhetherItsLinkIsReported(t *testing.T) {
 	gaveUp := errors.New("HLS playlist fetch failed after 6 consecutive errors: HTTP 403")
 	anew := []string{"mint ACCOUNT", "mint VIDEO", "link refused token-for-ACCOUNT", "mint ACCOUNT"}
@@ -809,9 +825,6 @@ func TestHowARunEndsDecidesWhetherItsLinkIsReported(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			refused := refusedDownload(t)
-			if l := holdLink(mediaLink{player: nPlayer, token: "T"}).refused(refused); l.player != "" || l.token != "T" {
-				t.Errorf("the refused link is %+v, want it without the player", l)
-			}
 			synctest.Test(t, func(t *testing.T) {
 				serveInBubble(t, &manifestHandler{body: potTestMPD})
 				maker := &recordingMaker{}
