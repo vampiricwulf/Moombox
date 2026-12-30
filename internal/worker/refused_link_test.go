@@ -747,11 +747,6 @@ func TestARebuildAfterARefusalGetsANewToken(t *testing.T) {
 // soon as the stream is known to be live: before the loop waits, or it would be too late to
 // count (potoken.Maker.LinkRefused).
 func TestHowARunEndsDecidesWhetherItsLinkIsReported(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = io.WriteString(w, "missing_pot")
-	}))
-	defer srv.Close()
 	gaveUp := errors.New("HLS playlist fetch failed after 6 consecutive errors: HTTP 403")
 	anew := []string{"mint ACCOUNT", "mint VIDEO", "link refused token-for-ACCOUNT", "mint ACCOUNT"}
 	unchanged := []string{"mint ACCOUNT", "mint VIDEO"}
@@ -768,13 +763,7 @@ func TestHowARunEndsDecidesWhetherItsLinkIsReported(t *testing.T) {
 		{"the quality changed", engine.ErrQualityLost, false, &QualityInfo{Width: 640, Height: 360, Label: "360p"}, unchanged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// It stops on a refusal, for real, before the bubble with its own clock begins.
-			refused := engine.NewSegmentDownloader(engine.DownloaderOptions{BaseURL: srv.URL + "/index.m3u8",
-				OutputFile: filepath.Join(t.TempDir(), "video_stream"), IsHls: true, StartSeq: -1})
-			refused.SetFastDelaysForTests(500)
-			if err := refused.Start(t.Context()); err == nil || !refused.StoppedOnRefusal() {
-				t.Fatalf("Start = %v, StoppedOnRefusal = %v; want a run that stopped on a refusal", err, refused.StoppedOnRefusal())
-			}
+			refused := refusedDownload(t)
 			if l := holdLink(mediaLink{player: nPlayer, token: "T"}).refused(refused); l.player != "" || l.token != "T" {
 				t.Errorf("the refused link is %+v, want it without the player", l)
 			}
@@ -807,6 +796,58 @@ func TestHowARunEndsDecidesWhetherItsLinkIsReported(t *testing.T) {
 			})
 		})
 	}
+}
+
+// refusedDownload is a download that has stopped on a refusal, for real, whose answer names the
+// token. A test makes it before its bubble with a clock of its own begins.
+func refusedDownload(t *testing.T) *engine.SegmentDownloader {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, "missing_pot")
+	}))
+	defer srv.Close()
+	d := engine.NewSegmentDownloader(engine.DownloaderOptions{BaseURL: srv.URL + "/index.m3u8",
+		OutputFile: filepath.Join(t.TempDir(), "video_stream"), IsHls: true, StartSeq: -1})
+	d.SetFastDelaysForTests(500)
+	if err := d.Start(t.Context()); err == nil || !d.StoppedOnRefusal() {
+		t.Fatalf("Start = %v, StoppedOnRefusal = %v; want a run that stopped on a refusal", err, d.StoppedOnRefusal())
+	}
+	return d
+}
+
+// If every link is refused while YouTube calls the stream live, the loop gives up in the end and
+// sets up nothing more. The last link is reported all the same, or the next job would get its
+// token.
+func TestTheLastLinkBeforeTheLoopGivesUpIsReported(t *testing.T) {
+	refused := refusedDownload(t)
+	synctest.Test(t, func(t *testing.T) {
+		serveInBubble(t, &manifestHandler{body: potTestMPD})
+		live := &youtube.VideoInfo{StreamStatus: youtube.StreamLive, DashManifestURL: "http://m.invalid/manifest", DashManifestSource: "web_safari",
+			GvsBinding: "ACCOUNT", GvsBindingKind: youtube.BindingDataSyncID}
+		o, db, job := liveEndHarness(t, func() (*youtube.VideoInfo, error) { return live, nil })
+		maker := &recordingMaker{numbered: true}
+		o.solver, o.potProvider = stubCipherSolver{}, bgutils.NewPotProvider(maker, discardLogger{})
+		orig := newSegmentDownloader
+		newSegmentDownloader = func(engine.DownloaderOptions) *engine.SegmentDownloader { return refused }
+		t.Cleanup(func() { newSegmentDownloader = orig })
+		first, err := o.refreshDownload(t.Context(), job, live, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tracker := NewProgressTracker(db, job.Job.ID, discardLogger{}, 0)
+		var lastSeg atomicTimeValue
+		_, _, err = o.runLiveStreamDownload(t.Context(), job, job, 0, false, live, first, tracker, func() bool { return false }, &lastSeg)
+		tracker.Close()
+		time.Sleep(2 * activityUpdateInterval) // the progress line's ticker ends
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := fmt.Sprintf("token-for-ACCOUNT-%d", maker.minted["ACCOUNT"])
+		if token, err := o.potProvider.GeneratePoTokenString(t.Context(), "ACCOUNT", false); err != nil || token == last {
+			t.Errorf("the next job gets %q (%v), want another token than that of the last refused link", token, err)
+		}
+	})
 }
 
 // A setup can be refused itself, when it asks for its master playlist or its manifest. It
