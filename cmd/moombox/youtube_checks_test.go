@@ -265,7 +265,7 @@ func TestTheStartCheck(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			inChecksTrial(t, func(t *testing.T, x *checksTrial) {
-				x.checkAfterStart(x.ctx)
+				x.checkAfterStart(x.ctx, func() bool { return true })
 				test(t, x)
 			})
 		})

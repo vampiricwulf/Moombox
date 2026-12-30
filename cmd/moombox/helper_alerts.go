@@ -145,6 +145,14 @@ func (a *helperAlerts) closeEarlier(c ythelper.Capability) bool {
 	return true
 }
 
+// anyOpen reports whether the operator was told of a failure and not yet that it is over, be
+// it by this run or an earlier one.
+func (a *helperAlerts) anyOpen() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.tokens.open || a.signatures.open
+}
+
 // stop ends all this: when it has returned, nothing is sent any more. What is open stays
 // open in the file, for the next run.
 func (a *helperAlerts) stop() {

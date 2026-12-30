@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/cipher"
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/connectivity"
+	"github.com/vampiricwulf/Moombox/internal/database"
 	"github.com/vampiricwulf/Moombox/internal/jshost"
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
 	"github.com/vampiricwulf/Moombox/internal/logger"
@@ -25,12 +27,17 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/worker"
 )
 
+// recordsYouTube is the configuration of somebody who records a channel on YouTube.
+func recordsYouTube() *config.MoomboxConfig {
+	return &config.MoomboxConfig{Channels: []config.ChannelConfig{{ID: "UC0123456789012345678901"}}}
+}
+
 // wiredHelper is Moombox as far as its YouTube helper reaches, wired by startYouTubeChecks.
 // The workers are processes that o starts, and the rest is what the program has, too. Only
 // two things would need YouTube: the scripts of the player lie in its folder as if they had
 // been fetched before, and workerTokens makes the tokens. alerts is the file with the
 // alerts that an earlier run has left open.
-func wiredHelper(t *testing.T, hub *web.WebSocketHub, alerts string, o jshost.Options) (*runState, *notificationtest.Recorder) {
+func wiredHelper(t *testing.T, hub *web.WebSocketHub, cfg *config.MoomboxConfig, alerts string, o jshost.Options) (*runState, *notificationtest.Recorder) {
 	t.Helper()
 	dir := t.TempDir()
 	write := func(path string, content []byte) {
@@ -57,6 +64,11 @@ func wiredHelper(t *testing.T, hub *web.WebSocketHub, alerts string, o jshost.Op
 	}
 	t.Cleanup(log.Close)
 	log.SuppressStdout()
+	db, err := database.Open(filepath.Join(dir, "moombox.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
 	players, err := cipher.NewPlayers(dir, log)
 	if err != nil {
 		t.Fatal(err)
@@ -71,10 +83,10 @@ func wiredHelper(t *testing.T, hub *web.WebSocketHub, alerts string, o jshost.Op
 	ctx, cancel := context.WithCancel(t.Context())
 	sent := notificationtest.New()
 	s := &runState{
-		ctx: ctx, log: log, wsHub: hub, notifyMgr: sent,
+		ctx: ctx, log: log, wsHub: hub, notifyMgr: sent, db: db, configStore: config.NewStore(cfg, ""),
 		openAlerts:  loadOpenAlerts(filepath.Join(dir, openAlertsFileName), log),
 		connMon:     connectivity.NewMonitor(log), // which says that Moombox is online until it is started
-		dlWorker:    worker.NewDownloadWorker(nil, nil, &config.MoomboxConfig{}, log, nil),
+		dlWorker:    worker.NewDownloadWorker(nil, nil, cfg, log, nil),
 		helper:      helper,
 		potProvider: bgutils.NewPotProvider(helper.maker, log),
 	}
@@ -123,7 +135,7 @@ func TestAnIdleWorkerIsSilent(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			hub := web.NewWebSocketHub(&nopLogger{})
 			nextFrame := connectDashboard(t, hub)
-			s, sent := wiredHelper(t, hub, c.alerts, jshost.Options{Exe: jshost.SelfPath, Idle: 500 * time.Millisecond})
+			s, sent := wiredHelper(t, hub, recordsYouTube(), c.alerts, jshost.Options{Exe: jshost.SelfPath, Idle: 500 * time.Millisecond})
 
 			if _, err := s.potProvider.GeneratePoTokenString(t.Context(), "a video", false); err != nil {
 				t.Errorf("a token: %v", err)
@@ -188,7 +200,7 @@ func TestAnOutageEndsAlthoughNoJobAsks(t *testing.T) {
 					start()
 					return jshost.SelfPath()
 				}
-				s, sent := wiredHelper(t, hub, `{}`, jshost.Options{Exe: exe, Idle: helperIdle})
+				s, sent := wiredHelper(t, hub, recordsYouTube(), `{}`, jshost.Options{Exe: exe, Idle: helperIdle})
 				wantSent := func(titles ...string) {
 					t.Helper()
 					if !c.heard {
@@ -240,6 +252,51 @@ func TestAnOutageEndsAlthoughNoJobAsks(t *testing.T) {
 	}
 }
 
+// Whoever records nothing from YouTube can be where it is blocked. A check would fail there
+// and end in a warning that nobody can clear or turn off. What counts is what is recorded,
+// not the logins: public channels need none, and one stays when its channels have gone.
+func TestWhoGetsTheCheckAfterTheStart(t *testing.T) {
+	onYouTube, onTwitch, off := config.ChannelConfig{ID: "UC0123456789012345678901"}, config.ChannelConfig{ID: "somebody", Platform: "twitch"}, false
+	switchedOff := onYouTube
+	switchedOff.Enabled = &off
+	for name, c := range map[string]struct {
+		channels []config.ChannelConfig
+		logins   []string
+		jobs     map[string]database.JobStatus // by their platforms
+		alerts   string                        // that an earlier run has left open
+		checked  bool
+	}{
+		"a channel on YouTube, and a login at Twitch":        {channels: []config.ChannelConfig{onYouTube}, logins: []string{"twitch"}, checked: true},
+		"a login at YouTube, and a channel on Twitch":        {channels: []config.ChannelConfig{onTwitch}, logins: []string{"youtube", "twitch"}},
+		"a channel on YouTube that is switched off":          {channels: []config.ChannelConfig{switchedOff}},
+		"a video that waits":                                 {jobs: map[string]database.JobStatus{"youtube": database.StatusQueued}, checked: true},
+		"a finished video, and a stream on Twitch that runs": {jobs: map[string]database.JobStatus{"youtube": database.StatusFinished, "twitch": database.StatusLive}},
+		"an alert about tokens":                              {alerts: `{"sidecarDown":true}`, checked: true},
+		"an alert about signatures":                          {alerts: `{"signaturesDown":true}`, checked: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var checked atomic.Bool
+				exe := func() (string, error) {
+					checked.Store(true)
+					return "", errors.New("no worker is needed here")
+				}
+				cfg := &config.MoomboxConfig{Channels: c.channels, Cookies: config.CookiesConfig{Platforms: c.logins}}
+				s, _ := wiredHelper(t, nil, cfg, cmp.Or(c.alerts, `{}`), jshost.Options{Exe: exe, Idle: helperIdle})
+				for platform, status := range c.jobs { // they come after the start, and before the check
+					if _, err := s.db.AddJob(&database.Job{ID: platform, VideoID: platform, URL: "https://example.invalid/" + platform, Platform: platform, Status: status}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				synctest.Sleep(2 * time.Minute)
+				if checked.Load() != c.checked {
+					t.Errorf("tokens are checked: %v, want %v", checked.Load(), c.checked)
+				}
+			})
+		})
+	}
+}
+
 // While Moombox is offline or YouTube holds it off, a check would find out nothing, and
 // would only ask YouTube for more. So the one after the start waits until that is over.
 func TestTheChecksWaitWhileYouTubeIsLeftAlone(t *testing.T) {
@@ -266,7 +323,7 @@ func TestTheChecksWaitWhileYouTubeIsLeftAlone(t *testing.T) {
 					starts.Add(1)
 					return "", errors.New("no worker is needed here")
 				}
-				s, _ := wiredHelper(t, nil, `{}`, jshost.Options{Exe: exe, Idle: helperIdle})
+				s, _ := wiredHelper(t, nil, recordsYouTube(), `{}`, jshost.Options{Exe: exe, Idle: helperIdle})
 				end := begin(s)
 				synctest.Sleep(time.Hour - time.Second)
 				if n := starts.Load(); n != 0 {
