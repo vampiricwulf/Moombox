@@ -1591,7 +1591,7 @@ Moombox has the player itself answer both, in the script worker (`WorkerSolver`,
 
 Two can do it, and both work in the script worker (`preparePlayer`, `internal/jsworker/players.go`):
 
-- **The port** is a Go port of yt-dlp's ejs (`internal/cipher/extractor.go`). It takes about a second on a PC: 0.9 s for the main script and 1.2 s for the `tcl` one of the player of 2026-12-29, with the start of the worker.
+- **The port** is a Go port of yt-dlp's ejs (`internal/cipher/extractor.go`). It takes about a second on a PC: with the player of 2026-12-29, 0.9 s for the main script, the start of the worker included, and 1.2 s for the `tcl` one.
 - **ejs itself**, unchanged, took 13.5 and 24.1 s for the same two, and takes minutes on a small board. It is the safety net for what the port cannot do yet (owner ruling SW-2). When YouTube breaks both and upstream repairs ejs, a release with their file repairs Moombox, and the port can follow later.
 
 What either of them gives is the player's text with the two solvers in it. The worker makes the body of a function of it and compiles that (`compilePlayer`). From then on the player is quick: loading it took 35 to 40 ms, and an answer 1 to 2 ms.
@@ -1697,7 +1697,7 @@ Tokens and signatures can stop working at any time: YouTube changes its scripts,
 - an answer from a learned signature pattern, because it proves nothing about the player;
 - an answer to a signature while no `n` of that player is answered, or the other way round, because no download works then.
 
-**One bad moment alarms nobody.** A first failure only brings about a check 30 s later, and a second one a minute after that. When both have failed as well, the state fails. From then on there is a check every 5 minutes, and every 30 minutes after an hour. Further failures only change the reason. If they counted, ten formats of one video would raise the alarm. A reason that only says that there is no worker does not take the place of one that also says why. A check makes a real token, or has a player answer one signature and one `n` (`WorkerSolver.Check`). That is the player that failed, or in an outage one that may be to blame for it (below). If there is neither, or if nobody has asked for that player for a day, it is the one on YouTube's homepage. A check may take 5 minutes.
+**One bad moment alarms nobody.** A first failure only brings about a check 30 s later, and a second one a minute after that. When both have failed as well, the state fails. From then on there is a check every 5 minutes, and every 30 minutes after an hour. Further failures only change the reason. If they counted, ten formats of one video would raise the alarm. A reason that only says that there is no worker does not take the place of one that also says why. A check makes a real token, or has a player answer one signature and one `n` (`WorkerSolver.Check`). That is the player that failed, or in an outage one that may be to blame for it (below). If there is neither, or if nobody has asked for that player for a day, it is the one on YouTube's homepage, or, when that cannot be read, the one that a download has needed last (`currentPlayer`, `cmd/moombox/youtube_checks.go`). A check may take 5 minutes.
 
 **What ends a failure:**
 
