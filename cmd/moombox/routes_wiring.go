@@ -53,6 +53,7 @@ func (s *runState) wireRoutes() func() {
 		Version:            version,
 		StartTime:          s.startTime,
 		GetActivePlatforms: s.getActivePlatforms,
+		GetYouTubeHelper:   s.youtubeChecks.watch.Status,
 		// Both wire shapes come from routes' own projections rather than
 		// being rebuilt here. Three hand-written copies of the cookieStatus
 		// map existed across two packages and a field added to two of them

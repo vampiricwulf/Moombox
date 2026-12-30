@@ -7,43 +7,50 @@
 #   live-tests.sh --scan <log>             count the secrets a saved log holds (-v: where)
 #   live-tests.sh --sweep                  remove what a killed run left; run nothing
 #
-# Groups (each package runs alone with -count=1 -v, an explicit -run of the
-# group's live tests, and a timeout; a test two groups share runs once):
-#   youtube-auth  the YouTube tests that use the session (the quick check)
-#   youtube       every YouTube live test: anonymous extraction, login markers,
-#                 the session, the membership tab, a format URL served
-#   twitch        Twitch: token validation, the master playlist and the playback
-#                 token of a channel live now (picked from Twitch's top streams
-#                 unless one is set), that channel's growing VOD placed by the
-#                 video's timestamps (needs ffprobe); the offline-channel probe needs
-#                 MOOMBOX_LIVE_TWITCH_OFFLINE_CHANNEL
-#   cookies       every test that reads the cookie file (YouTube and Twitch;
-#                 the Twitch channel is picked as for twitch)
-#   bgutils       the sidecar's live PO-token mints and its death fallback
-#   cipher        the sidecar cipher solver against the player fixtures
-#                 (skipped when the tree has none), and today's player (main
-#                 and tv bodies) against sidecar and goja, which needs none
-#   tokens        opt-in, NOT in all: TestLiveTokensAreAccepted, does YouTube
-#                 accept the PO tokens that the script worker makes, by both
-#                 routes; needs a video that is live now (--video). Run it
-#                 only when that is in question, and once: it makes 12
-#                 requests, and YouTube limits whoever makes too many.
-#                 MOOMBOX_LIVE_TOKENS=<n> makes n tokens by each route
-#                 (default 1, at most 3). It is signed out: alone it opens no
-#                 cookie source and runs without the session probe
-#   all           youtube twitch bgutils cipher
-#   goja          opt-in, NOT in all: the goja BotGuard check, expected to FAIL
-#                 while BotGuard rejects goja
-#   pot-accept    opt-in, NOT in all: TestGojaPotAcceptance, which exists only in
-#                 the research worktree; use with --worktree and a video
-#   port-verify   opt-in, NOT in all; run it after a client port.
-#                 TestLivePortVerify runs the player cascade signed in and
-#                 signed out and prints every player call it sent (a few
-#                 dozen calls); TestLivePortEndToEnd (internal/worker, needs
-#                 ffmpeg and ffprobe) runs a signed-in VOD, a signed-out
+# Each group answers a question. Run it only when that is in question, once,
+# and the smallest part that answers it (--run), and never again just to see it
+# pass. YouTube limits an address that asks for too much, and the owner's
+# Moombox is behind it, too.
+#
+# The groups, and how many requests they make (each package runs alone with
+# -count=1 -v, an explicit -run of the group's live tests, and a timeout; a test
+# two groups share runs once):
+#   youtube-auth  is the owner's YouTube session alive: the account page,
+#                 Premium, the membership tab? 4 to YouTube
+#   youtube       does extraction work, signed in and signed out, and does
+#                 YouTube serve a link with our signature and n? Has
+#                 youtube-auth in it. About 30 to YouTube
+#   twitch        does Twitch work: the token, the master playlist and the
+#                 playback token of a channel live now (picked from Twitch's top
+#                 streams unless one is set), that channel's growing VOD placed
+#                 by the video's timestamps (needs ffprobe)? The offline-channel
+#                 probe needs MOOMBOX_LIVE_TWITCH_OFFLINE_CHANNEL. About 30 to
+#                 Twitch
+#   cookies       does everything work that reads the cookie file, on both
+#                 platforms (the channel is picked as for twitch)? About 15 to
+#                 YouTube and 5 to Twitch
+#   cipher        can the port of ejs and ejs itself solve today's player? Each
+#                 is asked on its own, so the failing line names one of them
+#                 (main/port, main/ejs, tcl/port, tcl/ejs). 3 to YouTube
+#   all           youtube twitch cipher
+#   tokens        NOT in all: does YouTube accept the PO tokens that the script
+#                 worker makes, by both routes? Needs a video that is live now
+#                 (--video). 12 to YouTube and Google.
+#                 MOOMBOX_LIVE_TOKENS=<n> makes n tokens by each route (default
+#                 1, at most 3)
+#   port-verify   NOT in all: does every client still answer that the player
+#                 cascade asks? Once, after a client port. TestLivePortVerify
+#                 runs the cascade signed in and signed out and prints every
+#                 player call it sent; TestLivePortEndToEnd (internal/worker,
+#                 needs ffmpeg and ffprobe) runs a signed-in VOD, a signed-out
 #                 age-restricted VOD (web_embedded's HLS master), a signed-out
 #                 made-for-kids VOD and a signed-in live capture through a
-#                 download worker in a temp directory, each to a muxed file
+#                 download worker in a temp directory, each to a muxed file.
+#                 About 100 to YouTube, and the four downloads
+# cipher and tokens are signed out: with nothing beside them, the cookie source
+# is not opened. Any other run begins with the session probe, one request to
+# YouTube and one to Twitch (--no-probe leaves it out).
+#
 # Excluded for good: TestLiveFirefoxRefreshWritesTheProfile (it launches a
 # browser and writes its profile) and TestLivePgroupSeesAndKillsARealGroup
 # (a Linux process-group smoke test with no service behind it).
@@ -55,8 +62,7 @@
 #                            scenario of a live check can be rerun alone
 #   --worktree <dir>         run the group tests in another Moombox tree (the
 #                            session probe always runs from this script's tree)
-#   --video <id|url>         the video for tokens, which does not run without
-#                            it, and for pot-accept (else MOOMBOX_POT_ACCEPT_VIDEO)
+#   --video <id|url>         the video for tokens, which does not run without it
 #   --twitch-channel <login> the live channel for the Twitch channel tests
 #   --timeout <dur>          per package (default 10m, or MOOMBOX_LIVE_TIMEOUT)
 #   --no-probe               skip the session probe that runs first
@@ -69,7 +75,6 @@
 #   MOOMBOX_LIVE_TWITCH_CHANNEL           a Twitch login that is live right now
 #   MOOMBOX_LIVE_TWITCH_OFFLINE_CHANNEL   a Twitch login that is offline right now
 #   MOOMBOX_LIVE_YT_EXPECT_PREMIUM        yes|no: what the account is known to have
-#   MOOMBOX_POT_ACCEPT_VIDEO, MOOMBOX_POT_ACCEPT_CLIENTS, MOOMBOX_POT_ACCEPT_PLAYER_POT
 #   MOOMBOX_LIVE_TIMEOUT                  the per-package timeout
 #
 # THE COOKIE SOURCE IS READ-ONLY AND NEVER DISPLAYED. Only the helper
@@ -149,17 +154,8 @@ group_entries() {
 		printf 'internal/youtube\tTestLiveAuthenticatedAccountProbe,TestLivePremiumVerdict,TestLiveMembershipTabParses,TestLiveFormatURLServes\n'
 		printf 'internal/twitch\tTestLiveAuthenticatedTokenValidate,TestLivePlaybackTokenShape,TestLiveOfflineChannelPlaybackToken\n'
 		;;
-	bgutils)
-		printf 'internal/bgutils\tTestSidecarFallsBackOnDeath\n'
-		printf 'internal/bgutils/sidecar\tTestSidecarLivePoToken,TestSidecarLiveGvsMint\n'
-		;;
-	cipher)
-		printf 'internal/cipher\tTestSidecarSolverLive,TestSidecarSolverGojaParity,TestSidecarSolverLiveTVRetry\n'
-		printf 'internal/youtube\tTestLiveCurrentPlayerSolves\n'
-		;;
+	cipher) printf 'internal/youtube\tTestLiveCurrentPlayerSolves\n' ;;
 	tokens) printf 'internal/potoken\tTestLiveTokensAreAccepted\n' ;;
-	goja) printf 'internal/bgutils\tTestBotGuardLiveFingerprint\n' ;;
-	pot-accept) printf 'internal/bgutils\tTestGojaPotAcceptance\n' ;;
 	port-verify)
 		printf 'internal/youtube\tTestLivePortVerify\n'
 		printf 'internal/worker\tTestLivePortEndToEnd\n'
@@ -171,7 +167,7 @@ group_entries() {
 	*) return 1 ;;
 	esac
 }
-known_groups="youtube-auth youtube twitch cookies bgutils cipher tokens all goja pot-accept port-verify"
+known_groups="youtube-auth youtube twitch cookies cipher all tokens port-verify"
 
 # ---- arguments ------------------------------------------------------------
 groups=()
@@ -189,7 +185,7 @@ while [ $# -gt 0 ]; do
 	case $1 in
 	--list)
 		for g in $known_groups; do
-			[ "$g" = all ] && { echo "all: youtube twitch bgutils cipher"; continue; }
+			[ "$g" = all ] && { echo "all: youtube twitch cipher"; continue; }
 			group_entries "$g" | while IFS=$'\t' read -r p t; do echo "$g: $p ${t//,/ }"; done
 		done
 		exit 0
@@ -206,7 +202,7 @@ while [ $# -gt 0 ]; do
 	--no-cookies) use_cookies=0 ;;
 	-h | --help) usage ;;
 	-*) usage ;;
-	all) groups+=(youtube twitch bgutils cipher) ;;
+	all) groups+=(youtube twitch cipher) ;;
 	*)
 		group_entries "$1" >/dev/null || { echo "unknown group: $1 (known: $known_groups)" >&2; exit 2; }
 		groups+=("$1")
@@ -214,12 +210,14 @@ while [ $# -gt 0 ]; do
 	esac
 	shift
 done
-[ ${#groups[@]} -gt 0 ] || groups=(youtube twitch bgutils cipher)
+[ ${#groups[@]} -gt 0 ] || groups=(youtube twitch cipher)
 
-# tokens is signed out: when nothing else runs, there is no session to check
-# and no reason to open the cookie source.
+# cipher and tokens are signed out: when nothing else runs, there is no session
+# to check and no reason to open the cookie source.
 signed_out=1
-for g in "${groups[@]}"; do [ "$g" = tokens ] || signed_out=0; done
+for g in "${groups[@]}"; do
+	case $g in cipher | tokens) ;; *) signed_out=0 ;; esac
+done
 if [ "$signed_out" = 1 ]; then
 	use_cookies=0
 	probe=0
@@ -278,8 +276,7 @@ if [ "$sweep_only" = 1 ]; then
 	exit
 fi
 
-# One run at a time: the bgutils and cipher tests depend on timing, and two
-# runs would share nothing safely.
+# One run at a time: two would share nothing safely, and ask for twice as much.
 if ! mkdir "$state/live-tmp/lock" 2>/dev/null; then
 	if stale "$state/live-tmp/lock"; then
 		rm -rf "$state/live-tmp/lock"
@@ -302,7 +299,7 @@ export NO_COLOR=1
 
 # ---- settings (a whitelist; never sourced) --------------------------------
 cookie_source="" twitch_channel="" twitch_offline="" expect_premium=""
-pot_video="" pot_clients="" pot_player_pot="" settings_timeout=""
+settings_timeout=""
 if [ -f "$settings" ]; then
 	while IFS= read -r line || [ -n "$line" ]; do
 		line=${line%$'\r'}
@@ -316,9 +313,6 @@ if [ -f "$settings" ]; then
 		MOOMBOX_LIVE_TWITCH_CHANNEL) twitch_channel=$val ;;
 		MOOMBOX_LIVE_TWITCH_OFFLINE_CHANNEL) twitch_offline=$val ;;
 		MOOMBOX_LIVE_YT_EXPECT_PREMIUM) expect_premium=$val ;;
-		MOOMBOX_POT_ACCEPT_VIDEO) pot_video=$val ;;
-		MOOMBOX_POT_ACCEPT_CLIENTS) pot_clients=$val ;;
-		MOOMBOX_POT_ACCEPT_PLAYER_POT) pot_player_pot=$val ;;
 		MOOMBOX_LIVE_TIMEOUT) settings_timeout=$val ;;
 		*) echo "live-tests: ignored unknown settings key: $key" >&2 ;;
 		esac
@@ -330,7 +324,6 @@ if [ -z "$cookie_source" ] && [ "$hooks" = 0 ] && [ -f D:/Moombox/cookies.txt ];
 	cookie_source=D:/Moombox/cookies.txt
 fi
 [ "$use_cookies" = 1 ] || cookie_source=""
-[ -n "$video" ] || video=$pot_video
 [ -n "$channel_opt" ] && twitch_channel=$channel_opt
 [ -n "$timeout" ] || timeout=${settings_timeout:-10m}
 
@@ -621,14 +614,14 @@ run_pkg() {
 	tmp_bs=$(native_bs "$run_dir/tmp")
 	local -a envs=(
 		-u MOOMBOX_LIVE_BROWSER_REFRESH -u MOOMBOX_LIVE_BROWSER_PATH -u MOOMBOX_LIVE_PGROUP
-		-u MOOMBOX_LIVE_GOJA_TEST -u MOOMBOX_LIVE_YT_PORT -u MOOMBOX_LIVE_YT_COOKIES -u MOOMBOX_LIVE_TWITCH_COOKIES
-		-u MOOMBOX_LIVE_TWITCH_PROBE -u MOOMBOX_POT_ACCEPT -u MOOMBOX_POT_ACCEPT_COOKIES
+		-u MOOMBOX_LIVE_YT_PORT -u MOOMBOX_LIVE_YT_COOKIES -u MOOMBOX_LIVE_TWITCH_COOKIES
+		-u MOOMBOX_LIVE_TWITCH_PROBE
 		-u MOOMBOX_LIVE_TOKENS_VIDEO
 		-u MOOMBOX_LIVE_TWITCH_CHANNEL -u MOOMBOX_LIVE_TWITCH_OFFLINE_CHANNEL
-		-u GODEBUG -u GOFLAGS -u NODE_OPTIONS GOTRACEBACK=single
+		-u GODEBUG -u GOFLAGS GOTRACEBACK=single
 		GOTMPDIR="$tmp_bs" TMP="$tmp_bs" TEMP="$tmp_bs" TMPDIR="$tmp_bs"
 		MOOMBOX_LIVE_COOKIES_PRIVATE=1
-		MOOMBOX_LIVE_YT_TEST=1 MOOMBOX_LIVE_BG_TEST=1 MOOMBOX_LIVE_CIPHER_TEST=1 MOOMBOX_LIVE_TWITCH_TEST=1
+		MOOMBOX_LIVE_YT_TEST=1 MOOMBOX_LIVE_TWITCH_TEST=1
 	)
 	IFS=, read -r -a names <<<"$tests"
 	# --run's first level picks the tests, the rest their subtests.
@@ -647,7 +640,6 @@ run_pkg() {
 	# Only the package that reads a platform's cookies gets a copy.
 	local want=""
 	case $pkg:$group in
-	*:pot-accept) [ "$rows_youtube" -gt 0 ] && want=pot ;;
 	internal/youtube:*) [ "$rows_youtube" -gt 0 ] && want=yt ;;
 	internal/worker:port-verify) [ "$rows_youtube" -gt 0 ] && want=yt ;;
 	internal/twitch:*) [ "$rows_twitch" -gt 0 ] && want=twitch ;;
@@ -659,20 +651,13 @@ run_pkg() {
 		case $want in
 		yt) envs+=(MOOMBOX_LIVE_YT_COOKIES="$(native "$work")") ;;
 		twitch) envs+=(MOOMBOX_LIVE_TWITCH_COOKIES="$(native "$work")") ;;
-		pot) envs+=(MOOMBOX_POT_ACCEPT_COOKIES="$(native "$work")") ;;
 		esac
 	fi
 	[ -n "$expect_premium" ] && envs+=(MOOMBOX_LIVE_YT_EXPECT_PREMIUM="$expect_premium")
 	[ -n "$twitch_channel" ] && envs+=(MOOMBOX_LIVE_TWITCH_CHANNEL="$twitch_channel")
 	[ -n "$twitch_offline" ] && envs+=(MOOMBOX_LIVE_TWITCH_PROBE=1 MOOMBOX_LIVE_TWITCH_OFFLINE_CHANNEL="$twitch_offline")
-	[ "$group" = goja ] && envs+=(MOOMBOX_LIVE_GOJA_TEST=1)
 	[ "$group" = port-verify ] && envs+=(MOOMBOX_LIVE_YT_PORT=1)
 	[ "$group" = tokens ] && envs+=(MOOMBOX_LIVE_TOKENS_VIDEO="$video")
-	if [ "$group" = pot-accept ]; then
-		envs+=(MOOMBOX_POT_ACCEPT=1 MOOMBOX_POT_ACCEPT_VIDEO="$video")
-		[ -n "$pot_clients" ] && envs+=(MOOMBOX_POT_ACCEPT_CLIENTS="$pot_clients")
-		[ -n "$pot_player_pot" ] && envs+=(MOOMBOX_POT_ACCEPT_PLAYER_POT="$pot_player_pot")
-	fi
 
 	local redact=(--cookies "$(native "$redact_base")")
 	[ -n "$work" ] && redact+=(--cookies "$(native "$work")")
@@ -723,19 +708,7 @@ if [ "$probe" = 1 ]; then
 	while IFS=$'\t' read -r p t; do run_pkg probe "$self_root" "$p" "$t"; done < <(group_entries probe)
 fi
 for g in "${groups[@]}"; do
-	if [ "$g" = pot-accept ] && [ -z "$video" ]; then
-		echo "### live-tests skip group=pot-accept reason=no video: pass --video or set MOOMBOX_POT_ACCEPT_VIDEO" | tee -a "$log"
-		continue
-	fi
-	while IFS=$'\t' read -r p t; do
-		# Only the fixture tests need the fixture: today's player
-		# (internal/youtube TestLiveCurrentPlayerSolves) runs without it.
-		if [ "$g" = cipher ] && [ "$p" = internal/cipher ] && [ ! -f "$tree/internal/cipher/testdata/player_cb017549.js" ]; then
-			echo "### live-tests skip group=cipher reason=internal/cipher: no player fixture in that tree: run bash .github/scripts/fetch-cipher-fixture.sh" | tee -a "$log"
-			continue
-		fi
-		run_pkg "$g" "$tree" "$p" "$t"
-	done < <(group_entries "$g")
+	while IFS=$'\t' read -r p t; do run_pkg "$g" "$tree" "$p" "$t"; done < <(group_entries "$g")
 done
 
 echo

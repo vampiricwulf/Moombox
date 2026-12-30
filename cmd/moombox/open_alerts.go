@@ -32,9 +32,9 @@ type openAlertsDoc struct {
 	// Disk is the disk family (diskAlerts): an open space warning or
 	// critical, and an open "Disk Monitoring Failed". Nil when neither is.
 	Disk *openDiskAlert `json:"disk,omitempty"`
-	// SidecarDown is an open "BotGuard Sidecar Down" (sidecarAlerts), or an open
-	// "YouTube Tokens Failing" (helperAlerts). The two share the key, so that each
-	// closes what the other has left open.
+	// SidecarDown is an open "YouTube Tokens Failing" (helperAlerts). The key is
+	// that of "BotGuard Sidecar Down", which older versions sent, so that the
+	// one is closed that such a version has left open.
 	SidecarDown bool `json:"sidecarDown,omitempty"`
 	// SignaturesDown is an open "YouTube Signatures Failing" (helperAlerts).
 	SignaturesDown bool `json:"signaturesDown,omitempty"`

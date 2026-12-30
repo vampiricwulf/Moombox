@@ -7,23 +7,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vampiricwulf/Moombox/internal/bgutils/sidecar"
 	"github.com/vampiricwulf/Moombox/internal/cookies"
 	"github.com/vampiricwulf/Moombox/internal/tui"
 	"github.com/vampiricwulf/Moombox/internal/web"
 )
 
-// An open dashboard is told when a re-login flag or the sidecar's health
-// changes, by a frame that carries nothing (owner ruling R2-D1): the tab
+// An open dashboard is told when a re-login flag or the active platforms
+// change, by a frame that carries nothing (owner ruling R2-D1): the tab
 // reads /api/status itself. Before this a tab kept the badges of its last
-// page load or reconnect.
+// page load or reconnect. That it is told of the YouTube helper too is in
+// TestAnOutageEndsAlthoughNoJobAsks.
 //
 // Mutants: nudgeDashboardStatus sending nothing; a payload added to the
-// frame; the sidecar subscription dropped.
+// frame.
 func TestStatusChangesNudgeTheDashboard(t *testing.T) {
-	sidecar.ResetHealthForTesting()
-	t.Cleanup(sidecar.ResetHealthForTesting)
-
 	hub := web.NewWebSocketHub(sweepTestLogger{})
 	next := connectDashboard(t, hub)
 	s := &runState{wsHub: hub}
@@ -42,13 +39,6 @@ func TestStatusChangesNudgeTheDashboard(t *testing.T) {
 	svc.OnReloginChange = s.reloginChanged
 	svc.FlagManualRelogin("youtube")
 	wantNudge("a re-login flag was raised")
-
-	unsub := s.wireSidecarStatusNudge()
-	defer unsub()
-	sidecar.PublishHealth(sidecar.Health{Healthy: false, Reason: "stdout EOF"})
-	wantNudge("the sidecar went down")
-	sidecar.PublishHealth(sidecar.Health{Healthy: true, Restarts: 1})
-	wantNudge("the sidecar came back")
 
 	s.activePlatformsChanged()
 	wantNudge("a dashboard save changed the active platforms")
@@ -108,8 +98,7 @@ func TestReloginFlagChangeReachesTheTUI(t *testing.T) {
 // names, the shape TestBothUIsShareOneHideFinishedAgeBroadcast pins.
 //
 // Mutants: the nudge dropped from the OnAuthChange dispatcher (a session the
-// 30-minute check rejects leaves the pill green); OnReloginChange unwired;
-// run never subscribing to the sidecar's health.
+// 30-minute check rejects leaves the pill green); OnReloginChange unwired.
 func TestStatusNudgeIsWiredToItsSources(t *testing.T) {
 	fset := token.NewFileSet()
 	services, err := parser.ParseFile(fset, "services.go", nil, 0)
@@ -137,31 +126,31 @@ func TestStatusNudgeIsWiredToItsSources(t *testing.T) {
 		t.Error("autoCookieSvc.OnReloginChange is not s.reloginChanged — a raised or lowered re-login flag reaches neither UI")
 	}
 
-	mainFile, err := parser.ParseFile(fset, "main.go", nil, 0)
-	if err != nil {
-		t.Fatalf("parse main.go: %v", err)
-	}
-	if !hasCallTo(mainFile, "s", "wireSidecarStatusNudge") {
-		t.Error("main.go never calls s.wireSidecarStatusNudge — a sidecar that recovers leaves 'sidecar down' on every open dashboard")
-	}
-
 	// The active cookie platforms: a dashboard save (OnActivePlatformsChange)
 	// and a TUI save (OnSaveConfig) each reach the open dashboards. Mutants:
 	// the hook wired back to resendTUICookieStatus alone; the TUI save
 	// without the nudge.
+	//
+	// And the status that a nudged tab reads has the YouTube helper in it. The
+	// dashboard takes a status without it for an older version's and warns of
+	// nothing. Mutant: GetYouTubeHelper unset.
 	wiring, err := parser.ParseFile(fset, "routes_wiring.go", nil, 0)
 	if err != nil {
 		t.Fatalf("parse routes_wiring.go: %v", err)
 	}
-	var platformsHook bool
+	var platformsHook, helperStatus bool
 	ast.Inspect(wiring, func(n ast.Node) bool {
 		if kv, ok := n.(*ast.KeyValueExpr); ok {
-			if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "OnActivePlatformsChange" && selectorIs(kv.Value, "s", "activePlatformsChanged") {
-				platformsHook = true
+			if k, ok := kv.Key.(*ast.Ident); ok {
+				platformsHook = platformsHook || k.Name == "OnActivePlatformsChange" && selectorIs(kv.Value, "s", "activePlatformsChanged")
+				helperStatus = helperStatus || k.Name == "GetYouTubeHelper"
 			}
 		}
 		return true
 	})
+	if !helperStatus {
+		t.Error("the status route has no GetYouTubeHelper — no dashboard ever warns that YouTube tokens or signatures fail")
+	}
 	if !platformsHook {
 		t.Error("OnActivePlatformsChange is not s.activePlatformsChanged — a dashboard save of the active platforms reaches no other dashboard")
 	}

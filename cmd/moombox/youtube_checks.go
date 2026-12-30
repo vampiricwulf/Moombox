@@ -6,7 +6,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vampiricwulf/Moombox/internal/bgutils"
 	"github.com/vampiricwulf/Moombox/internal/cipher"
+	"github.com/vampiricwulf/Moombox/internal/jshost"
 	"github.com/vampiricwulf/Moombox/internal/potoken"
 	"github.com/vampiricwulf/Moombox/internal/utils"
 	"github.com/vampiricwulf/Moombox/internal/ythelper"
@@ -19,6 +21,9 @@ const (
 	// pausePoll is how often the check after the start looks whether a pause is over.
 	pausePoll = 15 * time.Second
 
+	// outagePoll is how often somebody looks whether a worker can be started.
+	outagePoll = time.Minute
+
 	// checkBinding is what the token of a check is good for. That is no video and no
 	// visitor, and nobody gets the token.
 	checkBinding = "a check by Moombox"
@@ -27,7 +32,7 @@ const (
 // What the checks need of others.
 type (
 	youtubeTokenMaker interface {
-		Mint(ctx context.Context, binding string, fresh bool) (string, error)
+		bgutils.TokenMaker                             // the PotProvider has the same one
 		PlayerURL(ctx context.Context) (string, error) // of the player that YouTube's homepage names
 	}
 	youtubePlayerChecker interface {
@@ -46,7 +51,8 @@ var (
 
 // youtubeChecks finds out whether YouTube tokens and signatures can be made, by making some.
 // The watch has it do that when something has failed, and it does so by itself once, soon
-// after the start of Moombox. The watch also hears through it how downloads fare.
+// after the start of Moombox. The watch also hears through it how downloads fare, and that
+// no worker can be started when nobody else has reported that.
 type youtubeChecks struct {
 	watch  *ythelper.Watch // somebody has to call its Run
 	maker  youtubeTokenMaker
@@ -156,9 +162,7 @@ func (c *youtubeChecks) checkAfterStart(ctx context.Context) {
 		if utils.Sleep(ctx, startCheckDelay) != nil {
 			return
 		}
-		if c.checkOnce(ctx, ythelper.Tokens, "") {
-			c.alerts.succeeded(ythelper.Tokens)
-		}
+		c.hear(ythelper.Tokens, "", c.checkOnce(ctx, ythelper.Tokens, ""))
 		if !c.outwaitPause(ctx) {
 			return
 		}
@@ -169,21 +173,35 @@ func (c *youtubeChecks) checkAfterStart(ctx context.Context) {
 		}
 		// Each player comes in two families, whose answers differ, and a download can need
 		// either. So an alert that an earlier run has left open is over when both work.
-		both := true
-		for _, tcl := range []bool{false, true} {
-			address := cipher.PlayerURLOfFamily(cipher.PlayerURLForID(player), tcl)
-			both = c.checkOnce(ctx, ythelper.Signatures, cipher.PlayerIDFromURL(address)) && both
+		//
+		// What fails is reported last. If the other one worked after that, the watch, which has
+		// met neither before, would take it for a newer player and the failure for over.
+		type failure struct {
+			key string
+			err error
 		}
-		if both {
+		var failed []failure
+		for _, tcl := range []bool{false, true} {
+			key := cipher.PlayerIDFromURL(cipher.PlayerURLOfFamily(cipher.PlayerURLForID(player), tcl))
+			if err := c.checkOnce(ctx, ythelper.Signatures, key); err != nil {
+				failed = append(failed, failure{key, err})
+				continue
+			}
+			c.watch.Report(ythelper.Signatures, key, nil)
+		}
+		for _, f := range failed {
+			c.watch.Report(ythelper.Signatures, f.key, f.err)
+		}
+		if len(failed) == 0 {
 			c.alerts.succeeded(ythelper.Signatures)
 		}
 	}()
 }
 
-// checkOnce makes a check when nothing is paused, tells the watch what has come of it, and
-// returns whether it works. A failure says nothing if a pause has begun meanwhile. Then it
-// is made again after that.
-func (c *youtubeChecks) checkOnce(ctx context.Context, what ythelper.Capability, key string) (works bool) {
+// checkOnce makes a check when nothing is paused, and returns what has come of it, or the
+// error of ctx if that ends first. A failure says nothing if a pause has begun meanwhile.
+// Then it is made again after that.
+func (c *youtubeChecks) checkOnce(ctx context.Context, what ythelper.Capability, key string) error {
 	for c.outwaitPause(ctx) {
 		err := c.try(ctx, what, key)
 		if err != nil && c.paused() {
@@ -194,17 +212,77 @@ func (c *youtubeChecks) checkOnce(ctx context.Context, what ythelper.Capability,
 			result = err.Error()
 		}
 		c.logger.Debug("YouTube "+string(what)+" checked after the start", "player", key, "result", result)
-		c.watch.Report(what, key, err)
-		return err == nil
+		return err
 	}
-	return false
+	return ctx.Err()
 }
 
 // outwaitPause waits until nothing is paused. It returns false when ctx has ended: then, as
 // in a pause, YouTube is asked for nothing.
 func (c *youtubeChecks) outwaitPause(ctx context.Context) bool {
+	if ctx.Err() == nil && c.paused() {
+		c.logger.Debug("the check of YouTube tokens and signatures after the start waits, because Moombox is offline or YouTube holds it off")
+	}
 	for ctx.Err() == nil && c.paused() {
 		utils.Sleep(ctx, pausePoll)
 	}
 	return ctx.Err() == nil
+}
+
+// tellOfOutages tells the watch every minute that no worker can be started, while that is
+// so. Whoever finds it out reports it too. But an outage can also begin with a request of
+// which nobody does, like the solver's second opinion or one whose caller has no time left,
+// and it ends only when somebody asks for a worker again. Until then downloads do without
+// signatures where they can (cipher.WorkerSolver.ChallengesSolvable), so perhaps nobody
+// would. The checks of the watch do. It returns at once, and goes on until ctx ends.
+func (c *youtubeChecks) tellOfOutages(ctx context.Context) {
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				c.logger.Error("panic while looking after the YouTube helper", "panic", r)
+			}
+		}()
+		for utils.Sleep(ctx, outagePoll) == nil {
+			if !c.maker.CanStart() {
+				c.watch.Report(ythelper.Tokens, "", jshost.ErrUnavailable)
+			}
+		}
+	}()
+}
+
+// startYouTubeChecks has Moombox notice when it cannot make YouTube tokens or solve
+// signatures any more, and when it can again. The watch hears how that goes for the
+// downloads, checks by itself, and tells the open dashboards and the webhooks. The terminal
+// listens to it on its own (runTUI).
+//
+// run calls it once, after loading the alerts that an earlier run has left open. All of it
+// goes on until s.ctx ends, and stopYouTubeChecks returns when nobody is told anything any
+// more.
+func (s *runState) startYouTubeChecks() {
+	alerts := newHelperAlerts(s.notifyMgr, s.openAlerts, s.log)
+	paused := func() bool { return !s.connMon.IsOnline() || s.dlWorker.YouTubeHeld() }
+	c := newYouTubeChecks(s.helper.maker, s.helper.solver, alerts, paused, s.log)
+	s.youtubeChecks = c
+
+	s.potProvider.OnMint(c.minted)
+	s.helper.solver.OnResult(c.solved)
+	c.watch.OnChange(func(ythelper.Status) { s.nudgeDashboardStatus() })
+	c.watch.OnChange(alerts.onChange)
+
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		defer func() {
+			if r := recover(); r != nil {
+				s.log.Error("panic in the watch over the YouTube helper", "panic", r)
+			}
+		}()
+		c.watch.Run(s.ctx)
+	}()
+	c.checkAfterStart(s.ctx)
+	c.tellOfOutages(s.ctx)
+	s.stopYouTubeChecks = func() {
+		<-ended
+		alerts.stop()
+	}
 }

@@ -8,7 +8,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vampiricwulf/Moombox/internal/bgutils"
-	"github.com/vampiricwulf/Moombox/internal/bgutils/sidecar"
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/connectivity"
 	"github.com/vampiricwulf/Moombox/internal/cookies"
@@ -68,10 +67,10 @@ type runState struct {
 	// helper runs YouTube's scripts. It is closed at the end of the program, once
 	// nobody is left who could ask something of it (shutdown).
 	helper *youtubeHelper
-	// Nothing starts the BotGuard sidecar, so both are nil. sidecar_memory.go
-	// still names them.
-	bgSidecar    *sidecar.Sidecar
-	bgSupervisor *sidecar.Supervisor
+	// youtubeChecks is how Moombox notices that the helper fails, and
+	// stopYouTubeChecks ends that (startYouTubeChecks sets both).
+	youtubeChecks     *youtubeChecks
+	stopYouTubeChecks func()
 
 	// --- Worker + notifications ---
 	notifyMgr notifications.Notifier

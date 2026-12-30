@@ -95,8 +95,8 @@ func firstCall(calls []wiringCall, recv, name string) token.Pos {
 // state depends on: run() loads the state (and drops what nothing can close)
 // before any alerter is wired or any observer starts, every alerter is seeded
 // from it, and each is seeded before its first observation — the disk
-// alerter before the boot reading, the sidecar alerter before it subscribes
-// (SubscribeHealth delivers the current snapshot at once), the cookie
+// alerter before the boot reading, the YouTube helper's alerts when
+// startYouTubeChecks makes them, the cookie
 // refresh before the cookie startup sequence that runs its first check, and
 // every monitor covering a
 // platform before the monitors start. A seed placed after its observer's
@@ -105,9 +105,9 @@ func firstCall(calls []wiringCall, recv, name string) token.Pos {
 //
 // Mutants: drop any one seeding call, or hand one nil instead of
 // s.openAlerts, or move the state load below
-// s.wireMonitorCallbacks(), or SetUnrecoveredPlatforms below
-// startCookieSequence, or the disk alerter's restoreFrom below its boot
-// onBootReading, or the sidecar's below SubscribeHealth.
+// s.startYouTubeChecks() or s.wireMonitorCallbacks(), or
+// SetUnrecoveredPlatforms below startCookieSequence, or the disk alerter's
+// restoreFrom below its boot onBootReading.
 func TestEveryAlerterIsSeededBeforeItCanObserve(t *testing.T) {
 	run, fset := callsInFunc(t, "main.go", "run")
 	before := func(calls []wiringCall, what string, aRecv, aName, bRecv, bName string) {
@@ -124,20 +124,12 @@ func TestEveryAlerterIsSeededBeforeItCanObserve(t *testing.T) {
 	}
 	before(run, "state load", "", "loadOpenAlerts", "s", "wireMonitorCallbacks")
 	before(run, "drop unmonitored", "s.openAlerts", "dropUnmonitored", "s", "wireMonitorCallbacks")
-	before(run, "state load before the sidecar", "", "loadOpenAlerts", "s", "wireSidecarAlerts")
+	before(run, "state load before the YouTube helper", "", "loadOpenAlerts", "s", "startYouTubeChecks")
 	before(run, "monitors seeded before they start", "s", "wireMonitorCallbacks", "feedMon", "Start")
 	before(run, "auth", "cookieRefresh", "SetUnrecoveredPlatforms", "", "startCookieSequence")
 	before(run, "disk", "diskAlerter", "restoreFrom", "diskAlerter", "onBootReading")
 	if !seededFromState(run, "restoreFrom") {
 		t.Error("run(): the disk alerter is not seeded from s.openAlerts")
-	}
-
-	sc, scFset := callsInFunc(t, "sidecar_alerts.go", "wireSidecarAlerts")
-	if a, b := firstCall(sc, "a", "restoreFrom"), firstCall(sc, "sidecar", "SubscribeHealth"); a == token.NoPos || b == token.NoPos || a > b {
-		t.Errorf("wireSidecarAlerts: a.restoreFrom (%s) must come before sidecar.SubscribeHealth (%s)", scFset.Position(a), scFset.Position(b))
-	}
-	if !seededFromState(sc, "restoreFrom") {
-		t.Error("wireSidecarAlerts: the alerter is not seeded from s.openAlerts")
 	}
 
 	mc, _ := callsInFunc(t, "monitor_callbacks.go", "wireMonitorCallbacks")

@@ -14,7 +14,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/vampiricwulf/Moombox/internal/bgutils/sidecar"
 	"github.com/vampiricwulf/Moombox/internal/childproc"
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/cookies"
@@ -1310,27 +1309,13 @@ func (s *runState) runTUI() {
 	// Read after subscribing, so a transition before the read is in the seed.
 	app.SetOffline(!s.connMon.IsOnline())
 
-	// Wire BotGuard sidecar liveness to the TUI (program.Send, like
-	// connectivity above).
-	//
-	// The snapshot that ALREADY exists is seeded into the model first, and not
-	// through the subscription's immediate callback: app.Send is a no-op until
-	// tui.Run stores the program a few lines below, and initServices has
-	// published this health long before now (on a failed first start, and
-	// again from the supervisor a moment later). Without the seed the dominant
-	// failure — a sidecar that cannot start at all — would draw nothing at
-	// all, because the only later publish is the Healthy:true of a restart
-	// that never comes. A process with the sidecar disabled published nothing,
-	// CurrentHealth reports !ok, and the bar stays quiet, which is right.
-	if h, ok := sidecar.CurrentHealth(); ok {
-		app.SetHelperWarning(helperWarningOf(h))
-	}
-	// Then the subscription for every later transition. Its immediate callback
-	// re-sends the snapshot just seeded; that Send is dropped, which is
-	// harmless — it carries the same value.
-	unsubSidecarTUI := sidecar.SubscribeHealth(func(h sidecar.Health) {
-		app.Send(tui.HelperWarningMsg{Warning: helperWarningOf(h)})
+	// The warning that YouTube tokens or signatures fail, in the same two
+	// steps: every change from here on, then what stands already, of which
+	// OnChange tells nothing.
+	unsubHelperTUI := s.youtubeChecks.watch.OnChange(func(st ythelper.Status) {
+		app.Send(tui.HelperWarningMsg{Warning: st.Warning()})
 	})
+	app.SetHelperWarning(s.youtubeChecks.watch.Status().Warning())
 
 	// Suppress stdout logging while TUI runs — BubbleTea owns the alternate
 	// screen, and raw log writes corrupt the display. The TUI log panel
@@ -1357,7 +1342,7 @@ func (s *runState) runTUI() {
 	unsubTUITrimsChanged()
 	unsubTUIJobsChange()
 	unsubConnTUI()
-	unsubSidecarTUI()
+	unsubHelperTUI()
 
 	// Report dropped messages (helps diagnose missed TUI updates). A dropped
 	// job event is no longer a silently stale row — each streak of drops was
@@ -1370,15 +1355,6 @@ func (s *runState) runTUI() {
 	if n := tuiDroppedLogs.Load(); n > 0 {
 		s.log.Warn("TUI dropped log messages", slog.Int64("count", n))
 	}
-}
-
-// helperWarningOf is the terminal's warning for the sidecar's health: a sidecar
-// that is down shows as failing tokens.
-func helperWarningOf(h sidecar.Health) ythelper.Warning {
-	if !h.Healthy {
-		return ythelper.WarnTokens
-	}
-	return ythelper.WarnNone
 }
 
 // applyConfiguredLogLevel puts the running logger on a saved logs.log_level —

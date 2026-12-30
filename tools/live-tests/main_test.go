@@ -201,10 +201,10 @@ const fakeGo = `#!/usr/bin/env bash
 # and prints that, and reads its stdin (which must be empty). FAKE_MODE=sleep
 # sleeps instead, writing FAKE_RECORD.late if it is ever allowed to finish.
 pkg=${!#}
-p=${MOOMBOX_LIVE_YT_COOKIES:-${MOOMBOX_LIVE_TWITCH_COOKIES:-${MOOMBOX_POT_ACCEPT_COOKIES:-}}}
+p=${MOOMBOX_LIVE_YT_COOKIES:-${MOOMBOX_LIVE_TWITCH_COOKIES:-}}
 stdin=$(head -c 200 || true)
 run=-; prev=; for a in "$@"; do [ "$prev" = -run ] && run=$a; prev=$a; done
-echo "call run=$run pkg=${pkg#./} cwd=$(basename "$PWD") yt=${MOOMBOX_LIVE_YT_COOKIES:--} twitch=${MOOMBOX_LIVE_TWITCH_COOKIES:--} pot=${MOOMBOX_POT_ACCEPT_COOKIES:--} video=${MOOMBOX_POT_ACCEPT_VIDEO:--} live=${MOOMBOX_LIVE_TOKENS_VIDEO:--} private=${MOOMBOX_LIVE_COOKIES_PRIVATE:--} godebug=${GODEBUG:--} tmp=${TMP:--} channel=${MOOMBOX_LIVE_TWITCH_CHANNEL:--} stdin=${#stdin}" >>"$FAKE_RECORD"
+echo "call run=$run pkg=${pkg#./} cwd=$(basename "$PWD") yt=${MOOMBOX_LIVE_YT_COOKIES:--} twitch=${MOOMBOX_LIVE_TWITCH_COOKIES:--} live=${MOOMBOX_LIVE_TOKENS_VIDEO:--} private=${MOOMBOX_LIVE_COOKIES_PRIVATE:--} godebug=${GODEBUG:--} tmp=${TMP:--} channel=${MOOMBOX_LIVE_TWITCH_CHANNEL:--} stdin=${#stdin}" >>"$FAKE_RECORD"
 echo "=== RUN   TestFake"
 if [ "$FAKE_MODE" = sleep ]; then
 	echo "    fake_test.go:1: sleeping"
@@ -292,10 +292,9 @@ func (r *runnerEnv) leftovers() []string {
 // that platform's cookies gets one, every copy is gone when the run ends (a
 // failing test included), and neither the console nor the saved log holds a
 // cookie value. It also runs the paths the owner's run does not: a
-// two-package group, no cookies, pot-accept in another tree, with and
-// without a video, and tokens, which is signed out: alone it opens no cookie
-// source and runs without the session probe, and beside other groups it gets
-// no copy.
+// two-package group, no cookies, another tree, and tokens and cipher, which
+// are signed out: alone they open no cookie source and run without the session
+// probe. Beside other groups tokens gets no copy.
 func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 	bash := bashPath(t)
 	abs, err := filepath.Abs(filepath.Join("..", ".."))
@@ -303,7 +302,7 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	ownTree := filepath.Base(abs)
-	cookieVar := map[string]string{"internal/youtube": "yt", "internal/twitch": "twitch", "internal/bgutils": "pot"}
+	cookieVar := map[string]string{"internal/youtube": "yt", "internal/twitch": "twitch"}
 	cases := []struct {
 		name     string
 		args     []string // "{tree}" is replaced by the other tree's path
@@ -314,7 +313,6 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 		cwd      string
 		want     []string
 		channel  string // the live channel the internal/twitch run must get
-		onlyPkg  string // when set, the one package that may run
 		run      string // when set, the -run pattern go test must get
 		probe    bool   // without --no-probe
 	}{
@@ -332,18 +330,12 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 			run: "^(TestLivePremiumVerdict)$/signed_out_(vod|live)"},
 		{name: "no cookies", args: []string{"--no-cookies", "youtube-auth"}, mode: "pass", calls: 1, cwd: ownTree,
 			want: []string{"Cookie source: none (cookie tests skip)"}},
-		{name: "pot-accept in another tree", args: []string{"--worktree", "{tree}", "--video", "aqz-KE-bpKQ", "pot-accept"},
-			mode: "pass", calls: 1, cookies: true, cwd: "othertree", want: []string{"PASS  internal/bgutils"}},
-		{name: "pot-accept without a video", args: []string{"pot-accept"}, mode: "pass", calls: 0,
-			want: []string{"SKIP", "no video"}},
-		{name: "tokens", args: []string{"--video", "aqz-KE-bpKQ", "tokens"}, mode: "pass", calls: 1, cwd: ownTree, probe: true,
-			onlyPkg: "internal/potoken", run: "^(TestLiveTokensAreAccepted)$",
-			want: []string{"Cookie source: none", "PASS  internal/potoken"}},
+		{name: "another tree", args: []string{"--worktree", "{tree}", "youtube-auth"}, mode: "pass", calls: 1, cookies: true, cwd: "othertree",
+			want: []string{"PASS  internal/youtube"}},
+		{name: "signed out", args: []string{"--video", "aqz-KE-bpKQ", "tokens", "cipher"}, mode: "pass", calls: 2, cwd: ownTree, probe: true,
+			want: []string{"Cookie source: none", "PASS  internal/potoken", "PASS  internal/youtube"}},
 		{name: "tokens beside another group", args: []string{"--video", "aqz-KE-bpKQ", "tokens", "youtube-auth"}, mode: "pass", calls: 2,
 			cookies: true, cwd: ownTree, want: []string{"PASS  internal/potoken", "PASS  internal/youtube"}},
-		{name: "cipher without its fixture", args: []string{"--worktree", "{tree}", "cipher"}, mode: "pass", calls: 1, cookies: true,
-			cwd: "othertree", onlyPkg: "internal/youtube",
-			want: []string{"SKIP", "no player fixture", "PASS  internal/youtube"}},
 		{name: "twitch picks a live channel", args: []string{"twitch"}, mode: "pass", calls: 2, cookies: true, cwd: ownTree, channel: "somechannel",
 			want: []string{"Twitch channel: somechannel"}},
 	}
@@ -407,9 +399,6 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 				if tc.run != "" && c["run"] != tc.run {
 					t.Errorf("go test got -run %q, want %q", c["run"], tc.run)
 				}
-				if tc.onlyPkg != "" && c["pkg"] != tc.onlyPkg {
-					t.Errorf("package %s ran; only %s should", c["pkg"], tc.onlyPkg)
-				}
 				if tc.channel != "" && (c["pkg"] == "internal/twitch" || c["pkg"] == "internal/worker") && c["channel"] != tc.channel {
 					t.Errorf("the Twitch channel tests got channel %q, want %q", c["channel"], tc.channel)
 				}
@@ -417,7 +406,7 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 				if tc.cookies {
 					want = cookieVar[c["pkg"]]
 				}
-				for _, k := range []string{"yt", "twitch", "pot"} {
+				for _, k := range []string{"yt", "twitch"} {
 					got := c[k]
 					if k != want {
 						if got != "-" {
@@ -431,9 +420,6 @@ func TestRunnerKeepsTheSourceAndRemovesItsCopies(t *testing.T) {
 					if _, err := os.Stat(got); !os.IsNotExist(err) {
 						t.Errorf("the copy %s survived the run", got)
 					}
-				}
-				if tc.name == "pot-accept in another tree" && c["video"] != "aqz-KE-bpKQ" {
-					t.Errorf("pot-accept video = %q", c["video"])
 				}
 				live := "-"
 				if c["pkg"] == "internal/potoken" {
@@ -778,12 +764,12 @@ func TestSummaryReadsVerdictsSkipsAndPackageFailures(t *testing.T) {
 		"    auth_live_test.go:49: set MOOMBOX_LIVE_TWITCH_COOKIES=<path> to run it",
 		"--- SKIP: TestLiveAuthenticatedTokenValidate (0.00s)",
 		"### live-tests end group=probe pkg=internal/twitch exit=0",
-		"### live-tests begin group=cipher pkg=internal/cipher",
-		"# github.com/x/internal/cipher [build failed]",
-		"### live-tests end group=cipher pkg=internal/cipher exit=1",
-		"### live-tests begin group=goja pkg=internal/bgutils",
-		"ok  	x/internal/bgutils	0.1s [no tests to run]",
-		"### live-tests end group=goja pkg=internal/bgutils exit=0",
+		"### live-tests begin group=tokens pkg=internal/potoken",
+		"# github.com/x/internal/potoken [build failed]",
+		"### live-tests end group=tokens pkg=internal/potoken exit=1",
+		"### live-tests begin group=port-verify pkg=internal/worker",
+		"ok  	x/internal/worker	0.1s [no tests to run]",
+		"### live-tests end group=port-verify pkg=internal/worker exit=0",
 	}, "\n")
 	p := filepath.Join(t.TempDir(), "x.log")
 	os.WriteFile(p, []byte(log), 0o600)
@@ -796,8 +782,8 @@ func TestSummaryReadsVerdictsSkipsAndPackageFailures(t *testing.T) {
 		"YouTube session: signed in; Premium: no; Twitch session: no cookies",
 		"SKIP  internal/twitch",
 		"to run it",
-		"FAIL  internal/cipher",
-		"NONE  internal/bgutils",
+		"FAIL  internal/potoken",
+		"NONE  internal/worker",
 		"RESULT: FAIL",
 	} {
 		if !strings.Contains(got, want) {

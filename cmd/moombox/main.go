@@ -289,10 +289,11 @@ func run(configPath string, logLevelOverride string, useTUI bool) bool {
 	)
 
 	// The alerts a previous run sent and never closed, beside the database.
-	// Loaded ahead of every alerter's wiring — the channel and auth
-	// alerters in wireMonitorCallbacks, the sidecar's below it, the disk
-	// ticker and the cookie refresh further down — so each starts seeded and
-	// the first healthy observation sends the close.
+	// Loaded ahead of every alerter's wiring — the YouTube helper's in
+	// startYouTubeChecks, the channel and auth alerters in
+	// wireMonitorCallbacks, the disk ticker and the cookie refresh further
+	// down — so each starts seeded and the first healthy observation sends
+	// the close.
 	s.configStore.Read(func(c *config.MoomboxConfig) {
 		s.openAlerts = loadOpenAlerts(openAlertsPath(c.Paths.DatabasePath), log)
 		s.openAlerts.dropUnmonitored(c)
@@ -308,6 +309,11 @@ func run(configPath string, logLevelOverride string, useTUI bool) bool {
 	// RV-19), which it keeps apart from the backlog's.
 	restoreLatencyBackfillHold(s.openAlerts, dlWorker)
 
+	// The watch over YouTube tokens and signatures: ahead of the routes and
+	// the terminal, which show what it says, and of everything that asks the
+	// YouTube helper for something. See youtube_checks.go.
+	s.startYouTubeChecks()
+
 	// Register all routes. See routes_wiring.go.
 	importCleanup := s.wireRoutes()
 	defer importCleanup()
@@ -320,16 +326,6 @@ func run(configPath string, logLevelOverride string, useTUI bool) bool {
 	// Cookie-recovery, monitor callbacks, DB/log subscribers, connectivity
 	// wiring — see monitor_callbacks.go.
 	s.wireMonitorCallbacks()
-
-	// BotGuard sidecar liveness -> webhooks. The TUI's own subscriber
-	// (tui_wiring.go) draws the status bar; this one is the headless half,
-	// and it runs whether or not a TUI does.
-	unsubSidecarAlerts := s.wireSidecarAlerts()
-	defer unsubSidecarAlerts()
-
-	// BotGuard sidecar health -> open dashboards, which re-read /api/status.
-	unsubSidecarNudge := s.wireSidecarStatusNudge()
-	defer unsubSidecarNudge()
 
 	// =========================================================================
 	// Start services (consumers first)
