@@ -1781,7 +1781,9 @@ Moombox/players/
     └── <key>.sigspec.json           the signature patterns learned from the player, by length
 ```
 
-Moombox creates `players` and `player_cache` for their owner alone (`utils.MkdirOwnerOnly`; on Windows they have the permissions of the user's cache folder instead). If `Moombox` above them is missing too, it gets the ordinary ones (0755), and a folder that is there is left as it is. Everything in here is made again when it is missing. Removing Moombox leaves the folder behind. It can be deleted by hand, then or at any other time. If the system names no such folder, or it cannot be used, compiled players are not kept, and the scripts go to `yt-cipher` in the temporary folder. Tokens and YouTube's homepage are never written to disk.
+Moombox creates `players` and `player_cache` for their owner alone (`utils.MkdirOwnerOnly`; on Windows they have the permissions of the user's cache folder instead). If `Moombox` above them is missing too, it gets the ordinary ones (0755), and a folder that is there is left as it is. Everything in here is made again when it is missing. Removing Moombox leaves the folder behind. It can be deleted by hand, then or at any other time. Tokens and YouTube's homepage are never written to disk.
+
+If the system names no such folder, or Moombox cannot write there, compiled players are not kept, and the scripts go to `yt-cipher` in the temporary folder. Each start tries that with an empty file (`tryFolder`, `internal/cipher/player_cache.go`), and a Warn says so when it fails. A full disk is no reason to go elsewhere, because it has room again later.
 
 **A compiled player** has three parts: the SHA-256 of everything after the first line, a line of JSON, and the code. The JSON says which script the player was made from (its address, YouTube's date and its SHA-256), who prepared it, when YouTube last confirmed that script, and the four versions that the code depends on: the engine's, the port's, ejs's and that of the text around the player (`PlayerFormat`). `<tag>` stands for these four. So each version has files of its own, and two releases that share the folder, as during an update, do not take each other's.
 
@@ -1794,7 +1796,7 @@ The engine believes what it loads, and damaged code can crash it or make it read
 - Compiled players that nobody has asked for in 7 days (`CompiledStore.Sweep`), those of other versions among them, and what an interrupted write has left. Asking for one renews its date.
 - Scripts, records and patterns that YouTube has not confirmed for 24 hours (`PlayerCache.Evict`). Older ones count as missing anyway.
 
-**What older versions have left** goes at every start, in the background (`cmd/moombox/node_leftovers.go`): the unpacked files of the Node helper in `Moombox/sidecar` in the same cache folder, 110 to 150 MB, and the scripts in the temporary folder, unless they are still kept there (above). Nothing else in these places is touched, and a failure is no more than a Debug line. An older version that comes back unpacks its files again.
+**What older versions have left** goes at every start, in the background (`cmd/moombox/node_leftovers.go`): the unpacked files of the Node helper in `Moombox/sidecar` in the same cache folder, 110 to 150 MB, and the scripts in the temporary folder, unless they are still kept there (above). The two folders that the scripts were in stay, because a second Moombox of an older version creates them only when it starts. Nothing else in these places is touched, and a failure is no more than a Debug line. An older version that comes back unpacks its files again.
 
 ---
 
@@ -1907,7 +1909,8 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 **Players on Disk**
 
 - Compiled players: `TestTheCompiledStore`, `TestTwoVersionsShareTheFolder`, `TestManyUseTheFolderAtOnce`, `TestWhoMayUseTheFolder`, `TestNoFolder`, `TestCompiledDir`, `internal/cipher/compiled_store_test.go`
-- A script's record: `TestACutRawPlayerIsFetchedAgain`, `TestTheOldGoesBeforeTheNewCounts`, `internal/cipher/player_body_test.go`; `TestFetch_304_ReturnsCached`, `TestFetch_200_SameBody_TreatedAsUnchanged`, `internal/cipher/player_cache_test.go`
+- A script's record: `TestACutRawPlayerIsFetchedAgain`, `TestTheOldGoesBeforeTheNewCounts`, `internal/cipher/player_body_test.go`; `TestAConfirmedPlayerIsAsGoodAsNew`, `internal/cipher/player_cache_test.go`
+- Where the scripts are kept: `TestWhereTheRawPlayersAre` (same file)
 - What is deleted: `TestSweep`, `internal/cipher/compiled_store_test.go`
 
 **v21**

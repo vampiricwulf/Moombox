@@ -65,14 +65,18 @@ The generated `.syso` files are gitignored. Skipping this step produces a workin
 
 Moombox runs two bundled scripts for YouTube: jsdom, the page that Google's token check runs on, and yt-dlp's ejs, the safety net behind Moombox's own signature solver. The npm project in `jspage/` turns them into the compiled files in `internal/jsassets/`. Those are committed, which is why an ordinary build needs neither that folder nor Node.js.
 
-After a change in `jspage/`, or an update of the script engine (`modernc.org/libquickjs`), make them again. This needs Node.js 22 or later beside Go:
+After a change in `jspage/`, make them again. This needs Node.js 22 or later beside Go:
 
 ```bash
 cd jspage
 npm ci --ignore-scripts && node build.mjs
 ```
 
-Commit every file it writes. `go test ./internal/jsassets/` fails when the committed files no longer match their sources, and CI builds them from scratch and compares. `jspage/README.md` describes each kind of update, and what to check after it.
+Commit every file it writes. `go test ./internal/jsassets/` fails when the committed files no longer match their sources, and CI builds them from scratch and compares.
+
+For a new version of the script engine (`modernc.org/libquickjs`), change two things first: the version in `go.mod`, and `Version` in `internal/jsengine/engine.go`. Moombox keeps compiled players on its users' disks, and goes by `Version` when it decides whether the engine can still load them. Then make the files as above, and run `go test ./internal/js...`. It fails when the two versions differ.
+
+`jspage/README.md` describes each kind of update, and what to check after it.
 
 ## Signing Releases
 
