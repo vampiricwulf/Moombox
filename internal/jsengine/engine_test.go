@@ -377,12 +377,13 @@ func TestTheFramesOfCallsCountAsMemory(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := open(t, 4*mb)
 			eval(t, e, src)
-			if got, err := e.Eval("try { f(300) } catch (e) {} 'coped'"); err != ErrMemory {
+			if got, err := e.Eval("try { f(300) } catch (e) {} globalThis.wentOn = 1"); err != ErrMemory {
 				t.Errorf("300 calls gave %q, %v, want ErrMemory", got, err)
 			}
-			// Nothing of it is left: a script that asks for little gets it.
-			if got := eval(t, e, "f(10)"); got != "10" {
-				t.Errorf("10 calls after that gave %q, want 10", got)
+			// It has ended there, and nothing of it is left: a script that asks for little
+			// gets it.
+			if got := eval(t, e, "typeof wentOn + ' ' + f(10)"); got != "undefined 10" {
+				t.Errorf("wentOn and 10 calls after that gave %q, want undefined 10", got)
 			}
 		})
 	}

@@ -150,22 +150,35 @@ func TestStopEndsAWaitingCall(t *testing.T) {
 // A panic inside the engine takes frames away to which its memory still points.
 // So nothing may run on it any more, while every other engine has to.
 func TestAPanicGivesTheTurnBack(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		failing, other := takingTurns(t)
-		lib.XJS_SetInterruptHandler(failing.tls, failing.runtime, failing.callback(func(*libc.TLS, uintptr, uintptr) int32 { panic("no") }), 0)
-		got := func() (p any) {
-			defer func() { p = recover() }()
-			failing.Eval("for(;;){}")
-			return nil
-		}()
-		if got != "no" {
-			t.Fatalf("the script ended with %v, want the panic", got)
-		}
-		if got := eval(t, other, "1"); got != "1" {
-			t.Errorf("the other engine gave %q, want 1", got)
-		}
-		if got, err := failing.Eval("1"); err == nil {
-			t.Errorf("the engine that panicked still answers %q, want an error", got)
-		}
-	})
+	code, err := Compile("for(;;){}", StripAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, call := range map[string]func(*Engine){
+		"Eval":        func(e *Engine) { e.Eval("for(;;){}") },
+		"RunCompiled": func(e *Engine) { e.RunCompiled(bytes.NewReader(code), len(code)) },
+		"RunJobs":     func(e *Engine) { e.RunJobs() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				failing, other := takingTurns(t)
+				eval(t, failing, "Promise.resolve().then(function(){for(;;){}})")
+				lib.XJS_SetInterruptHandler(failing.tls, failing.runtime, failing.callback(func(*libc.TLS, uintptr, uintptr) int32 { panic("no") }), 0)
+				got := func() (p any) {
+					defer func() { p = recover() }()
+					call(failing)
+					return nil
+				}()
+				if got != "no" {
+					t.Fatalf("the script ended with %v, want the panic", got)
+				}
+				if got := eval(t, other, "1"); got != "1" {
+					t.Errorf("the other engine gave %q, want 1", got)
+				}
+				if got, err := failing.Eval("1"); err == nil {
+					t.Errorf("the engine that panicked still answers %q, want an error", got)
+				}
+			})
+		})
+	}
 }
