@@ -23,8 +23,8 @@ type PlayerRunner interface {
 	CanStart() bool // false while no worker can be started
 }
 
-// playerFiles is what the solver needs of *GojaResolver: the scripts as YouTube sends
-// them, and the learned signature patterns.
+// playerFiles is what the solver needs of *Players: the scripts as YouTube sends them, and
+// the learned signature patterns.
 type playerFiles interface {
 	PlayerBody(ctx context.Context, playerID, variant string) (PlayerBody, error)
 	Recheck(ctx context.Context, playerID, variant string, b PlayerBody) (changed bool, err error)
@@ -147,7 +147,7 @@ func (s *WorkerSolver) Sig(ctx context.Context, playerID, encryptedSig string) (
 //
 //   - ErrPlayerJSStale: no way leads to an answer
 //   - ErrPlayerJSFetch: the player's script could not be fetched
-//   - ErrSidecarUnavailable, with jshost.ErrUnavailable: no worker can be started
+//   - ErrSolverUnavailable, with jshost.ErrUnavailable: no worker can be started
 //
 // or it is, as it came, the error of ctx or jshost.ErrClosed. Only when ctx has ended
 // does errors.Is find context.DeadlineExceeded or context.Canceled in it. No error holds
@@ -289,7 +289,7 @@ func (s *WorkerSolver) solve(ctx context.Context, playerID string, one *oneSolve
 		return one.known, nil
 	}
 	if errors.Is(err, jshost.ErrUnavailable) {
-		err = fmt.Errorf("%w: %w", ErrSidecarUnavailable, err)
+		err = fmt.Errorf("%w: %w", ErrSolverUnavailable, err)
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		err = notTheCallers{err}
@@ -762,6 +762,34 @@ func (s *WorkerSolver) learn(ctx context.Context, one *oneSolve, answer string) 
 		return
 	}
 	s.logger.Debug("cipher: no pattern for this player's signatures", "playerID", p.id, "length", len(in), "err", err)
+}
+
+// maxSigSpecLength is the longest signature that a pattern is learned for. Real ones have
+// about a hundred characters.
+const maxSigSpecLength = 1024
+
+// applySigSpec is yt-dlp's solve_sig: "".join(s[i] for i in spec). An index
+// outside in (a spec stored for another length, a damaged file) is no answer.
+func applySigSpec(in []rune, spec []int) (string, bool) {
+	out := make([]rune, len(spec))
+	for i, idx := range spec {
+		if idx < 0 || idx >= len(in) {
+			return "", false
+		}
+		out[i] = in[idx]
+	}
+	return string(out), true
+}
+
+// syntheticSigChallenge is yt-dlp's "".join(map(chr, range(L))): position i
+// holds the character whose code is i, so the answer names, character by
+// character, the input position it came from.
+func syntheticSigChallenge(length int) string {
+	r := make([]rune, length)
+	for i := range r {
+		r[i] = rune(i)
+	}
+	return string(r)
 }
 
 // noWorker reports whether err is not about a player: no worker can be started, or

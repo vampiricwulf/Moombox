@@ -89,14 +89,15 @@ A backlog VOD that fails for a reason that may pass goes back to `Queued`
 instead of ending in `Error`:
 
 - **A temporary failure before the download** (network error, timeout, a
-  server error) or **a full disk** during the download or mux: it is
-  retried after 5, then 10, then 20 minutes (`Retry 1 of 3`, …). After the
-  third retry in a row fails, the job ends in `Error` with *(gave up after 3
-  retries)* added to the error. A video that is really gone (removed,
-  private, members-only) is not retried. A disk-full retry keeps its
-  staging and resumes from the last checkpoint. A Twitch backlog VOD or a
-  swept clip takes the same retries when Twitch answers with a server error
-  or a rate limit.
+  server error), **a full disk** during the download or mux, or **a
+  [YouTube helper](youtube.md#po-tokens-and-the-youtube-helper) that cannot be
+  started** while the video needs it: it is retried after 5, then 10, then 20
+  minutes (`Retry 1 of 3`, …). After the third retry in a row fails, the job
+  ends in `Error` with *(gave up after 3 retries)* added to the error. A video
+  that is really gone (removed, private, members-only) is not retried. A
+  disk-full retry keeps its staging and resumes from the last checkpoint. A
+  Twitch backlog VOD or a swept clip takes the same retries when Twitch answers
+  with a server error or a rate limit.
 - **A YouTube rate limit**: the job goes back to `Queued` for an hour, and
   this does not count against its three retries. Only a rate limit that has
   lasted **24 hours with at least 3 refusals** ends the job in `Error`, with

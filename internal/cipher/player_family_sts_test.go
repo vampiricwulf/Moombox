@@ -116,9 +116,8 @@ func TestFetchPlayerSTSReadsTheBodyAsNamed(t *testing.T) {
 // TestVariantOverrideIsTheFamilysFetchedVariant is yt-dlp's built-in
 // override '75013312.001>tv_tcl' (4a30f99a1): ejs cannot solve that player's
 // player_ias_tcl body, so its `tcl` family is fetched on tv-player-ias-tcl
-// everywhere a URL is built — for the sidecar and for the goja port, which
-// has no tv retry. Its regular family and every other player are untouched,
-// and the override keeps the family's cache key.
+// everywhere a URL is built. Its regular family and every other player are
+// untouched, and the override keeps the family's cache key.
 //
 // Mutants: the table keyed without the family suffix (the regular family
 // moves to tv); any of the four builders not reading the table.

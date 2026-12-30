@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,18 +42,18 @@ const (
 	playerJSMaxBytes     = 10 << 20 // 10MB
 )
 
-// playerFetchAttempts is how many times a COLD player GET — one with no
-// cached copy to serve instead — is made before Fetch fails with
-// ErrPlayerJSFetch (owner decision PR-R3: "retry a cold player GET 3 times").
-// The failure is systemic to the worker (systemicResolveFailure): every
-// format needing the player JS is dropped for the run's setup and a live
-// capture switches path for good. The first fetch of a newly rotated player,
-// met by several streams going live at once, is exactly when a CDN blip
+// playerFetchAttempts is how many times a COLD player GET — one with no cached
+// copy to serve instead — is made before Fetch fails with ErrPlayerJSFetch
+// (owner decision PR-R3: "retry a cold player GET 3 times"). The failure is
+// systemic to the worker (systemicResolveFailure): every format needing the
+// player JS is dropped for the run's setup and a live capture leaves its path,
+// to which it can come back once in a run. The first fetch of a newly rotated
+// player, met by several streams going live at once, is exactly when a CDN blip
 // costs the most, and a single GET used to decide it. Beyond yt-dlp, whose
-// player fetch is one _download_webpage with no retry of its own
-// (_load_player, yt_dlp/extractor/youtube/_video.py:2197-2206 at b77c9304e):
-// one command, one video, and its operator runs it again; an archiver's
-// capture runs once, on whatever path the failure sent it to.
+// player fetch is one _download_webpage with no retry of its own (_load_player,
+// yt_dlp/extractor/youtube/_video.py:2197-2206 at b77c9304e): one command, one
+// video, and its operator runs it again; an archiver's capture runs once, on
+// whatever path the failure sent it to.
 const playerFetchAttempts = 3
 
 // playerFetchRetryDelay is the pause between cold player GETs: a variable so
@@ -73,8 +72,7 @@ type PlayerCache struct {
 	cacheDir string
 	// fetchSF coalesces concurrent Fetch calls for the same player so 5
 	// parallel stream-setups don't all issue their own conditional GET.
-	// Keyed on CacheKey(playerURL) so locale-variant URLs collapse — same
-	// rationale as the in-memory solverData LRU.
+	// Keyed on CacheKey(playerURL) so locale-variant URLs collapse.
 	fetchSF singleflight.Group
 	// specMu serialises the read-modify-write of a player's sig spec file
 	// (PutSigSpec): two lengths learned at once must not each write a file
@@ -93,7 +91,7 @@ type PlayerCache struct {
 	// player's last one, before anybody gets to see it: whoever keeps something that
 	// was made from the old one drops it there. It is also told of the first body
 	// after a start, because a file that is kept elsewhere can be from an older
-	// one. A body that comes again, as after Remove, is no change.
+	// one. A body that comes again, as after Evict, is no change.
 	onChange func(now PlayerBody)
 	logger   interface {
 		Debug(msg string, args ...any)
@@ -119,28 +117,56 @@ type playerMeta struct {
 	SHA256 string `json:"sha256,omitempty"`
 }
 
-// NewPlayerCache creates a player cache at the given base directory.
-// If cacheDir is empty, uses ~/.cache/yt-cipher/.
+// NewPlayerCache creates a player cache below cacheDir, which is meant to be the
+// user's own (CompiledDir): the script worker runs what is in it. If that is "" or
+// cannot be used, the cache is below the system's temporary folder, because without
+// one Moombox would not start.
 func NewPlayerCache(cacheDir string, logger interface {
 	Debug(msg string, args ...any)
 	Info(msg string, args ...any)
 	Warn(msg string, args ...any)
 	Error(msg string, args ...any)
 }) (*PlayerCache, error) {
-	if cacheDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, fmt.Errorf("get home dir: %w", err)
+	pc := &PlayerCache{lastBody: make(map[string]string), logger: logger}
+	if cacheDir != "" {
+		pc.cacheDir = filepath.Join(cacheDir, playerCacheSubdir)
+		err := pc.tryFolder()
+		if err == nil {
+			return pc, nil
 		}
-		cacheDir = filepath.Join(home, ".cache", "yt-cipher")
+		logger.Warn("cipher: YouTube's player scripts cannot be kept in the user's cache folder; they go into the temporary one", "err", err)
 	}
-
-	dir := filepath.Join(cacheDir, playerCacheSubdir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	pc.cacheDir = filepath.Join(os.TempDir(), "yt-cipher", playerCacheSubdir)
+	if err := pc.makeFolder(); err != nil {
 		return nil, fmt.Errorf("create cache dir: %w", err)
 	}
+	return pc, nil
+}
 
-	return &PlayerCache{cacheDir: dir, lastBody: make(map[string]string), logger: logger}, nil
+// tryFolder makes the cache's folder if need be, and creates and deletes an empty file in
+// it: a folder that exists can still be closed to us. A full disk is no reason to go
+// elsewhere, because it has room again later. So nothing is written into the file.
+func (pc *PlayerCache) tryFolder() error {
+	if err := pc.makeFolder(); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(pc.cacheDir, "try-*.tmp")
+	if err != nil {
+		return err
+	}
+	_ = f.Close()
+	_ = utils.RemoveFile(f.Name()) // if it stays, Evict deletes it
+	return nil
+}
+
+// makeFolder creates the cache's folder, and the one above it, if they are not there.
+// Both are for their owner alone. The one above holds the compiled players, and
+// CompiledStore leaves a folder that is there as it is.
+func (pc *PlayerCache) makeFolder() error {
+	if err := utils.MkdirOwnerOnly(filepath.Dir(pc.cacheDir)); err != nil {
+		return err
+	}
+	return utils.MkdirOwnerOnly(pc.cacheDir)
 }
 
 // extractPlayerIDFromURL extracts the player ID from a player URL without
@@ -153,8 +179,8 @@ func NewPlayerCache(cacheDir string, logger interface {
 //
 // The id is family-qualified: a URL on one of the `tcl` variants gives
 // "abcdef12-tcl" (tclIDSuffix), so every key derived from it — CacheKey, the
-// solver and STS caches, the sidecar's player key — keeps the two families of
-// one player apart.
+// timestamps, the solver's players — keeps the two families of one player
+// apart.
 func extractPlayerIDFromURL(playerURL string) string {
 	parts := strings.Split(playerURL, "/")
 	for i, p := range parts {
@@ -168,17 +194,11 @@ func extractPlayerIDFromURL(playerURL string) string {
 	return ""
 }
 
-// CacheKey returns a short hex digest for use as a solver/disk cache key.
-// The key is derived from the playerID segment of the URL (the 8-ish char
-// segment after /s/player/ in the canonical URL shape) so two URLs that
-// differ only in their locale segment (e.g. en_US vs en_GB vs de) hash to
-// the same key.
-//
-// This prevents the in-memory solver cache from holding two ~44 MB compiled
-// goja Runtimes for the same player when the routed and legacy code paths
-// reach GetSolvers via URLs with different locale segments (the routed path
-// constructs synthetic en_US URLs via playerURLForID; the legacy path uses
-// the watch-page playerURL which can carry any locale).
+// CacheKey returns a short hex digest that names a player in the disk cache and
+// among the timestamps. It is derived from the playerID segment of the URL (the
+// 8-ish char segment after /s/player/ in the canonical URL shape), so URLs that
+// differ only in their locale segment (e.g. en_US vs en_GB vs de) have the same
+// key, and one player has one entry.
 //
 // Full 64-char SHA-256 was overkill for this domain (a few thousand entries
 // at most) and hit Windows MAX_PATH limits faster when combined with a long
@@ -187,9 +207,6 @@ func extractPlayerIDFromURL(playerURL string) string {
 //
 // Falls back to hashing the full URL for malformed inputs where the playerID
 // can't be extracted (preserves a stable key even on unusual URL shapes).
-//
-// Existing disk-cached files from prior versions become unreachable and are
-// harmlessly eviction-swept by the background 24h tick.
 func CacheKey(playerURL string) string {
 	id := extractPlayerIDFromURL(playerURL)
 	if id == "" {
@@ -208,9 +225,8 @@ func CacheKey(playerURL string) string {
 // Falls back to the URL hash (via CacheKey) on malformed inputs — safe here
 // because CacheKey's fallback path uses URL-hash directly (no extraction),
 // so there is no recursion. Logs once per URL when the fallback fires so
-// operators see the regression early; without this signal a bogus
-// playerID-as-hash routes to the sidecar's unfetchable URL builder
-// (playerURLForID) and fails the retry-with-JS path silently.
+// operators see the regression early: there is no script at the address that
+// playerURLForID builds from such an ID, so nobody can solve with it.
 func PlayerIDFromURL(playerURL string) string {
 	if id := extractPlayerIDFromURL(playerURL); id != "" {
 		return id
@@ -219,7 +235,7 @@ func PlayerIDFromURL(playerURL string) string {
 	// Fallback: URL doesn't match the canonical /s/player/<id>/... shape.
 	// Warn once per URL so operators see the regression early.
 	if _, loaded := fallbackLoggedURLs.LoadOrStore(playerURL, struct{}{}); !loaded {
-		slog.Warn("PlayerIDFromURL: URL doesn't match canonical /s/player/<id>/ shape, falling back to URL hash; cipher routing through sidecar will fail for this player",
+		slog.Warn("PlayerIDFromURL: URL doesn't match canonical /s/player/<id>/ shape, falling back to URL hash; nobody can solve with this player",
 			"playerURL", playerURL)
 	}
 	return CacheKey(playerURL)
@@ -229,59 +245,6 @@ func PlayerIDFromURL(playerURL string) string {
 func (pc *PlayerCache) FilePath(playerURL string) string {
 	key := CacheKey(playerURL)
 	return filepath.Join(pc.cacheDir, key+".js")
-}
-
-// FilePathPreprocessed returns the disk path for the prepared form of a
-// player (preprocessPlayer's output). Audit reports/cipher.md Q4 — second
-// tier disk cache that skips the parse and match on solver-LRU eviction.
-// Same key + TTL as the raw cache so both age out together.
-//
-// The name carries the ejs commit the port mirrors (ejsPortVersion) and the
-// port's own revision (ejsPortRevision), so a port of another ejs, or a fixed
-// port of the same one, never runs a copy this one prepared. The regex
-// extractor before the port (owner ruling RV-12) wrote <key>.preprocessed.js
-// (legacyPreprocessedPath): never written now, and never read, so an older
-// binary run again over this cache directory finds its own format there.
-func (pc *PlayerCache) FilePathPreprocessed(playerURL string) string {
-	key := CacheKey(playerURL)
-	return filepath.Join(pc.cacheDir, key+preparedCopyInfix+ejsPortVersion[:7]+"-r"+strconv.Itoa(ejsPortRevision)+".js")
-}
-
-// preparedCopyInfix is what every prepared copy's name holds after the key,
-// whichever port wrote it.
-const preparedCopyInfix = ".prepared-ejs-"
-
-// preparedCopies lists every prepared copy of playerURL on disk: this
-// port's, those an earlier or later port wrote (another ejsPortVersion or
-// ejsPortRevision), and the regex extractor's (legacyPreprocessedPath). A
-// changed body and Remove drop them all, so no binary run again over this
-// directory compiles a copy of a body that has since changed. This port's
-// copy and the regex extractor's are named outright; the others are found by
-// listing the directory (not a glob, which would read a '[' in the cache
-// path as a pattern), so a listing that fails still drops those two.
-func (pc *PlayerCache) preparedCopies(playerURL string) []string {
-	own := pc.FilePathPreprocessed(playerURL)
-	paths := []string{own, pc.legacyPreprocessedPath(playerURL)}
-	prefix := CacheKey(playerURL) + preparedCopyInfix
-	entries, _ := os.ReadDir(pc.cacheDir)
-	for _, e := range entries {
-		name := e.Name()
-		if e.Type().IsRegular() && strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".js") {
-			if p := filepath.Join(pc.cacheDir, name); p != own {
-				paths = append(paths, p)
-			}
-		}
-	}
-	return paths
-}
-
-// legacyPreprocessedPath is where the regex extractor kept its prepared
-// copy. It is removed with the player's other files (Remove, and a Fetch
-// that brings a changed body), so an older binary run again over this
-// directory cannot compile a copy of a body that has since changed; the
-// periodic Evict ages it out otherwise.
-func (pc *PlayerCache) legacyPreprocessedPath(playerURL string) string {
-	return filepath.Join(pc.cacheDir, CacheKey(playerURL)+".preprocessed.js")
 }
 
 // FilePathMeta returns the path of the meta.json sidecar that records
@@ -294,10 +257,10 @@ func (pc *PlayerCache) FilePathMeta(playerURL string) string {
 }
 
 // FilePathSigSpec returns the path of the player's signature specs: the
-// permutation the sig function applies, one per signature length, learned
-// from the sidecar (compositeSolver.learnSigSpecs) so a signature can still be
-// answered while the sidecar is down. Same key and TTL as the raw cache, and
-// removed with it (Remove, and a Fetch that brings a changed body).
+// permutation the sig function applies, one per signature length, learned from
+// its answers (WorkerSolver.learn). With one a signature can be answered without
+// running the player. Same key and TTL as the raw cache, and removed when a
+// Fetch brings a changed body.
 func (pc *PlayerCache) FilePathSigSpec(playerURL string) string {
 	key := CacheKey(playerURL)
 	return filepath.Join(pc.cacheDir, key+".sigspec.json")
@@ -377,37 +340,6 @@ func (pc *PlayerCache) Put(playerURL string, js string) error {
 	return pc.atomicWrite(pc.FilePath(playerURL), js)
 }
 
-// GetPreprocessed returns the cached preprocessed (sig/n-binding-injected)
-// player code, or "" if not cached / expired. Audit reports/cipher.md Q4.
-func (pc *PlayerCache) GetPreprocessed(playerURL string) (string, error) {
-	pc.mu.RLock()
-	defer pc.mu.RUnlock()
-
-	path := pc.FilePathPreprocessed(playerURL)
-	info, err := os.Stat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", nil
-		}
-		return "", err
-	}
-	if time.Since(info.ModTime()) > playerCacheTTL {
-		os.Remove(path)
-		return "", nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
-}
-
-// PutPreprocessed atomically writes the preprocessed player code.
-// Audit reports/cipher.md Q4.
-func (pc *PlayerCache) PutPreprocessed(playerURL string, code string) error {
-	return pc.atomicWrite(pc.FilePathPreprocessed(playerURL), code)
-}
-
 // atomicWrite writes data to path through utils.WriteFileAtomic, which gives
 // the cache what its own copy lacked: a unique temp name (so two writers can
 // never interleave into one temp), an fsync before the rename, and the
@@ -416,20 +348,13 @@ func (pc *PlayerCache) PutPreprocessed(playerURL string, code string) error {
 func (pc *PlayerCache) atomicWrite(path string, data string) error {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
+	if err := pc.makeFolder(); err != nil { // somebody can have deleted it
+		return err
+	}
 	return utils.WriteFileAtomic(path, []byte(data), 0o644)
 }
 
-// FetchResult reports the outcome of a Fetch: the (raw) player to use, and in
-// Changed whether it differs from the prior cached copy. Changed is false on
-// 304, on network-failure-with-cache, and on 200 responses with the cached
-// body (a Last-Modified flap). It is true for a cold fetch, which has nothing
-// to compare with.
-type FetchResult struct {
-	PlayerBody
-	Changed bool
-}
-
-// Fetch returns the player JS for the given URL, performing conditional-GET
+// Fetch returns the player for the given URL, performing conditional-GET
 // revalidation against YouTube whenever a disk cache exists. The disk cache
 // is always validated before serving; the offline TTL (playerCacheTTL) acts
 // only as a backstop when revalidation can't reach YouTube.
@@ -442,27 +367,19 @@ type FetchResult struct {
 // unchanged regardless of Last-Modified — YouTube CDN edges are occasionally
 // split-cached and lie about Last-Modified.
 //
-// The returned Changed=true also implies that what was made from the old
-// body has gone (keepBody) — the cache layer owns its own invalidation so
-// callers don't have to know.
+// When the content is another one, what was made from the old body has gone by
+// the time this returns (keepBody) — the cache layer owns its own invalidation
+// so callers don't have to know.
 //
 // The URL fetched is always the main variant of the player asked for
 // (CanonicalPlayerURL), whatever variant the caller named. The disk entry is
-// keyed by player id alone, so it can only hold one variant's body, and the
-// sidecar (playerURLForID) asks through here for the main one only (its tv
-// retry goes around this cache, fetchTVPlayerJS): a caller fetching
-// another variant under the same key overwrote the sidecar's file with a
-// body of another length, read as a rotation, and a 304 against the other
-// variant's validators served the sidecar that variant's code (audit G50).
+// keyed by player id alone, so it can only hold one variant's body: another
+// one under the same key would pass for a new script, and a 304 against the
+// other variant's validators would hand out that variant's code (audit G50).
 // The extraction already hands every caller the main variant; this is the
-// layer that makes the one-body-per-key rule hold for any caller.
-func (pc *PlayerCache) Fetch(ctx context.Context, playerURL string) (string, bool, error) {
-	fr, err := pc.FetchDetail(ctx, playerURL)
-	return fr.JS, fr.Changed, err
-}
-
-// FetchDetail is Fetch returning the whole FetchResult.
-func (pc *PlayerCache) FetchDetail(ctx context.Context, playerURL string) (FetchResult, error) {
+// layer that makes the one-body-per-key rule hold for any caller. The tv
+// variant goes around this cache (fetchTVPlayerJS).
+func (pc *PlayerCache) Fetch(ctx context.Context, playerURL string) (PlayerBody, error) {
 	playerURL = CanonicalPlayerURL(playerURL)
 	key := CacheKey(playerURL)
 	// DoChan, not Do: the leader runs detached from every caller (below), so
@@ -476,7 +393,7 @@ func (pc *PlayerCache) FetchDetail(ctx context.Context, playerURL string) (Fetch
 		// re-raised beyond any recover: turn it into this fetch's error.
 		defer func() {
 			if r := recover(); r != nil {
-				res, err = FetchResult{}, fmt.Errorf("%w: panic: %v", ErrPlayerJSFetch, r)
+				res, err = PlayerBody{}, fmt.Errorf("%w: panic: %v", ErrPlayerJSFetch, r)
 			}
 		}()
 		// Detach from the leader's context: coalesced waiters arrive from
@@ -486,9 +403,9 @@ func (pc *PlayerCache) FetchDetail(ctx context.Context, playerURL string) (Fetch
 		// round-trip; the attempts bound the whole to about 94s.
 		dctx := context.WithoutCancel(ctx)
 		for attempt := 1; ; attempt++ {
-			fr, err := pc.fetchInternal(dctx, playerURL)
+			body, err := pc.fetchInternal(dctx, playerURL)
 			if err == nil || !retryablePlayerFetch(err) || attempt >= playerFetchAttempts {
-				return fr, err
+				return body, err
 			}
 			// Only a cold fetch fails this way: one with a cached copy
 			// serves it instead (fetchInternal).
@@ -506,17 +423,17 @@ func (pc *PlayerCache) FetchDetail(ctx context.Context, playerURL string) (Fetch
 	case r := <-ch:
 		res, err = r.Val, r.Err
 	case <-ctx.Done():
-		return FetchResult{}, ctx.Err()
+		return PlayerBody{}, ctx.Err()
 	}
 	if err != nil {
-		return FetchResult{}, err
+		return PlayerBody{}, err
 	}
-	return res.(FetchResult), nil
+	return res.(PlayerBody), nil
 }
 
 // fetchInternal performs one (uncoalesced) round-trip. Always called via
 // fetchSF.Do.
-func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (FetchResult, error) {
+func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (PlayerBody, error) {
 	// Inspect the disk cache. We treat "exists and within TTL" as the
 	// candidate for conditional GET; "expired" forces a full GET (any
 	// revalidation would replay headers from a doomed entry anyway).
@@ -525,7 +442,7 @@ func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (Fet
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, playerURL, nil)
 	if err != nil {
-		return FetchResult{}, fmt.Errorf("create request: %w", httpx.Plain(err))
+		return PlayerBody{}, fmt.Errorf("create request: %w", httpx.Plain(err))
 	}
 	req.Header.Set("User-Agent", playerFetchUserAgent)
 
@@ -553,7 +470,7 @@ func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (Fet
 			}
 			return pc.handOut(cached, before), nil
 		}
-		return FetchResult{}, playerFetchFailed(err)
+		return PlayerBody{}, playerFetchFailed(err)
 	}
 	defer resp.Body.Close()
 
@@ -563,14 +480,10 @@ func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (Fet
 			// Shouldn't happen — we only sent conditional headers when
 			// cachedExists. Treat as a hard fetch failure so the caller
 			// re-attempts without the conditional.
-			return FetchResult{}, fmt.Errorf("%w: server returned 304 with no cache", ErrPlayerJSFetch)
+			return PlayerBody{}, fmt.Errorf("%w: server returned 304 with no cache", ErrPlayerJSFetch)
 		}
-		// Refresh mtimes on raw + preprocessed + meta so the 24h TTL
-		// backstop doesn't age out the trio independently. Without this,
-		// a long-idle player gets its raw .js refreshed by every 304 but
-		// its preprocessed/meta sidecars expire on their own, forcing the
-		// next compile to re-run preprocessing AND download the player
-		// again. Errors here are non-fatal.
+		// The body and what is kept beside it count as fresh again, all
+		// together (the 24h TTL backstop).
 		pc.touchCacheGroup(playerURL)
 		return pc.handOut(cached, before), nil
 
@@ -589,9 +502,10 @@ func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (Fet
 				}
 				return pc.handOut(cached, before), nil
 			}
-			return FetchResult{}, err
+			return PlayerBody{}, err
 		}
-		return pc.keepBody(got, resp.Header.Get("ETag"), cached.SHA256), nil
+		pc.keepBody(got, resp.Header.Get("ETag"), cached.SHA256)
+		return got, nil
 
 	default:
 		if cachedExists {
@@ -603,30 +517,29 @@ func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (Fet
 			}
 			return pc.handOut(cached, before), nil
 		}
-		return FetchResult{}, fmt.Errorf("%w: %w", ErrPlayerJSFetch, playerFetchStatus(resp.StatusCode))
+		return PlayerBody{}, fmt.Errorf("%w: %w", ErrPlayerJSFetch, playerFetchStatus(resp.StatusCode))
 	}
 }
 
 // keepBody puts a body that YouTube has just sent into the cache, for a Fetch
-// and for GojaResolver.Recheck. old is the digest of the body that the caller
+// and for Players.Recheck. old is the digest of the body that the caller
 // had until now, "" for none.
 //
-// When it is another one, what was made from the old one goes: the prepared
-// copies, which would otherwise short-circuit the next compile to stale
-// bindings, the sig specs, and through onChange what is in memory. The cache can
-// have had a third body, too, because Recheck asks about one from the day before.
+// When it is another one, what was made from the old one goes: the sig specs,
+// and through onChange what is kept elsewhere. The cache can have had a third
+// body, too, because Recheck asks about one from the day before.
 //
 // They go first, and the record is written last. With it YouTube is asked
 // whether the body is still the current one, and what is beside the body then
 // passes for current too. So it must not name the new body while something from
 // the old one is there, also when the program ends in between. If something
 // cannot be deleted, the cache keeps the old body, and the next fetch tries again.
-func (pc *PlayerCache) keepBody(got PlayerBody, etag, old string) FetchResult {
+func (pc *PlayerCache) keepBody(got PlayerBody, etag, old string) {
 	had := pc.readMeta(got.URL).SHA256
 	same := got.SHA256 == old && (had == "" || had == old)
 	var err error
 	if !same {
-		err = pc.removeMade(got.URL)
+		err = pc.removeSigSpecs(got.URL)
 	}
 	if err == nil {
 		err = pc.Put(got.URL, got.JS)
@@ -647,25 +560,15 @@ func (pc *PlayerCache) keepBody(got PlayerBody, etag, old string) FetchResult {
 	// What YouTube has sent takes the place of whatever was the last one until now.
 	for !pc.swapLastBody(pc.lastBodyOf(got.URL), got) {
 	}
-	return FetchResult{PlayerBody: got, Changed: !same}
 }
 
-// handOut is the result of a Fetch that ends with the cached body. before is
+// handOut is the body of a Fetch that ends with the cached one. before is
 // what lastBodyOf gave before that was read from the disk. If it is another one
 // by now, somebody has got a newer body from YouTube in the meantime, and that
 // stays the player's last one.
-func (pc *PlayerCache) handOut(cached PlayerBody, before string) FetchResult {
+func (pc *PlayerCache) handOut(cached PlayerBody, before string) PlayerBody {
 	pc.swapLastBody(before, cached)
-	return FetchResult{PlayerBody: cached}
-}
-
-// removeMade deletes the files that were made from a player's body.
-func (pc *PlayerCache) removeMade(playerURL string) error {
-	var errs []error
-	for _, path := range pc.preparedCopies(playerURL) {
-		errs = append(errs, utils.RemoveFile(path))
-	}
-	return errors.Join(append(errs, pc.removeSigSpecs(playerURL))...)
+	return cached
 }
 
 // removeSigSpecs deletes the player's sig specs.
@@ -745,23 +648,12 @@ func retryablePlayerFetch(err error) bool {
 	return true
 }
 
-// touchCacheGroup refreshes the mtime on the raw, preprocessed, and meta
-// sidecar files for a player URL. Called when conditional revalidation
-// returns 304 (or 200 with the same body) so the trio ages
-// out together rather than the preprocessed/meta sidecars expiring on
-// their own and forcing the next compile to re-run preprocessing or
-// download the player again.
+// touchCacheGroup refreshes the mtime of a player's files, so that they age
+// together. Called when YouTube has said that the body is still the current one.
 func (pc *PlayerCache) touchCacheGroup(playerURL string) {
 	now := time.Now()
-	for _, path := range []string{
-		pc.FilePath(playerURL),
-		pc.FilePathPreprocessed(playerURL),
-		pc.FilePathMeta(playerURL),
-		pc.FilePathSigSpec(playerURL),
-	} {
-		// Errors are non-fatal — a missing preprocessed/meta is normal on
-		// migration or first-fetch flows.
-		_ = os.Chtimes(path, now, now)
+	for _, path := range []string{pc.FilePath(playerURL), pc.FilePathMeta(playerURL), pc.FilePathSigSpec(playerURL)} {
+		_ = os.Chtimes(path, now, now) // one that is not there is nothing special
 	}
 }
 
@@ -825,10 +717,9 @@ func (pc *PlayerCache) readCacheForRevalidation(playerURL string) (js []byte, ex
 	return data, true
 }
 
-// Evict removes expired entries from the cache. Sweeps raw, preprocessed,
-// and meta files together — they share TTL semantics, and an orphaned meta
-// would mislead the next conditional GET (replay headers for content that
-// was deleted).
+// Evict removes expired entries from the cache, whatever kind of file they are:
+// they share TTL semantics, and an orphaned meta would mislead the next
+// conditional GET (replay headers for content that was deleted).
 func (pc *PlayerCache) Evict() error {
 	entries, err := os.ReadDir(pc.cacheDir)
 	if err != nil {
@@ -848,26 +739,4 @@ func (pc *PlayerCache) Evict() error {
 		}
 	}
 	return nil
-}
-
-// Remove deletes the cached player JS, preprocessed sidecar, meta and sig
-// specs for a specific URL. Errors are logged but not returned — removal is
-// best-effort (file may be held by another reader on Windows).
-func (pc *PlayerCache) Remove(playerURL string) {
-	pc.specMu.Lock()
-	defer pc.specMu.Unlock()
-	pc.mu.Lock()
-	defer pc.mu.Unlock()
-
-	for _, path := range append([]string{
-		pc.FilePath(playerURL),
-		pc.FilePathMeta(playerURL),
-		pc.FilePathSigSpec(playerURL),
-	}, pc.preparedCopies(playerURL)...) {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			if pc.logger != nil {
-				pc.logger.Debug("cipher: failed to remove cached player", "path", path, "err", err)
-			}
-		}
-	}
 }

@@ -60,7 +60,7 @@ yt-dlp paths are under `yt_dlp/` in the upstream repo. The YouTube extractor is 
 | ejs Component | Sidecar File | Fallback (Goja) | What It Covers |
 |---------------|-------------|----------------|----------------|
 | `preprocessPlayer`, `modifyPlayer`, `getSolutions`, `multiTry` (`solvers.ts`), `extract` and the pool matchers (`nsig.ts`), `setupNodes` (`setup.ts`) | `bgutil-sidecar/vendor/ejs/` (bundled via esbuild) | `internal/cipher/extractor.go` | The Go port: each function named after the ejs one it mirrors, on goja's parser and AST |
-| `getFromPrepared` | `bgutil-sidecar/vendor/ejs/` (bundled via esbuild) | `internal/cipher/solver.go` | Runs the prepared player in a bare goja runtime, 10-slot LRU cache (`solverCacheSize`) |
+| `getFromPrepared` | `bgutil-sidecar/vendor/ejs/` (bundled via esbuild) | `internal/jsworker/players.go` | Runs the prepared player in the script worker |
 | Upstream test pairs (`src/yt/solver/test/tests.ts`) | — | `internal/cipher/ejs_vectors.json`, `TestEjsPortVectors` in `internal/jsworker/vectors_test.go` | The port's gate, on the script worker's engine; `TestEjsVectors` beside it asks ejs itself; bodies from `.github/scripts/fetch-ejs-vector-players.sh` |
 
 The sidecar runs ejs in V8 (Node.js). The `internal/cipher/` goja implementation is the fallback path when `use_sidecar = false` or the sidecar process is down. Vendored source pinned to commit SHA in `bgutil-sidecar/vendor/ejs/VERSION`.
@@ -137,7 +137,7 @@ Commit the ledger in the same commit as the port when there is one, or in a `doc
 - **Python → Go**: Translate dict comprehensions, regex groups, dynamic typing to idiomatic Go with proper error handling
 - **Python regex**: Go `regexp` doesn't support lookahead/lookbehind — rewrite patterns
 - **Goja VM constraints**: No WebAssembly, no native crypto — shimmed via `internal/goja/` (minimal DOM, TextEncoder, timers)
-- **VM memory**: BotGuard and cipher VMs hold multi-MB JavaScript runtimes. A BotGuard minter is cleaned up when its token's TTL runs out (`internal/bgutils/pot_provider.go`). The cipher cache has no idle eviction (evaluated and declined): only the LRU cap bounds it. Cipher caps the LRU at 10 VMs (`solverCacheSize`, `internal/cipher/solver.go`) — ~30-50 MB each, so ~500 MB worst case. It was 3 until 2026-04; multi-channel monitoring routinely holds 4+ active player URLs and the smaller cap caused constant re-compiles.
+- **VM memory**: BotGuard and cipher VMs hold multi-MB JavaScript runtimes. A BotGuard minter is cleaned up when its token's TTL runs out (`internal/bgutils/pot_provider.go`). Players run in the script worker, which holds a few at a time (`internal/jsworker/players.go`).
 - **No CGo**: All solutions must be pure Go
 
 ## Common Mistakes

@@ -11,8 +11,8 @@ import (
 // proactive renewal of its URL and token before googlevideo's expire= (audit
 // G48): formatURLExpiry — the reader the VOD slot wait already uses — for a
 // stream that is live at setup, nil for a post-live or VOD run. The renewal
-// itself is OnProactiveRefresh, renewGvsCredentials without the 403
-// recovery's cache invalidation.
+// itself is OnProactiveRefresh, refreshGvsCredentials without the report of a
+// refused link that a 403 recovery begins with.
 //
 // Live only, as yt-dlp's url_feed is: it re-extracts during a live download
 // and hands a finished stream's generator none (url_feed if is_live else

@@ -91,7 +91,7 @@ func TestDownloadVodLeavesSegmentedFormatsOut(t *testing.T) {
 			job.Job.QualityPreference = tc.pref
 			info := segmentedVodInfo(tc.formats...)
 			before := slices.Clone(info.Formats)
-			res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, nil)
+			res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, nil, nil)
 			if !slices.EqualFunc(before, info.Formats, func(a, b youtube.Format) bool { return a.Itag == b.Itag && a.IsOTF == b.IsOTF }) {
 				t.Error("the extraction's own format list was filtered in place")
 			}
@@ -118,19 +118,18 @@ func TestDownloadVodLeavesSegmentedFormatsOut(t *testing.T) {
 	}
 }
 
-// TestVodMissingPotSwapNeverLandsOnASegmentedCopy: a missing_pot degrade
-// swaps a token-requiring format for its token-free shadow, a copy from
-// another client's response — which can be one a whole-file GET cannot
-// fetch. It leaves the pool as the extraction's own segmented copies do, so
-// the selection takes the next file instead of the shadow's fragment; and
-// where no file of the stream is left, the degraded selection is held to the
-// first one's rule (segmentedStreamLost) and fails clearly. That is the
-// shape the dedup makes in a broadcast's processing window — tv's segmented
-// copy loses to the watch page's file and becomes its shadow — and a
-// use_sidecar=false install, which never mints, degrades every web-family
-// winner: the job archived its audio alone, with no error. The cookieless
-// re-extract's merge is filtered the same way, since it unions the
-// extraction's own, unfiltered formats back in.
+// TestVodMissingPotSwapNeverLandsOnASegmentedCopy: a missing_pot degrade swaps
+// a token-requiring format for its token-free shadow, a copy from another
+// client's response — which can be one a whole-file GET cannot fetch. It
+// leaves the pool as the extraction's own segmented copies do, so the
+// selection takes the next file instead of the shadow's fragment; and where no
+// file of the stream is left, the degraded selection is held to the first
+// one's rule (segmentedStreamLost) and fails clearly. That is the shape the
+// dedup makes in a broadcast's processing window — tv's segmented copy loses
+// to the watch page's file and becomes its shadow — and without a token every
+// web-family winner is degraded: the job archived its audio alone, with no
+// error. The cookieless re-extract's merge is filtered the same way, since it
+// unions the extraction's own, unfiltered formats back in.
 //
 // Mutants (each run): the degraded pool not filtered again (the next-file
 // row picks the 1080p segmented shadow); the degraded selection not held to
@@ -139,7 +138,7 @@ func TestDownloadVodLeavesSegmentedFormatsOut(t *testing.T) {
 // again (the merge row picks tv's OTF 1080p); the itags not named once (the
 // merge row's degraded line names 137 twice).
 func TestVodMissingPotSwapNeverLandsOnASegmentedCopy(t *testing.T) {
-	mintErr := errors.New("sidecar down")
+	mintErr := errors.New("no script worker")
 	shadow := vodFormat(137, 1920, 1080, h264, asLiveAdaptive)
 	winner := vodFormat(137, 1920, 1080, h264, withLength, func(f *youtube.Format) { f.Source = "watch_page"; f.TokenFreeAlternate = &shadow })
 
@@ -147,7 +146,7 @@ func TestVodMissingPotSwapNeverLandsOnASegmentedCopy(t *testing.T) {
 		fakeVodMint(t, "", mintErr)
 		info := segmentedVodInfo(winner, vodFormat(136, 1280, 720, h264, withLength), vodFormat(140, 0, 0, aac, withLength))
 		job, _ := vodPotJob(t)
-		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if err != nil {
 			t.Fatalf("DownloadVod: %v", err)
 		}
@@ -160,7 +159,7 @@ func TestVodMissingPotSwapNeverLandsOnASegmentedCopy(t *testing.T) {
 		fakeVodMint(t, "", mintErr)
 		info := segmentedVodInfo(winner, vodFormat(140, 0, 0, aac, withLength))
 		job, _ := vodPotJob(t)
-		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if err == nil {
 			t.Fatalf("DownloadVod = %+v (primary %+v), nil — want the job failed, not its audio archived alone", res, res.VideoFormat)
 		}
@@ -181,7 +180,7 @@ func TestVodMissingPotSwapNeverLandsOnASegmentedCopy(t *testing.T) {
 		audio := withLevel(vodFormat(140, 0, 0, aac, withLength, func(f *youtube.Format) { f.Source = "web_creator" }), youtube.AuthLevelWebCreator)
 		fakeCookieless(t, []youtube.Format{cookielessCopy(video), cookielessCopy(audio)}, nil)
 		job, logs := reextractJob(t)
-		res, err := DownloadVod(context.Background(), job, segmentedVodInfo(otf, video, audio), stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, segmentedVodInfo(otf, video, audio), stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if err != nil {
 			t.Fatalf("DownloadVod: %v", err)
 		}
@@ -232,7 +231,7 @@ func TestDownloadVodNeverCountsATrackTurnedOffAsLost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			job, logs := vodPotJob(t)
 			job.Job.SelectedVideoItag, job.Job.SelectedAudioItag = tc.video, tc.audio
-			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), stubCipherSolver{}, nil, nil)
+			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), stubCipherSolver{}, nil, nil, nil)
 			if err != nil {
 				t.Fatalf("DownloadVod: %v — a track the job turned off is not lost", err)
 			}

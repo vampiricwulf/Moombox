@@ -19,7 +19,7 @@ import (
 )
 
 // fetches are the ways in which a player's script is fetched.
-func fetches(s *GojaResolver) map[string]func(ctx context.Context) error {
+func fetches(s *Players) map[string]func(ctx context.Context) error {
 	return map[string]func(ctx context.Context) error{
 		"PlayerBody, main": func(ctx context.Context) error { _, err := s.PlayerBody(ctx, bodyID, VariantMain); return err },
 		"PlayerBody, tv":   func(ctx context.Context) error { _, err := s.PlayerBody(ctx, bodyID, VariantTV); return err },
@@ -72,7 +72,7 @@ func TestAFailedFetchNamesNoAddress(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var log bytes.Buffer
-			s, err := NewGojaResolver(t.TempDir(), slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			s, err := NewPlayers(t.TempDir(), slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})))
 			if err != nil {
 				t.Fatal(err)
 			}

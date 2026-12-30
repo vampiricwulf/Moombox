@@ -13,10 +13,10 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/jshost"
 )
 
-// While no script worker can be started, a mint may wait up to a minute for one. The
-// host tells its own callers whether they have the time for that (owner ruling R-F1:
-// do not wait when time is short). It never sees the deadlines of those who wait for
-// another's mint, so the provider holds them to the same rule.
+// While no script worker can be started, a mint may wait for one, for a minute or a little
+// longer (awaitMint). The host tells its own callers whether they have the time for that
+// (owner ruling R-F1: do not wait when time is short). It never sees the deadlines of those
+// who wait for another's mint, so the provider holds them to the same rule.
 
 // within is a context with d left.
 func within(t *testing.T, d time.Duration) context.Context {
@@ -167,8 +167,8 @@ func TestAWaiterWithTheTimeOutlivesALeaderWithout(t *testing.T) {
 }
 
 // A leader that had the time to wait for a worker was refused for everybody. If each of
-// those who waited with it asked again, they would be refused one after the other, a
-// minute each, and every time with a line in the log.
+// those who waited with it asked again, they would be refused one after the other, and
+// every time with a line in the log.
 //
 // Mutants: whoever has the time asking again (the maker is asked ten times); a leader with
 // any deadline taken for one without the time (twice).

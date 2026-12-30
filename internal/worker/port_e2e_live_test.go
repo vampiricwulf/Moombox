@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -79,13 +78,6 @@ func (l *e2eLogger) matching(frags ...string) []string {
 	return out
 }
 
-// workerSolver adds what cipher.Solver asks for and nobody here calls.
-type workerSolver struct{ *cipher.WorkerSolver }
-
-func (workerSolver) Batch(context.Context, string, []string, []string) (sigs, ns map[string]string, err error) {
-	return nil, nil, errors.New("not here")
-}
-
 // TestLivePortEndToEnd runs real jobs through a download worker wired as
 // cmd/moombox wires it, in a temp directory of its own: a signed-in VOD, a
 // signed-out age-restricted VOD (web_embedded's answer: itag 18 and an HLS
@@ -137,18 +129,20 @@ func TestLivePortEndToEnd(t *testing.T) {
 		cfg.Paths.StagingDirectory = filepath.Join(dir, "staging")
 		cfg.Downloader.KeepAwake = false
 
-		players, err := cipher.NewGojaResolver(t.TempDir(), log)
+		players, err := cipher.NewPlayers(t.TempDir(), log)
 		if err != nil {
 			t.Fatalf("player files: %v", err)
 		}
 		solver := cipher.NewWorkerSolver(host, players, cipher.NewCompiledStore(t.TempDir(), log), log)
+		players.OnLinkRefused(solver.LinkRefused)
+		players.OnScriptChanged(solver.ScriptChanged)
 		pot := bgutils.NewPotProvider(maker, log)
 		yt := youtube.NewService(jar, log)
 		yt.PlayerAPI.SetPlayers(players)
 		yt.PlayerAPI.SetJSChallengeSolvable(solver.ChallengesSolvable)
 		yt.PlayerAPI.SetPotProvider(pot)
 
-		w := NewDownloadWorker(db, yt, cfg, log, &DownloadWorkerDeps{Solver: workerSolver{solver}, Players: players, PotProvider: pot})
+		w := NewDownloadWorker(db, yt, cfg, log, &DownloadWorkerDeps{Solver: solver, Players: players, PotProvider: pot})
 		w.SetArchiveSlotsResolver(func(string) int { return cfg.Monitors.ArchiveSlots })
 		wctx, stop := context.WithCancel(ctx)
 		done := make(chan struct{})

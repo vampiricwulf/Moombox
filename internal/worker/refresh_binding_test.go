@@ -56,7 +56,7 @@ func TestRefreshGvsCredentialsKeepsURLWhenTheVisitorSessionMoved(t *testing.T) {
 				Formats:   []youtube.Format{{Itag: 140, URL: "https://setup.invalid/videoplayback?id=1&n=abc123", Source: tc.source}},
 			}
 
-			baseURL, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, nil, fake, "vd-123", "test")
+			baseURL, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, &linkHolder{}, fake, "vd-123", "test")
 
 			if token != tc.wantToken {
 				t.Errorf("token = %q, want %q", token, tc.wantToken)

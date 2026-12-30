@@ -24,10 +24,10 @@ type StrategyDeps struct {
 	// none, only a URL that carries neither can be resolved.
 	Solver cipher.Solver
 
-	// Players keeps the files of YouTube's players, and what was made from
-	// them. A strategy needs it for one thing: to drop those of the player
-	// whose URLs are refused (invalidate403Caches).
-	Players *cipher.GojaResolver
+	// Players keeps the scripts of YouTube's players, and what was learned
+	// from them. A strategy needs it for one thing: to say which player's URL
+	// was refused (reportRefusedLink).
+	Players *cipher.Players
 
 	// PotProvider mints PO tokens for GVS (Google Video Server) requests.
 	// All YouTube strategies use it when non-nil.
@@ -216,7 +216,7 @@ func (manifestlessDashStrategyT) Kind() string { return "manifestless_dash" }
 func (hlsStrategyT) Kind() string              { return "hls" }
 
 func (vodStrategyT) Download(ctx context.Context, job *JobContext, info *youtube.VideoInfo, deps *StrategyDeps) (*DownloadResult, error) {
-	return DownloadVod(ctx, job, info, deps.Solver, deps.PotProvider, deps.IsOnline)
+	return DownloadVod(ctx, job, info, deps.Solver, deps.Players, deps.PotProvider, deps.IsOnline)
 }
 
 func (dashStrategyT) Download(ctx context.Context, job *JobContext, info *youtube.VideoInfo, deps *StrategyDeps) (*DownloadResult, error) {
@@ -299,77 +299,120 @@ type DownloadResult struct {
 	// selectDownloadStrategy, not by a setup fallback, and is not marked:
 	// the plan (PR-R2) names only the setup fallbacks.
 	LiveEdgeReason string
+	// VideoLink / AudioLink are what the two downloaders ask YouTube with, for
+	// whoever has to report a refusal (reportRefusedLinks). Nil on Twitch.
+	VideoLink, AudioLink *linkHolder
 }
 
-// invalidate403Caches clears cipher solver state, POT caches, and visitor data
-// after a 403 burst. Cipher rotation and POT expiry both surface as 403 from
-// segment fetches; without distinguishing signal, invalidate everything that
-// could be stale and let the next manifest refresh repopulate.
+// invalidate403Caches answers a refusal in a capture: it reports the link
+// (reportRefusedLink) and drops the visitor data, or does nothing for a link that
+// has merely come to its end, and returns false. A wrong answer to a challenge and
+// a refused token both surface as a 403 from the segment fetches. Without
+// distinguishing signal, invalidate everything that could be stale and let the next
+// manifest refresh repopulate.
 //
-// The refused link is reported to the token maker first
-// (bgutils.PotProvider.LinkRefused): what the last tokens were made from is used
-// up, so a mint that begins while the rest is being cleared already starts from
-// scratch.
-//
-// Order matters: POT caches wipe BEFORE visitor data invalidation. A
-// concurrent goroutine that observed empty visitor data after invalidation
-// would otherwise fetch a fresh watch page, install fresh visitor data, and
-// mint a POT bound to that new value — which the subsequent
-// PotProvider.InvalidateCaches() would then wipe. Empty cache → fresh visitor
+// Order matters: the finished tokens go BEFORE the visitor data. A concurrent
+// goroutine that observed empty visitor data after invalidation would otherwise
+// fetch a fresh watch page, install fresh visitor data, and mint a POT bound to
+// that new value — which the report would then wipe. Empty cache → fresh visitor
 // data → fresh mint is the cheaper sequence.
 //
-// `tag` is a short label included in the log line for triage (e.g. "DASH
-// video", "DASH audio", "HLS").
-func invalidate403Caches(job *JobContext, playerURL string, players *cipher.GojaResolver, potProvider *bgutils.PotProvider, tag string) {
-	job.Logger.Warn("[Cipher] "+tag+" 403 signal — invalidating solver and POT", "jobID", job.Job.ID, "playerURL", playerURL)
-	// A job that has no player URL compiled no solver to drop; "" names
-	// none, and InvalidateSolver would only hash it into a key nothing holds
-	// (and warn that "" is no player URL). The POT and visitor-data halves
-	// below apply with or without a player.
-	if players != nil && playerURL != "" {
-		players.InvalidateSolver(playerURL)
-	}
-	if potProvider != nil {
-		potProvider.LinkRefused()
-		potProvider.InvalidateCaches()
+// `tag` is a short label for the log (e.g. "DASH video", "DASH audio", "HLS").
+func invalidate403Caches(job *JobContext, link mediaLink, players *cipher.Players, potProvider gvsTokenMinter, tag string) bool {
+	if !reportRefusedLink(job, link, players, potProvider, tag) {
+		return false
 	}
 	if job.YT != nil {
 		job.YT.InvalidateVisitorData()
 	}
+	return true
 }
 
-// reportRefusedLink tells the token maker that YouTube refused a link of this
-// job, and then has the finished tokens go: one of them is in that link, and the
-// next setup would take it again, for hours if nobody else clears it. what says
-// which link it was. This is for the refusals that no 403 hook answers: those
-// that end a run of downloads (renewRefusedLink), and those of a setup's own
-// master playlist or manifest.
-func reportRefusedLink(job *JobContext, potProvider *bgutils.PotProvider, what string) {
-	if potProvider == nil {
-		return
+// linkIsYoung is how long a link never counts as old, whatever it says about its
+// end: a PC whose clock is hours ahead takes every link for one that is over.
+const linkIsYoung = 10 * time.Minute
+
+// refusedForAge reports whether a link that is refused at now has merely come to
+// its end: within vodRefusalExpiryMargin of the expiry that its URL states, or
+// past it, or — the URL stating none — vodRefusalExpiryAge or more after it was
+// made. Such a refusal says nothing about the token or the player.
+//
+// It is wrong once for a token that is refused in the last half hour of a link: the
+// new link gets it again, but has hours left, so the next refusal counts.
+func refusedForAge(link mediaLink, now time.Time) bool {
+	now = now.Round(0) // the clock on the wall: links grow old while a PC sleeps, too
+	age := now.Sub(link.since)
+	if age < linkIsYoung {
+		return false
 	}
-	job.Logger.Warn("[POT] YouTube refused "+what+" — no token made before now is handed out again", "jobID", job.Job.ID)
-	potProvider.LinkRefused()
-	potProvider.InvalidateCaches()
+	if exp, ok := formatURLExpiry(link.url); ok {
+		return exp.Sub(now) <= vodRefusalExpiryMargin
+	}
+	return age >= vodRefusalExpiryAge
+}
+
+// reportRefusedLink tells whoever has given something to a link that YouTube has
+// refused it. Everything in this package that meets a refusal says so here: the 403
+// hooks and the recovery of a capture (invalidate403Caches), the end of a run
+// (reportRefusedLinks), a setup whose own playlist or manifest is refused, and the
+// refresh of a whole file (refreshVodURL). what says for the log which link it was.
+//
+// It returns false for a link that has merely come to its end (refusedForAge). A
+// recording of many hours gets there about every six. Its link is renewed then as
+// after any refusal, but nothing else is stale: the finished tokens, what they were
+// made from, the player and the visitor session are as good as before, for this
+// recording and for all others.
+//
+// The token provider hears of a link that carried a token
+// (bgutils.PotProvider.LinkRefused), and no finished one stays: the one in the link
+// may be among them, and the next setup would take it again, for hours if nobody
+// else reports a link. A link without a token says nothing about tokens.
+//
+// The player that solved something in the link hears of it as well
+// (cipher.Players.LinkRefused): what was learned from it goes, and the solver asks
+// YouTube about its script before it uses that again. The script itself stays.
+// Downloading and preparing it anew would take a good part of the 10 to 45 s that a
+// recovery has.
+func reportRefusedLink(job *JobContext, link mediaLink, players *cipher.Players, potProvider gvsTokenMinter, what string) bool {
+	now := linkNow()
+	about := []any{"jobID", job.Job.ID, "link", what, "linkAge", now.Sub(link.since).Round(time.Second).String()}
+	if link.player != "" {
+		about = append(about, "playerID", cipher.PlayerIDOf(link.player))
+	}
+	if refusedForAge(link, now) {
+		job.Logger.Info("[POT] a link has come to its end — it is renewed, and everything else stays", about...)
+		return false
+	}
+	if players != nil && link.player != "" {
+		players.LinkRefused(link.player)
+	}
+	if link.token == "" || !minterUsable(potProvider) {
+		job.Logger.Warn("[POT] YouTube refused a link that carries no token", about...)
+		return true
+	}
+	job.Logger.Warn("[POT] YouTube refused a link — no token made before now is handed out again",
+		append(about, "tokenAge", now.Sub(link.tokenSince).Round(time.Second).String())...)
+	began := link.since
+	switch {
+	case link.guessed:
+		began = now // a link that has only just begun says nothing against the token's route
+	case link.judgedAtOnce:
+		began = time.Time{}
+	}
+	potProvider.LinkRefused(link.token, link.tokenSince, began)
+	return true
 }
 
 // gvsTokenMinter is the slice of *bgutils.PotProvider that the credential
-// refreshes need: to mint a fresh GVS token, and to report the refused link that
-// they answer (the whole-file refresh; the live one does so through
-// invalidate403Caches). Declared here (consumer side) so that they are testable
+// refreshes and the reports of refused links need: to mint a fresh GVS token, and
+// to hear of the refusal. Declared here (consumer side) so that they are testable
 // without a token maker; *bgutils.PotProvider satisfies it implicitly.
 //
-// invalidate403Caches deliberately keeps taking the concrete
-// *bgutils.PotProvider rather than this interface: widening it would let a
-// caller's typed-nil *bgutils.PotProvider (PotProvider disabled — every
-// existing 403 call site nil-checks it, so this is a real, live case, not
-// hypothetical) box into a NON-nil gvsTokenMinter value. Its own
-// `if potProvider != nil` guard would then read true and dereference a nil
-// receiver. refreshGvsCredentials bridges the two via asPotProvider /
-// minterUsable below instead of touching invalidate403Caches's signature.
+// A caller's nil *bgutils.PotProvider (PotProvider disabled) becomes a NON-nil
+// gvsTokenMinter, so ask minterUsable, never `!= nil`.
 type gvsTokenMinter interface {
 	GeneratePoTokenString(ctx context.Context, contentBinding string, bypassCache bool) (string, error)
-	LinkRefused()
+	LinkRefused(token string, since, linkSince time.Time)
 }
 
 // credentialRefreshTimeout is the CEILING refreshGvsCredentials' entire
@@ -431,17 +474,6 @@ func credentialRefreshTimeoutFor(cfg *JobConfig) time.Duration {
 	return credentialRefreshTimeout
 }
 
-// asPotProvider extracts the concrete *bgutils.PotProvider from a
-// gvsTokenMinter for invalidate403Caches, which needs the concrete type
-// (it clears the caches too, which gvsTokenMinter doesn't expose). Returns
-// nil for a test fake (or any other non-PotProvider implementation) and for a
-// genuinely nil *bgutils.PotProvider — both read as "nothing to invalidate",
-// which is exactly what invalidate403Caches's own nil check already expects.
-func asPotProvider(m gvsTokenMinter) *bgutils.PotProvider {
-	concrete, _ := m.(*bgutils.PotProvider)
-	return concrete
-}
-
 // minterUsable reports whether m is safe to call GeneratePoTokenString on.
 // A plain `m != nil` is not enough: a caller holding a nil
 // *bgutils.PotProvider (PotProvider disabled) passes it here as a NON-nil
@@ -467,16 +499,19 @@ func minterUsable(m gvsTokenMinter) bool {
 // "stream access expired? retrieve a fresh manifest" both go back to the
 // player response rather than refreshing the URL alone, because the URL's
 // own expiry/session parameters (`expire`, `ei`, …) come from the player
-// response, not from cipher decryption — re-resolving a cached, already-
-// expired Format through a freshly invalidated cipher solver still
-// reproduces the SAME expired URL byte-for-byte. So this function re-fetches
-// the player response (job.YT.GetVideoInfo — the same call the job-start and
-// quality-recovery paths use to obtain VideoInfo) and resolves the chosen
+// response, not from cipher decryption — solving a cached, already-expired
+// Format again reproduces the SAME expired URL byte-for-byte. So this function
+// re-fetches the player response (job.YT.GetVideoInfo — the same call the job-start
+// and quality-recovery paths use to obtain VideoInfo) and resolves the chosen
 // itag from ITS formats, falling back to the caller's cached
 // videoInfo.Formats/PlayerURL only if that fetch fails. GetVideoInfo itself
 // does not decrypt sig/n — parsing leaves Format.URL raw — so
 // resolveFormatURLByItag still runs cipher resolution afterward exactly as
 // before, just against fresh formats instead of stale ones.
+//
+// Once a renewal has replaced the setup's URL, the cached formats are no fallback
+// any more (linkHolder.fromSetup): what they give ends hours before the current
+// URL, or has ended already. The current URL stays then, with the new token.
 //
 // The whole call (mint + re-fetch + resolve) is bounded by a per-job
 // timeout derived from ctx — see credentialRefreshTimeoutFor. The mint runs
@@ -489,7 +524,7 @@ func minterUsable(m gvsTokenMinter) bool {
 // could exhaust the whole window and hand GeneratePoTokenString an
 // already-expired context, killing the re-mint — which is the half this
 // entire recovery path exists for; a stale URL still fetches the same
-// (still-valid-until-expiry) bytes, but a stale/cached token is the exact
+// (still-valid-until-expiry) bytes, but the stale token is the exact
 // credential that just earned the 403. Minting first guarantees it gets a
 // full shot at the budget regardless of how slow the URL half turns out to
 // be; the URL half degrading to "" under a starved remainder is the
@@ -501,8 +536,8 @@ func minterUsable(m gvsTokenMinter) bool {
 // caller (gvsBinding, at strategy setup) rather than recomputed here. The
 // current binding source (VideoInfo.GvsBinding, stamped at extraction) is
 // immune to cache invalidation, but the pass-the-stable-value contract
-// stays: invalidate403Caches clears job.YT's visitor data mid-refresh, and
-// any future binding source that reads live session state would silently
+// stays: a recovery has just cleared job.YT's visitor data (invalidate403Caches),
+// and any future binding source that reads live session state would silently
 // drift between refreshes — or between the two downloaders sharing job.YT —
 // if it were recomputed per call. One resolution at setup keeps every mint,
 // across both downloaders and every retry, under the one binding scheme the
@@ -535,43 +570,29 @@ func minterUsable(m gvsTokenMinter) bool {
 // Never returns an error: a failed refresh yields empty strings, the engine
 // keeps its existing credentials, and the download fails the same way it
 // would have without this callback.
+//
+// A recovery reports the refused link first (invalidate403Caches) and then renews
+// it here, like the live downloaders' proactive renewal before their URL expires
+// (liveURLRenewal, audit G48), for which nobody has refused anything: the finished
+// tokens, what was learned from the player and the session's visitor data are all
+// still good. A report there would cost every job its tokens and have the solver
+// ask YouTube about the player's script, for nothing. And without the visitor data
+// the re-extraction would run under a session of its own. For a token bound to the
+// old one the binding guard below then refuses to install its URL — leaving the
+// renewal a token alone and the URL to expire after all. The token is re-minted
+// fresh (bypassCache) in both, as yt-dlp mints each re-extraction's own.
+//
+// link learns what the engine gets.
 func refreshGvsCredentials(
 	ctx context.Context,
 	job *JobContext,
 	videoInfo *youtube.VideoInfo,
 	itag int,
 	solver cipher.Solver,
-	players *cipher.GojaResolver,
+	link *linkHolder,
 	potProvider gvsTokenMinter,
 	binding string,
 	tag string,
-) (baseURL string, poToken string) {
-	return renewGvsCredentials(ctx, job, videoInfo, itag, solver, players, potProvider, binding, tag, true)
-}
-
-// renewGvsCredentials is refreshGvsCredentials, and the live downloaders'
-// proactive renewal before their URL expires (liveURLRenewal, audit G48) when
-// recovering is false. A renewal recovers from nothing — no segment was
-// refused — so it skips invalidate403Caches: it has no refused link to report,
-// and the shared cipher solver, the POT caches and the session's visitor data
-// are all still good. Dropping them would cost a player-JS recompile for the
-// sibling downloader for nothing (the cost the verifier of yt-live-5 named),
-// and, for a token bound to the visitor session, hand the re-extraction a
-// session of its own, whose URL the binding guard below then refuses to
-// install — leaving the renewal a token alone and the URL to expire after all.
-// The token is still re-minted fresh (bypassCache), as yt-dlp mints each
-// re-extraction's own.
-func renewGvsCredentials(
-	ctx context.Context,
-	job *JobContext,
-	videoInfo *youtube.VideoInfo,
-	itag int,
-	solver cipher.Solver,
-	players *cipher.GojaResolver,
-	potProvider gvsTokenMinter,
-	binding string,
-	tag string,
-	recovering bool,
 ) (baseURL string, poToken string) {
 	var cfg *JobConfig
 	if job != nil {
@@ -579,10 +600,6 @@ func renewGvsCredentials(
 	}
 	refreshCtx, cancel := context.WithTimeout(ctx, credentialRefreshTimeoutFor(cfg))
 	defer cancel()
-
-	if recovering {
-		invalidate403Caches(job, formatByItag(videoInfo.Formats, itag).SolverPlayerURL(videoInfo.PlayerURL), players, asPotProvider(potProvider), tag)
-	}
 
 	// Mint FIRST — before the URL half spends any of the shared refreshCtx
 	// deadline. See the doc comment above for why: the clamp can leave as
@@ -600,9 +617,9 @@ func renewGvsCredentials(
 	// its first 403 would put a token on exactly the URL the setup gate kept
 	// clean. The URL half below still runs for it.
 	//
-	// bypassCache=true on the re-mint: the cached token is the credential
-	// that just 403'd — handing it back unchanged would make this refresh a
-	// no-op.
+	// bypassCache=true on the re-mint: a renewal must not get back the token
+	// that it replaces, which is still held when no link was refused, nor may
+	// a recovery join an ordinary mint that began before its refusal.
 	streamSource := formatSourceByItag(videoInfo.Formats, itag)
 	if minterUsable(potProvider) {
 		if !youtube.GvsTokenRequired(streamSource) {
@@ -615,6 +632,7 @@ func renewGvsCredentials(
 		}
 	}
 
+	var renewed mediaLink
 	if solver != nil {
 		formats := videoInfo.Formats
 		playerURL := videoInfo.PlayerURL
@@ -625,7 +643,7 @@ func renewGvsCredentials(
 		if job.YT != nil {
 			fresh, err := refreshVideoInfo(job.YT, refreshCtx, job.Job.VideoID)
 			if err != nil {
-				job.Logger.Warn("[POT] credential refresh: player response re-fetch failed; resolving against cached formats",
+				job.Logger.Warn("[POT] credential refresh: player response re-fetch failed; only the setup's formats are left",
 					"jobID", job.Job.ID, "tag", tag, "err", err)
 			} else if fresh != nil {
 				formats = fresh.Formats
@@ -647,7 +665,10 @@ func renewGvsCredentials(
 			// guards against arming on that (I4 fix).
 			job.Interruption.observe(fresh)
 		}
-		if formatBecameWholeFile(formats, itag) {
+		if waitInfo == videoInfo && !link.fromSetup() {
+			job.Logger.Warn("[POT] credential refresh: the setup's formats are older than the current URL — keeping it",
+				"jobID", job.Job.ID, "tag", tag, "itag", itag)
+		} else if formatBecameWholeFile(formats, itag) {
 			// The itag that was segmented (OTF/live, no contentLength) at
 			// strategy setup has since resolved to a complete-file format —
 			// YouTube finished VOD processing mid-job, which happens exactly
@@ -664,7 +685,7 @@ func renewGvsCredentials(
 			// fetch. Skip the URL install; the token half above still ran.
 			job.Logger.Warn("[POT] credential refresh: itag now resolves to a whole-file format (VOD processing finished mid-job) — skipping URL install to avoid feeding a non-segmented URL to the &sq loop",
 				"jobID", job.Job.ID, "tag", tag, "itag", itag)
-		} else if fresh, err := resolveFormatURLByItag(refreshCtx, formats, itag, solver, playerURL, job.Logger); err != nil {
+		} else if fresh, err := resolveFormatURLByItag(refreshCtx, formats, itag, solver, playerURL); err != nil {
 			job.Logger.Warn("[POT] credential refresh: URL re-resolve failed",
 				"jobID", job.Job.ID, "tag", tag, "err", err)
 		} else if freshSource := formatSourceByItag(formats, itag); tokenClassChanged(streamSource, freshSource) {
@@ -682,8 +703,8 @@ func renewGvsCredentials(
 		} else if youtube.GvsTokenRequired(streamSource) && freshVisitorBinding != "" && freshVisitorBinding != binding {
 			// The binding guard (audit G51). A token rides this stream, and it
 			// is minted under the setup binding; the re-extraction ran under a
-			// visitor session of its own — invalidate403Caches dropped the
-			// cached visitor data above, and a watch page hands out a fresh one
+			// visitor session of its own — invalidate403Caches has dropped the
+			// cached visitor data, and a watch page hands out a fresh one
 			// — so its URL and the token would disagree on the session.
 			// yt-dlp never pairs them: each extraction, a live-from-start
 			// refetch included, mints its tokens under its own visitor_data
@@ -701,8 +722,11 @@ func renewGvsCredentials(
 			// refreshCtx (see the doc above); one that outlasts it leaves the
 			// URL uninstalled, the token half standing.
 			baseURL = fresh
+			renewed = mediaLink{url: fresh, since: madeAt(waitInfo), player: solvedBy(formatByItag(formats, itag), playerURL)}
 		}
 	}
+	renewed.token, renewed.tokenSince = poToken, linkNow()
+	link.renew(renewed)
 
 	summary := []any{"jobID", job.Job.ID, "tag", tag, "newURL", baseURL != "", "newToken", poToken != ""}
 	if poToken != "" {

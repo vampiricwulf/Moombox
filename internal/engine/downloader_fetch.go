@@ -437,7 +437,6 @@ func (d *SegmentDownloader) fetchSegment(parent context.Context, segURL string) 
 	// the dedicated probe only fires when segment traffic has gone quiet
 	// (yt-dlp 8c1f07d81 reads the same header via dedicated HEAD requests).
 	d.noteHeadSeqFromResponse(resp)
-	d.lastRefused.Store(resp.StatusCode == http.StatusForbidden || d.opts.IsHls && resp.StatusCode == http.StatusGone)
 
 	if resp.StatusCode >= 400 {
 		// Read a short body snippet for diagnostic error messages. YouTube
@@ -445,12 +444,15 @@ func (d *SegmentDownloader) fetchSegment(parent context.Context, segURL string) 
 		// and HTML on 4xx from the CDN. We cap at errorBodySnippetBytes so
 		// a chatty error page can't blow the log line up.
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodySnippetBytes))
+		err := fmt.Errorf("HTTP %d", resp.StatusCode)
 		if len(snippet) > 0 {
-			return nil, resp.StatusCode, fmt.Errorf("HTTP %d: %s",
+			err = fmt.Errorf("HTTP %d: %s",
 				resp.StatusCode, strings.TrimSpace(string(snippet)))
 		}
-		return nil, resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
+		d.noteAnswer(resp.StatusCode, err)
+		return nil, resp.StatusCode, err
 	}
+	d.noteAnswer(resp.StatusCode, nil)
 
 	data, err := readBody(resp, maxSegmentBodyBytes)
 	if err != nil {
@@ -928,6 +930,7 @@ func (d *SegmentDownloader) probeFileSize(parent context.Context) (int64, int) {
 		return 0, 0
 	}
 	reportSuccess("engine/fetch")
+	d.noteAnswer(resp.StatusCode, nil)
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusPartialContent {
@@ -1236,6 +1239,7 @@ func (d *SegmentDownloader) fetchChunk(parent context.Context, start, end int64)
 		return nil, 0, fetchDeadlineError(ctx, idle, ceiling, nil, err)
 	}
 	reportSuccess("engine/fetch")
+	d.noteAnswer(resp.StatusCode, nil)
 	// Wrap BEFORE the deferred Close, for the reason fetchSegment states.
 	body := &idleBody{rc: resp.Body, timer: idleTimer, idle: idle}
 	resp.Body = body

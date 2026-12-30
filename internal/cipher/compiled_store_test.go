@@ -439,6 +439,24 @@ func TestWhoMayUseTheFolder(t *testing.T) {
 	if got := mode(shared); got != 0o755 {
 		t.Errorf("a folder that was there has mode %o now, want 755 as before", got)
 	}
+
+	// The worker also runs the raw players. They are in a folder below, and both are there
+	// before there is anything to put into them.
+	both := filepath.Join(t.TempDir(), "Moombox", "players")
+	for _, dir := range []string{both, shared} {
+		if _, err := NewPlayerCache(dir, testLogger{}); err != nil {
+			t.Fatal(err)
+		}
+		if got := mode(filepath.Join(dir, "player_cache")); got != 0o700 {
+			t.Errorf("the folder of the raw players has mode %o, want 700", got)
+		}
+	}
+	if got := mode(both); got != 0o700 {
+		t.Errorf("the one above it was created with mode %o, want 700", got)
+	}
+	if got := mode(shared); got != 0o755 {
+		t.Errorf("a folder that was there has mode %o now, want 755 as before", got)
+	}
 }
 
 // Several goroutines use one store, and during an update two Moomboxes use one folder. A

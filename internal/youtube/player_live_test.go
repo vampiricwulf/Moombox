@@ -2,7 +2,6 @@ package youtube
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -25,7 +24,7 @@ import (
 // liveSolver is what cmd/moombox builds to solve YouTube's challenges: the
 // host, whose script worker is this test program (TestMain), the player files,
 // and the solver over both. The folders are new, so nothing is known before.
-func liveSolver(t *testing.T) (*jshost.Host, *cipher.GojaResolver, workerSolver) {
+func liveSolver(t *testing.T) (*jshost.Host, *cipher.Players, workerSolver) {
 	t.Helper()
 	host := jshost.New(jshost.Options{
 		Exe:    jshost.SelfPath,
@@ -34,22 +33,20 @@ func liveSolver(t *testing.T) (*jshost.Host, *cipher.GojaResolver, workerSolver)
 		Logger: noopLogger{},
 	})
 	t.Cleanup(host.Close)
-	players, err := cipher.NewGojaResolver(t.TempDir(), noopLogger{})
+	players, err := cipher.NewPlayers(t.TempDir(), noopLogger{})
 	if err != nil {
 		t.Fatalf("player files: %v", err)
 	}
 	store := cipher.NewCompiledStore(t.TempDir(), noopLogger{})
-	return host, players, workerSolver{cipher.NewWorkerSolver(host, players, store, noopLogger{}), store}
+	solver := cipher.NewWorkerSolver(host, players, store, noopLogger{})
+	players.OnLinkRefused(solver.LinkRefused)
+	players.OnScriptChanged(solver.ScriptChanged)
+	return host, players, workerSolver{solver, store}
 }
 
 type workerSolver struct {
 	*cipher.WorkerSolver
 	store *cipher.CompiledStore
-}
-
-// Batch is what cipher.Solver asks for and nobody here calls.
-func (workerSolver) Batch(context.Context, string, []string, []string) (sigs, ns map[string]string, err error) {
-	return nil, nil, errors.New("not here")
 }
 
 // answeredBy says who has given the last answer for a player, and with which of
@@ -95,7 +92,7 @@ func TestLiveCurrentPlayerSolves(t *testing.T) {
 
 // solveBothFamilies solves a player in both families, and says in short who
 // could do it.
-func solveBothFamilies(t *testing.T, ctx context.Context, host *jshost.Host, players *cipher.GojaResolver, playerURL string) string {
+func solveBothFamilies(t *testing.T, ctx context.Context, host *jshost.Host, players *cipher.Players, playerURL string) string {
 	var said []string
 	for _, family := range []struct {
 		name string

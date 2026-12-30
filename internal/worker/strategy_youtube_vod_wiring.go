@@ -26,28 +26,26 @@ func vodStreamID(videoID string, f *youtube.Format) string {
 }
 
 // vodRefusalExpiryMargin is how close to the expiry a refused URL states
-// (formatURLExpiry) the refusal must come to be read as that expiry. A
-// googlevideo URL lives about six hours and a long transfer meets its end at
-// whatever chunk is in flight, so a refusal with more than half an hour left
-// on the URL was for something else — the field case's tv_auth URLs were
-// refused at their first request, hours before their expire= — while the
-// margin leaves room for a local clock that is off and an origin that stops
-// a little early.
+// (formatURLExpiry) the refusal must come to be read as that expiry
+// (refusedForAge). A googlevideo URL lives about six hours and a long transfer
+// meets its end at whatever chunk is in flight, so a refusal with more than
+// half an hour left on the URL was for something else — the field case's
+// tv_auth URLs were refused at their first request, hours before their
+// expire= — while the margin leaves room for a local clock that is off and an
+// origin that stops a little early.
 const vodRefusalExpiryMargin = 30 * time.Minute
 
 // vodRefusalExpiryAge stands in for the expiry on a URL that states none: a
-// refusal within this long of the URL being handed out is not its expiry. It
-// is vodInfoMaxAge, the age at which a VOD's extraction is re-extracted
-// before its download starts, for the same reason: well inside the usual
-// lifetime.
+// refusal within this long of the URL being made is not its expiry. It is
+// vodInfoMaxAge, the age at which a VOD's extraction is re-extracted before its
+// download starts, for the same reason: well inside the usual lifetime.
 const vodRefusalExpiryAge = vodInfoMaxAge
 
-// vodRefreshNow is the whole-file refresh's clock — when a URL is handed out
-// and when its refusal lands, which the token fallback's expiry rule reads
-// (vodRefreshState.fallbackStep). A package var so the tests can land a
-// refusal hours before an expiry, or an hour after a hand-out, without
-// waiting for either. Production never writes it.
-var vodRefreshNow = time.Now
+// linkNow is the clock by which links age: when one is made or gets a token, and
+// when its refusal lands (reportRefusedLink, vodRefreshState.fallbackStep). A
+// package var so the tests can land a refusal hours before an expiry, or an hour
+// after a hand-out, without waiting for either. Production never writes it.
+var linkNow = time.Now
 
 // vodRefreshMinter is the minter DownloadVod hands each whole-file refresh,
 // the job's *bgutils.PotProvider, behind a package var so a test can drive
@@ -90,10 +88,10 @@ func takesNoWebPo(source string) bool {
 }
 
 // vodRefreshState is what one whole-file stream's refresh remembers between
-// the refusals it answers: the format the stream rides, the URL it last
-// handed the engine and that URL's circumstances, and how far the token
-// fallback has gone (see refreshVodURL). One per downloader, from
-// vodURLRefresh, never shared between the video and the audio.
+// the refusals it answers: the format the stream rides, the link it has and that
+// link's circumstances, and how far the token fallback has gone (see
+// refreshVodURL). One per downloader, from vodURLRefresh, never shared between
+// the video and the audio.
 type vodRefreshState struct {
 	// mu is held for a whole refresh. The engine calls OnCredentialRefresh on
 	// the goroutine that runs the whole-file download — the size probe, the
@@ -107,11 +105,10 @@ type vodRefreshState struct {
 	// re-selection and any missing_pot swap, until the fallback's second step
 	// moves the stream onto a token-carrying copy of the same file.
 	served youtube.Format
-	// url is the URL last handed to the engine — at first the one DownloadVod
-	// resolved for served — and issued when it was handed out.
-	url    string
-	issued time.Time
-	// urlSource is the client url came from (Format.Source): served's at
+	// link is the downloader's: at first the one DownloadVod made for served, and
+	// each refresh notes in it what it hands the engine.
+	link *linkHolder
+	// urlSource is the client its URL came from (Format.Source): served's at
 	// first, and each hand-out's own after. A refresh may hand out another
 	// client's copy of the same class — a tv_auth stream's fresh token-free
 	// copy can be android_vr's — without the stream changing class, and
@@ -128,7 +125,7 @@ type vodRefreshState struct {
 	// tokenised records that a minted token rides this token-free stream: a
 	// fallback step handed one out, and every later refresh mints one too.
 	tokenised bool
-	// binding is the GVS content binding url's session pairs with, once a
+	// binding is the GVS content binding the link's session pairs with, once a
 	// refresh moved the stream onto a fresh extraction's visitor session
 	// (refreshVodURL's re-mint); "" until then, for the setup's binding.
 	binding string
@@ -139,12 +136,12 @@ type vodRefreshState struct {
 	bindingGuessed bool
 }
 
-// newVodRefreshState seeds a stream's refresh state from the format it was
-// built from and the URL its first request goes out on, handed out now.
-// info is the extraction served came from, whose verdict says whether its ad
-// is waited for — as DownloadVod waited on it.
-func newVodRefreshState(info *youtube.VideoInfo, served youtube.Format, url string) *vodRefreshState {
-	return &vodRefreshState{served: served, url: url, issued: vodRefreshNow(), urlSource: served.Source, adEnd: adWindowEnd(info, &served)}
+// vodRefreshStateOf seeds a stream's refresh state from the format it was built
+// from and the link its first request goes out on. info is the extraction served
+// came from, whose verdict says whether its ad is waited for — as DownloadVod
+// waited on it.
+func vodRefreshStateOf(info *youtube.VideoInfo, served youtube.Format, link *linkHolder) *vodRefreshState {
+	return &vodRefreshState{served: served, link: link, urlSource: served.Source, adEnd: adWindowEnd(info, &served)}
 }
 
 // adWindowEnd is when f's pre-roll ad is over, as a download from info waits
@@ -162,10 +159,8 @@ func adWindowEnd(info *youtube.VideoInfo, f *youtube.Format) time.Time {
 // now, and returns the token-fallback step it calls for — 0 for none —
 // logging the verdict unless it is the expiry. Only a token-free stream asks.
 //
-// The expiry: a URL refused within vodRefusalExpiryMargin of the expiry it
-// states, or past it, or — stating none — refused vodRefusalExpiryAge or more
-// after it was handed out. That is the refusal this refresh was built for,
-// and it runs as it always did.
+// The expiry (refusedForAge) is the refusal this refresh was built for, and it
+// runs as it always did.
 //
 // The ad: a URL refused before its own pre-roll ad was over (st.adEnd) was
 // refused for the ad, not for a token, and the answer is a fresh URL, which
@@ -186,18 +181,17 @@ func (st *vodRefreshState) fallbackStep(job *JobContext, tag string, now time.Ti
 			"jobID", job.Job.ID, "tag", tag, "source", st.urlSource, "adLeft", st.adEnd.Sub(now).Round(time.Second).String())
 		return 0
 	}
-	evidence := []any{"age", now.Sub(st.issued).Round(time.Second).String()}
-	if exp, ok := formatURLExpiry(st.url); ok {
-		if exp.Sub(now) <= vodRefusalExpiryMargin {
-			return 0
-		}
-		evidence = []any{"expiresIn", exp.Sub(now).Round(time.Second).String()}
-	} else if now.Sub(st.issued) >= vodRefusalExpiryAge {
+	link := st.link.get()
+	if refusedForAge(link, now) {
 		return 0
 	}
 	step := min(st.step+1, 2)
 	if takesNoWebPo(st.urlSource) {
 		step = 2
+	}
+	evidence := []any{"age", now.Sub(link.since).Round(time.Second).String()}
+	if exp, ok := formatURLExpiry(link.url); ok {
+		evidence = []any{"expiresIn", exp.Sub(now).Round(time.Second).String()}
 	}
 	job.Logger.Info("[POT] VOD URL refresh: a token-free URL was refused long before its expiry — falling back to a GVS token",
 		append([]any{"jobID", job.Job.ID, "tag", tag, "step", step, "source", st.urlSource}, evidence...)...)
@@ -216,33 +210,32 @@ func (st *vodRefreshState) noteToken(token string, step int) {
 	}
 }
 
-// handOut records the URL a refresh hands the engine: resolved from f, a
-// format of the fresh extraction info, with token. A format of the other
-// token class is the fallback's second step, and the stream rides that copy
-// from now on.
-func (st *vodRefreshState) handOut(info *youtube.VideoInfo, f *youtube.Format, url, token string, step int) {
+// handOut records the link a refresh hands the engine: its URL resolved from f, a
+// format of the fresh extraction info. A format of the other token class is the
+// fallback's second step, and the stream rides that copy from now on.
+func (st *vodRefreshState) handOut(info *youtube.VideoInfo, f *youtube.Format, link mediaLink, step int) {
 	if tokenClassChanged(st.served.Source, f.Source) {
 		st.served = *f
 		st.served.TokenFreeAlternate, st.served.TokenAlternate = nil, nil
 	}
-	st.noteToken(token, step)
-	st.url, st.issued, st.urlSource, st.adEnd = url, vodRefreshNow(), f.Source, adWindowEnd(info, f)
+	st.noteToken(link.token, step)
+	st.link.renew(link)
+	st.urlSource, st.adEnd = f.Source, adWindowEnd(info, f)
 }
 
 // vodURLRefresh builds a whole-file downloader's OnCredentialRefresh for the
 // stream it serves. served is the format the downloader was built from —
 // after re-selection and any missing_pot swap — copied, so the closure holds
-// what was actually fetched, and servedURL is the URL resolved from it, the
-// one the downloader's first request goes out on; together they seed the
-// stream's vodRefreshState, which the token fallback steps from. The GVS
-// binding is resolved once, here, for the reason refreshGvsCredentials' doc
-// gives.
-func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, served youtube.Format, servedURL string, solver cipher.Solver, potProvider gvsTokenMinter, tag string) func() (string, string) {
+// what was actually fetched, and link is what the downloader asks with, its URL
+// resolved from served; together they seed the stream's vodRefreshState, which
+// the token fallback steps from. The GVS binding is resolved once, here, for the
+// reason refreshGvsCredentials' doc gives.
+func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, served youtube.Format, link *linkHolder, solver cipher.Solver, players *cipher.Players, potProvider gvsTokenMinter, tag string) func() (string, string) {
 	binding, _ := gvsBinding(job, videoInfo)
-	st := newVodRefreshState(videoInfo, served, servedURL)
+	st := vodRefreshStateOf(videoInfo, served, link)
 	st.bindingGuessed = videoInfo != nil && videoInfo.GvsBindingGuessed
 	return func() (string, string) {
-		return refreshVodURL(ctx, job, videoInfo.PlayerURL, st, solver, potProvider, binding, tag)
+		return refreshVodURL(ctx, job, videoInfo.PlayerURL, st, solver, players, potProvider, binding, tag)
 	}
 }
 
@@ -256,10 +249,10 @@ func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.Vide
 // stream the fresh pool does not serve is looked for in the cookieless chain
 // too, where DownloadVod's missing_pot re-extract found it.
 //
-// Every call answers a refused link, so the token maker is told that before
-// anything else (bgutils.PotProvider.LinkRefused), whatever the refusal was for
-// and whether this stream carries a token or not. The caches stay: the finished
-// tokens of other videos are as good as before.
+// Before anything else the refused link is reported (reportRefusedLink), and no
+// finished token stays then, not even that of another video. One that was refused
+// inside its own pre-roll ad is not: that says nothing about anybody. It is renewed
+// like any other.
 //
 // The token fallback. A token-free stream — tv, a missing_pot
 // copy — whose URL is refused long before its expiry was not refused for the
@@ -332,8 +325,8 @@ func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.Vide
 // SERVED stream's own client: a stream riding a missing_pot shadow was left
 // bare and stays bare until the fallback says otherwise, which is why the
 // served format is held in st rather than looked up by itag in the setup
-// pool (formatSourceByItag would name the winner's client). bypassCache,
-// because the cached token may be the credential that was just refused.
+// pool (formatSourceByItag would name the winner's client). bypassCache, so
+// that it does not join an ordinary mint that began before the refusal.
 //
 // The re-mint, re-fetch and resolve are bounded by credentialRefreshTimeoutFor
 // like the live refresh: the engine waits on this call. The fresh response's
@@ -344,14 +337,15 @@ func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.Vide
 // — an empty URL keeps the current one, an empty token the current token, and
 // the chunk's 403 then stands. st is the stream's state (vodURLRefresh), held
 // locked throughout.
-func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *vodRefreshState, solver cipher.Solver, potProvider gvsTokenMinter, binding, tag string) (baseURL, poToken string) {
+func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *vodRefreshState, solver cipher.Solver, players *cipher.Players, potProvider gvsTokenMinter, binding, tag string) (baseURL, poToken string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	refreshCtx, cancel := context.WithTimeout(ctx, credentialRefreshTimeoutFor(job.Config))
 	defer cancel()
 
-	if minterUsable(potProvider) {
-		potProvider.LinkRefused()
+	now := linkNow()
+	if !now.Before(st.adEnd) {
+		reportRefusedLink(job, st.link.get(), players, potProvider, tag)
 	}
 	if st.binding != "" {
 		binding = st.binding
@@ -360,7 +354,7 @@ func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *v
 	bare := !youtube.GvsTokenRequired(served.Source)
 	step := 0
 	if bare {
-		step = st.fallbackStep(job, tag, vodRefreshNow())
+		step = st.fallbackStep(job, tag, now)
 	}
 	// keep is every exit that hands out no fresh URL: the current URL stays,
 	// and the token rides it — step 1's shape, for a token-free stream — save
@@ -375,6 +369,7 @@ func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *v
 			return "", ""
 		}
 		st.noteToken(poToken, step)
+		st.link.renew(mediaLink{token: poToken, tokenSince: linkNow()})
 		return "", poToken
 	}
 	if !bare || st.tokenised || step > 0 {
@@ -507,7 +502,7 @@ func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *v
 	if fresh.PlayerURL != "" {
 		playerURL = fresh.PlayerURL
 	}
-	resolved, err := resolveFormatURL(refreshCtx, f, solver, playerURL, job.Logger)
+	resolved, err := resolveFormatURL(refreshCtx, f, solver, playerURL)
 	if err != nil {
 		job.Logger.Warn("[POT] VOD URL refresh: URL re-resolve failed — keeping the current URL",
 			"jobID", job.Job.ID, "tag", tag, "itag", f.Itag, "err", err)
@@ -543,7 +538,7 @@ func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *v
 		poToken = currentToken
 		return keep()
 	}
-	st.handOut(fresh, f, resolved, poToken, step)
+	st.handOut(fresh, f, mediaLink{url: resolved, since: madeAt(fresh), player: solvedBy(f, playerURL), token: poToken, tokenSince: linkNow()}, step)
 	if pairBinding != binding {
 		st.binding, st.bindingGuessed = pairBinding, fresh.GvsBindingGuessed
 	}
