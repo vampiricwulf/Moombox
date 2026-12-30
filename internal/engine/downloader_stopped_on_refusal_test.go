@@ -54,15 +54,18 @@ func TestRefusalNamesToken(t *testing.T) {
 // end. A quality that was lost for another reason is no refusal, nor is one that has
 // passed.
 //
+// After a renewal that failed, the live loop runs the cancelled downloads once more. Such
+// a run asks for nothing, so the refusal before it must not be reported again.
+//
 // A whole file asks for another link when it is refused, twice for each piece, and whoever
 // is asked has heard of the refusal. What is left to report is the one after that, or any
 // if there is nobody to ask.
 //
 // Mutants: the 410 left out, or taken for a refusal of DASH as well; every error taken for
 // one; the answer noted for the playlist alone (the DASH rows and the init segment); a
-// refusal kept when other answers follow it; the answers to a whole file's size probe, to
-// its chunks or to the request for all of it not noted, or each refusal reported twice (the
-// row in which the refresh brings nothing).
+// refusal kept when other answers follow it, or from one run to the next; the answers to a
+// whole file's size probe, to its chunks or to the request for all of it not noted, or each
+// refusal reported twice (the row in which the refresh brings nothing).
 func TestStoppedOnRefusal(t *testing.T) {
 	live := func(context.Context) (bool, error) { return false, nil }
 	nobodyKnows := func(context.Context) (bool, error) { return false, errors.New("the probe was refused") }
@@ -172,6 +175,16 @@ func TestStoppedOnRefusal(t *testing.T) {
 				}
 				if got := d.StoppedOnRefusal(); got != tc.want {
 					t.Errorf("StoppedOnRefusal = %v, want %v", got, tc.want)
+				}
+				if opts.IsDirectURL {
+					return // a second run would ask for the size first, cancelled or not
+				}
+				d.Cancel()
+				if err := d.Start(t.Context()); err == nil {
+					t.Fatal("a cancelled downloader ran again")
+				}
+				if d.StoppedOnRefusal() {
+					t.Error("StoppedOnRefusal = true after a run that asked for nothing")
 				}
 			})
 		})
