@@ -15,11 +15,14 @@ import (
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/bgutils"
-	"github.com/vampiricwulf/Moombox/internal/bgutils/sidecar"
 	"github.com/vampiricwulf/Moombox/internal/cipher"
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/cookies"
 	"github.com/vampiricwulf/Moombox/internal/database"
+	"github.com/vampiricwulf/Moombox/internal/httpx"
+	"github.com/vampiricwulf/Moombox/internal/jshost"
+	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
+	"github.com/vampiricwulf/Moombox/internal/potoken"
 	"github.com/vampiricwulf/Moombox/internal/youtube"
 )
 
@@ -75,28 +78,13 @@ func (l *e2eLogger) matching(frags ...string) []string {
 	return out
 }
 
-// sidecarMaker makes this test's tokens with the sidecar that the test starts for the
-// signatures.
-type sidecarMaker struct{ sc *sidecar.Sidecar }
-
-func (m sidecarMaker) Mint(ctx context.Context, binding string, fresh bool) (string, error) {
-	if fresh {
-		res, err := m.sc.GenerateGvsPoToken(ctx, binding, "")
-		return res.PoToken, err
-	}
-	return m.sc.GeneratePlayerPoToken(ctx, binding, "")
-}
-func (m sidecarMaker) LinkRefused()      { m.Drop() }
-func (m sidecarMaker) Drop()             { _ = m.sc.InvalidateIT(context.Background()) }
-func (m sidecarMaker) HoldsMinter() bool { return false }
-func (m sidecarMaker) CanStart() bool    { return m.sc.IsHealthy() }
-
 // TestLivePortEndToEnd runs real jobs through a download worker wired as
-// cmd/moombox wires it (sidecar, PO tokens, the composite solver), in a temp
-// directory of its own: a signed-in VOD, a signed-out age-restricted VOD
-// (web_embedded's answer: itag 18 and an HLS master, so the HLS strategy),
-// and a signed-in live capture cancelled after a while and muxed by the Mux
-// action. Each must end Finished with a file ffprobe reads.
+// cmd/moombox wires it, in a temp directory of its own: a signed-in VOD, a
+// signed-out age-restricted VOD (web_embedded's answer: itag 18 and an HLS
+// master, so the HLS strategy), and a signed-in live capture cancelled after a
+// while and muxed by the Mux action. Each must end Finished with a file ffprobe
+// reads. PO tokens and signatures come from the script worker, which is this
+// test program run again (TestMain).
 //
 // Enable with MOOMBOX_LIVE_YT_PORT=1 and MOOMBOX_LIVE_YT_COOKIES (the
 // runner's `port-verify` group sets both). Needs ffmpeg and ffprobe on PATH.
@@ -108,7 +96,6 @@ func TestLivePortEndToEnd(t *testing.T) {
 	if cookiePath == "" || os.Getenv("MOOMBOX_LIVE_COOKIES_PRIVATE") != "1" {
 		t.Skip("needs the runner's private cookie copy (MOOMBOX_LIVE_YT_COOKIES)")
 	}
-	t.Skip("no solver for this test yet")
 	for _, bin := range []string{"ffmpeg", "ffprobe"} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Skipf("%s is not on PATH", bin)
@@ -117,11 +104,15 @@ func TestLivePortEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 14*time.Minute)
 	defer cancel()
 
-	sc := sidecar.New(sidecar.Config{CacheDir: t.TempDir(), StartupTimeout: 60 * time.Second, Logger: discardLogger{}})
-	if err := sc.Start(ctx); err != nil {
-		t.Fatalf("sidecar Start: %v", err)
-	}
-	t.Cleanup(func() { _ = sc.Stop() })
+	// One of each for all jobs, as in the program: YouTube's homepage is read once.
+	host := jshost.New(jshost.Options{
+		Exe:    jshost.SelfPath,
+		Args:   []string{wire.Arg, wire.Protocol},
+		Idle:   30 * time.Second,
+		Logger: discardLogger{},
+	})
+	t.Cleanup(host.Close)
+	maker := potoken.New(host, httpx.Client(0), discardLogger{})
 
 	// build wires one worker the way initServices does, on jar.
 	build := func(t *testing.T, jar *cookies.CookieJar) (*DownloadWorker, *database.Database, *e2eLogger, *config.MoomboxConfig) {
@@ -138,17 +129,20 @@ func TestLivePortEndToEnd(t *testing.T) {
 		cfg.Paths.StagingDirectory = filepath.Join(dir, "staging")
 		cfg.Downloader.KeepAwake = false
 
-		goja, err := cipher.NewPlayers(t.TempDir(), log)
+		players, err := cipher.NewPlayers(t.TempDir(), log)
 		if err != nil {
-			t.Fatalf("goja resolver: %v", err)
+			t.Fatalf("player files: %v", err)
 		}
-		var routed cipher.Solver
-		pot := bgutils.NewPotProvider(sidecarMaker{sc}, log)
+		solver := cipher.NewWorkerSolver(host, players, cipher.NewCompiledStore(t.TempDir(), log), log)
+		players.OnLinkRefused(solver.LinkRefused)
+		players.OnScriptChanged(solver.ScriptChanged)
+		pot := bgutils.NewPotProvider(maker, log)
 		yt := youtube.NewService(jar, log)
-		yt.PlayerAPI.SetPlayers(goja)
+		yt.PlayerAPI.SetPlayers(players)
+		yt.PlayerAPI.SetJSChallengeSolvable(solver.ChallengesSolvable)
 		yt.PlayerAPI.SetPotProvider(pot)
 
-		w := NewDownloadWorker(db, yt, cfg, log, &DownloadWorkerDeps{Solver: routed, Players: goja, PotProvider: pot})
+		w := NewDownloadWorker(db, yt, cfg, log, &DownloadWorkerDeps{Solver: solver, Players: players, PotProvider: pot})
 		w.SetArchiveSlotsResolver(func(string) int { return cfg.Monitors.ArchiveSlots })
 		wctx, stop := context.WithCancel(ctx)
 		done := make(chan struct{})

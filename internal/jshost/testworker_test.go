@@ -85,6 +85,7 @@ type behaviour struct {
 	Stays    bool          // it does not end with its input, but a minute later
 	Survives time.Duration // how long it goes on when it was killed (not for a process)
 	Held     bool          // something else has its pipes, also when it has ended (not for a process)
+	Lingers  time.Duration // how long its process stays when its output has ended, killed or not (not for a process)
 	Leaves   string        // a program with its "stdout" or its "stderr" stays behind (only for a process)
 	Tells    string        // what it gives as the compiled player: its "environment", its "name" or its "terminal"
 }
@@ -360,7 +361,11 @@ func (s *standIn) start(t *testing.T, stderr io.Writer) *jshost.Process {
 				time.AfterFunc(s.Survives, kill)
 			}
 		},
-		Wait: func() jshost.Exit { return <-exit },
+		Wait: func() jshost.Exit {
+			e := <-exit
+			time.Sleep(s.Lingers)
+			return e
+		},
 	}
 }
 

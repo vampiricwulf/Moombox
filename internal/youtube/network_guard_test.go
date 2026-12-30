@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/cookies"
+	"github.com/vampiricwulf/Moombox/internal/jsworker"
 	"github.com/vampiricwulf/Moombox/internal/treeguard"
 )
 
@@ -61,7 +62,13 @@ var productionClientConfigPage func(context.Context, string, string, string) ([]
 // suite near go test's ten-minute limit; a live call
 // a server fails is retried within milliseconds, which is no worse for a
 // test.
+//
+// For the live tests this program is also the script worker, which their host
+// starts (liveSolver).
 func TestMain(m *testing.M) {
+	if jsworker.Requested(os.Args) {
+		os.Exit(jsworker.Main("live test", os.Args))
+	}
 	playerRetryBackoffBase = time.Millisecond
 	if os.Getenv("MOOMBOX_LIVE_YT_TEST") == "1" || os.Getenv("MOOMBOX_LIVE_YT_COOKIES") != "" {
 		os.Exit(treeguard.Run(m))

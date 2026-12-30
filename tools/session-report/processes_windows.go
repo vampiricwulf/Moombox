@@ -104,7 +104,7 @@ func (f *family) look(id uint32) (m member, err error) {
 	size := uint32(len(f.path))
 	if err = windows.QueryFullProcessImageName(process, 0, &f.path[0], &size); err == nil {
 		m.name = strings.ToLower(filepath.Base(windows.UTF16ToString(f.path[:size])))
-		m.memory, err = memoryIn(process)
+		m.memory, m.committed, err = memoryIn(process)
 	}
 	if err != nil {
 		if ended, e := windows.WaitForSingleObject(process, 0); e == nil && ended == windows.WAIT_OBJECT_0 {
@@ -126,7 +126,8 @@ func memoryOf(id int) (int64, error) {
 		return 0, fmt.Errorf("OpenProcess: %w", err)
 	}
 	defer windows.CloseHandle(process)
-	return memoryIn(process)
+	memory, _, err := memoryIn(process)
+	return memory, err
 }
 
 var getProcessMemoryInfo = windows.NewLazySystemDLL("kernel32.dll").NewProc("K32GetProcessMemoryInfo")
@@ -144,13 +145,14 @@ type memoryCounters struct {
 // older Windows has.
 var countersSize = uint32(unsafe.Sizeof(memoryCounters{}))
 
-func memoryIn(process windows.Handle) (int64, error) {
+// memoryIn returns how much memory a process has for itself, and how much it has asked for.
+func memoryIn(process windows.Handle) (memory, committed int64, err error) {
 	counters := memoryCounters{size: countersSize}
 	if ok, _, err := getProcessMemoryInfo.Call(uintptr(process), uintptr(unsafe.Pointer(&counters)), uintptr(countersSize)); ok == 0 {
-		return 0, fmt.Errorf("GetProcessMemoryInfo: %w", err)
+		return 0, 0, fmt.Errorf("GetProcessMemoryInfo: %w", err)
 	}
 	if counters.size < uint32(unsafe.Sizeof(counters)) { // it has only filled in what it knows
-		return 0, errors.New("this Windows does not tell a private working set")
+		return 0, 0, errors.New("this Windows does not tell a private working set")
 	}
-	return int64(counters.privateWorkingSet), nil
+	return int64(counters.privateWorkingSet), int64(counters.private), nil
 }

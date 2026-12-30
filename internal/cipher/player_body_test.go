@@ -601,16 +601,8 @@ func TestOurOwnLimitIsNotTheCallers(t *testing.T) {
 			t.Cleanup(func() { playerHTTPClient = client })
 			s := newRawPlayers(t)
 			synctest.Test(t, func(t *testing.T) {
-				for name, ask := range map[string]func(ctx context.Context) error{
-					"PlayerBody, main": func(ctx context.Context) error { _, err := s.PlayerBody(ctx, bodyID, VariantMain); return err },
-					"PlayerBody, tv":   func(ctx context.Context) error { _, err := s.PlayerBody(ctx, bodyID, VariantTV); return err },
-					"Recheck": func(ctx context.Context) error {
-						_, err := s.Recheck(ctx, bodyID, VariantMain, bodyOf(mainURL, "var main = 1;", monday))
-						return err
-					},
-					"GetSts": func(ctx context.Context) error { _, err := s.GetSts(ctx, mainURL); return err },
-				} {
-					err := ask(t.Context())
+				for name, fetch := range fetches(s) {
+					err := fetch(t.Context())
 					if !errors.Is(err, ErrPlayerJSFetch) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 						t.Errorf("%s gave %v, want ErrPlayerJSFetch and nothing that looks like the caller's time", name, err)
 					}

@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/vampiricwulf/Moombox/internal/httpx"
 )
 
 // The player JS variants yt-dlp knows by name, by the family they belong to
@@ -160,7 +162,7 @@ func fetchPlayerBody(ctx context.Context, playerURL, since string) (PlayerBody, 
 func readPlayerBody(playerURL string, resp *http.Response) (PlayerBody, error) {
 	js, err := io.ReadAll(io.LimitReader(resp.Body, playerJSMaxBytes))
 	if err != nil {
-		return PlayerBody{}, playerFetchFailed(fmt.Errorf("read body: %w", err))
+		return PlayerBody{}, fmt.Errorf("%w: read body: %w", ErrPlayerJSFetch, httpx.Plain(err))
 	}
 	if len(js) == 0 {
 		return PlayerBody{}, fmt.Errorf("%w: empty body", ErrPlayerJSFetch)

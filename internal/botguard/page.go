@@ -197,9 +197,9 @@ func readAttestation(html []byte) (found attestation, reason string) {
 // the two challenges.
 func readCall(obj []byte) (attestation, string) {
 	// One small copy: the ytAtN literal is kilobytes, and the converter takes a
-	// string. It must not be utils.JSToJSON, which rewrites text that looks like
-	// code: BotGuard has to get its program and the challenge as YouTube wrote
-	// them.
+	// string. It leaves text alone that looks like code, unlike the function of
+	// yt-dlp's that it is made from: BotGuard has to get its program and the
+	// challenge as YouTube wrote them.
 	jsonStr, err := utils.JSLiteralToJSON(string(obj))
 	if err != nil {
 		return attestation{}, atnJSConvert

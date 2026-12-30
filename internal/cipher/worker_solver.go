@@ -29,7 +29,7 @@ type playerFiles interface {
 	PlayerBody(ctx context.Context, playerID, variant string) (PlayerBody, error)
 	Recheck(ctx context.Context, playerID, variant string, b PlayerBody) (changed bool, err error)
 	sigSpec(playerID string, length int) ([]int, bool)
-	putSigSpec(playerID string, length int, spec []int)
+	putSigSpec(playerID string, length int, spec []int) // an empty one is none
 }
 
 const (
@@ -41,14 +41,18 @@ const (
 	// solverDaily is how long a script counts as the current one while its player works.
 	solverDaily = 24 * time.Hour
 
-	// solverPatience is how long a solve waits at most to hear whether a script in doubt is
-	// still the current one. It has been right so far, and somebody who renews a refused
-	// link has 10 to 45 seconds for everything.
+	// solverPatience is how long a solve waits in all to hear from YouTube whether the
+	// scripts on its way are still the current ones. Somebody who renews a refused link has
+	// 10 to 45 seconds for everything.
 	solverPatience = 5 * time.Second
 
 	// solverOneEvent is how long before a doubt YouTube's word still counts. Ten links that
 	// are refused within a second are one event.
 	solverOneEvent = time.Minute
+
+	// solverWhole is how long after YouTube had to send a script no other refused link makes
+	// it do so again. It has 3 MB.
+	solverWhole = time.Hour
 
 	// solverPlayers is how many players are remembered. YouTube uses a handful at a time.
 	solverPlayers = 32
@@ -148,6 +152,9 @@ func (s *WorkerSolver) Sig(ctx context.Context, playerID, encryptedSig string) (
 // or it is, as it came, the error of ctx or jshost.ErrClosed. Only when ctx has ended
 // does errors.Is find context.DeadlineExceeded or context.Canceled in it. No error holds
 // the challenge or an answer.
+//
+// Why no worker can be started stands behind the text of jshost.ErrUnavailable, if the
+// solve knows it: from the host, or because workers have ended over this player.
 func (s *WorkerSolver) N(ctx context.Context, playerID, encryptedN string) (string, error) {
 	one := &oneSolve{challenge: encryptedN, isN: true}
 	answer, err := s.solve(ctx, playerID, one)
@@ -218,7 +225,7 @@ func (s *WorkerSolver) ScriptChanged(playerID, sha256 string) {
 	}
 	now := wallClock()
 	p.scriptIs(VariantMain, sha256, now)
-	p.slots[VariantTV].doubted = now
+	p.slots[VariantTV].doubt()
 }
 
 func (s *WorkerSolver) report(ctx context.Context, one *oneSolve, err error) {
@@ -328,7 +335,7 @@ func (s *WorkerSolver) tryWays(ctx context.Context, one *oneSolve) (string, erro
 				one.at++
 				continue
 			}
-			changed, end := s.changedBeforeUse(ctx, one, c)
+			changed, end := s.changed(ctx, one, c, false)
 			if end != nil {
 				return "", end
 			}
@@ -345,6 +352,9 @@ func (s *WorkerSolver) tryWays(ctx context.Context, one *oneSolve) (string, erro
 		}
 		var f *wayFailed
 		if !errors.As(err, &f) {
+			if err == jshost.ErrUnavailable { // it does not wait for a worker (see wait)
+				err = turnedAway(failed)
+			}
 			return "", err
 		}
 		failed = append(failed, f)
@@ -358,7 +368,7 @@ func (s *WorkerSolver) tryWays(ctx context.Context, one *oneSolve) (string, erro
 
 		one.tried[c.name] = true
 		if !f.outage {
-			changed, err := s.changedAfterFailure(ctx, one, c)
+			changed, err := s.changed(ctx, one, c, true)
 			if err != nil {
 				return "", err
 			}
@@ -381,6 +391,20 @@ func (s *WorkerSolver) tryWays(ctx context.Context, one *oneSolve) (string, erro
 		}
 	}
 	return "", s.nobodyAnswers(one, failed)
+}
+
+// turnedAway is the error of a solve that does not wait for a worker. If a way of its player
+// has failed because workers ended over it, or had to be killed, that can be why there is
+// none, and perhaps nobody else knows. Then the error says so. It mentions no other failure,
+// and none in an outage that was there before, because whoever looks for the player that is
+// to blame goes by whether there is a reason.
+func turnedAway(failed []*wayFailed) error {
+	for _, f := range slices.Backward(failed) {
+		if !f.outage && (errors.Is(f, jshost.ErrGone) || workerKind(f) == wire.KindTime) {
+			return fmt.Errorf("%w: %v", jshost.ErrUnavailable, f.why)
+		}
+	}
+	return jshost.ErrUnavailable
 }
 
 // playerFor returns the loaded player whose turn it is (solverPlayer.turn), and has it
@@ -524,53 +548,35 @@ func (s *WorkerSolver) askWorker(ctx context.Context, c *loadedPlayer, challenge
 	return answer, nil
 }
 
-// changedBeforeUse reports whether YouTube has another script by now than the one that c
-// is made of. c is about to be asked. YouTube only has to say something when the script is
-// in doubt, and without an answer in time c is asked all the same. The time counts from
-// the question, so whoever comes later does not wait for it once more.
-func (s *WorkerSolver) changedBeforeUse(ctx context.Context, one *oneSolve, c *loadedPlayer) (changed bool, err error) {
+// changed reports whether YouTube has another script by now than the one that c is made
+// of. When c is about to be asked, YouTube only has to say something if the script is in
+// doubt. When c has just failed, it also has to if its last word is a while ago.
+//
+// A solve waits for no more than solverPatience in all, whatever comes up on its way. Then
+// it goes on with what it has, and YouTube's word counts for the next ones. The time counts
+// from the question, too, so that whoever comes later does not wait for it once more.
+func (s *WorkerSolver) changed(ctx context.Context, one *oneSolve, c *loadedPlayer, failed bool) (bool, error) {
 	p := one.p
 	slot := p.slots[c.way.variant()]
-	for {
-		s.mu.Lock()
-		old := slot.isOld(c.body)
-		if old || !slot.inDoubt() || recently(p.unreachable, solverRest) {
-			s.mu.Unlock()
-			return old, nil
-		}
-		work := s.joinRecheck(p, c)
-		s.mu.Unlock()
+	var work *solverWork
+	s.mu.Lock()
+	ask := slot.doubted || failed && !recently(slot.checked, solverRest)
+	if ask && !recently(p.unreachable, solverRest) {
+		work = s.joinRecheck(p, c)
+	}
+	s.mu.Unlock()
+	if work != nil {
 		start := time.Now()
 		select {
 		case <-work.done:
 		case <-ctx.Done():
-			return false, ctx.Err()
 		case <-time.After(min(one.patience, solverPatience-time.Since(work.began))):
-			return false, nil
 		}
 		one.patience -= time.Since(start)
 	}
-}
-
-// changedAfterFailure reports the same when c has just failed. Then YouTube is asked,
-// unless it was a short time ago, and its answer is worth waiting for.
-func (s *WorkerSolver) changedAfterFailure(ctx context.Context, one *oneSolve, c *loadedPlayer) (changed bool, err error) {
-	p := one.p
-	slot := p.slots[c.way.variant()]
-	for {
-		s.mu.Lock()
-		old := slot.isOld(c.body)
-		current := recently(slot.checked, solverRest) && !slot.inDoubt()
-		if old || current || recently(p.unreachable, solverRest) {
-			s.mu.Unlock()
-			return old, nil
-		}
-		work := s.joinRecheck(p, c)
-		s.mu.Unlock()
-		if err := s.wait(ctx, one, work); err != nil {
-			return false, err
-		}
-	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slot.isOld(c.body), ctx.Err()
 }
 
 // answered remembers who has answered a challenge, and with what. It is also the moment
@@ -663,12 +669,14 @@ func (s *WorkerSolver) nobodyAnswers(one *oneSolve, failed []*wayFailed) error {
 	}
 
 	s.mu.Lock()
+	// If YouTube has another script by now, nobody has tried that one yet.
+	nobody := one.allFailedBefore(solveWays)
 	for _, f := range failed { // those that are left alone have failed earlier
-		if f.at.After(p.nobody[one.isN]) {
+		if nobody && f.at.After(p.nobody[one.isN]) {
 			p.nobody[one.isN] = f.at
 		}
 	}
-	tell := !recently(p.toldNobody, solverRest)
+	tell := nobody && !recently(p.toldNobody, solverRest)
 	if tell {
 		p.toldNobody = wallClock()
 	}
@@ -731,11 +739,16 @@ func (s *WorkerSolver) learn(ctx context.Context, one *oneSolve, answer string) 
 			// A pattern does not say where it is from. One of an old script would stay
 			// beside the new one, and one of a player that answers wrongly would outlive it.
 			slot := p.slots[one.by.way.variant()]
-			s.mu.Lock()
-			trusted := !slot.isOld(one.by.body) && !slot.inDoubt() && p.works[opinionWork] == nil
-			s.mu.Unlock()
-			if trusted {
+			trusted := func() bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return !slot.isOld(one.by.body) && !slot.doubted && p.works[opinionWork] == nil && one.by.way >= p.first
+			}
+			if trusted() {
 				s.files.putSigSpec(p.id, len(in), spec)
+				if !trusted() { // the patterns may have been dropped before this one came
+					s.files.putSigSpec(p.id, len(in), nil)
+				}
 			}
 			again = true // when it is dropped
 		}
@@ -799,14 +812,20 @@ var quotedText = regexp.MustCompile(`"(\\.|[^"\\])*"?`)
 
 // withoutSecrets takes the challenge and all answers out of what the worker says, because
 // it can end up in the log. The text is the script's, which can put its challenge there.
-// Answers stand there when ejs and the port find two that differ: they quote both.
+// Answers stand there when ejs and the port find two that differ: they quote both. The last
+// words of a worker that has ended are treated in the same way.
 func withoutSecrets(err error, challenge string) error {
-	var e *wire.Error
-	if !errors.As(err, &e) {
-		return err
+	clean := func(text string) string {
+		return strings.ReplaceAll(quotedText.ReplaceAllString(text, "…"), challenge, "…")
 	}
-	text := strings.ReplaceAll(quotedText.ReplaceAllString(e.Text, "…"), challenge, "…")
-	return &wire.Error{Kind: e.Kind, Text: text}
+	var e *wire.Error
+	if errors.As(err, &e) {
+		return &wire.Error{Kind: e.Kind, Text: clean(e.Text)}
+	}
+	if errors.Is(err, jshost.ErrGone) {
+		return fmt.Errorf("%w%s", jshost.ErrGone, clean(strings.TrimPrefix(err.Error(), jshost.ErrGone.Error())))
+	}
+	return err
 }
 
 // wallClock is the time without Go's own clock, which can stand still while the computer

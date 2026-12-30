@@ -13,14 +13,21 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/vampiricwulf/Moombox/internal/httpx/httpxtest"
 	"github.com/vampiricwulf/Moombox/internal/jshost"
+	"github.com/vampiricwulf/Moombox/internal/jsworker"
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
 	"github.com/vampiricwulf/Moombox/internal/treeguard"
 )
 
 // TestMain runs the package's tests through treeguard.Run, which fails the run when they
-// leave a file in this directory.
-func TestMain(m *testing.M) { os.Exit(treeguard.Run(m)) }
+// leave a file in this directory. For the live test the program is also the script worker.
+func TestMain(m *testing.M) {
+	if jsworker.Requested(os.Args) {
+		os.Exit(jsworker.Main("live test", os.Args))
+	}
+	os.Exit(treeguard.Run(m))
+}
 
 // From nothing to a token. The page and the homepage are asked for at the same moment, and
 // each step gets what the ones before it gave.
@@ -726,12 +733,14 @@ func TestAPanicInAMint(t *testing.T) {
 // in the texts that the maker is given.
 func TestTheLogKeepsSecrets(t *testing.T) {
 	for name, set := range map[string]func(w *world){
-		"nothing goes wrong":            func(w *world) {},
-		"the homepage is none":          func(w *world) { w.web.instead["homepage"] = text("SECRET ytcfg.set({SECRET}) window.ytAtN({SECRET})") },
-		"the homepage fails":            func(w *world) { w.web.instead["homepage"] = fails(500, "SECRET") },
-		"no connection for the script":  func(w *world) { w.web.broken["interpreter"] = brokenConnection() },
-		"the script is refused":         func(w *world) { w.web.instead["interpreter"] = fails(403, "SECRET") },
-		"no route connects":             func(w *world) { w.web.broken["GenerateIT"], w.web.broken["att/log"] = brokenConnection(), noSuchName() },
+		"nothing goes wrong":           func(w *world) {},
+		"the homepage is none":         func(w *world) { w.web.instead["homepage"] = text("SECRET ytcfg.set({SECRET}) window.ytAtN({SECRET})") },
+		"the homepage fails":           func(w *world) { w.web.instead["homepage"] = fails(500, "SECRET") },
+		"no connection for the script": func(w *world) { w.web.broken["interpreter"] = httpxtest.BrokenConnection() },
+		"the script is refused":        func(w *world) { w.web.instead["interpreter"] = fails(403, "SECRET") },
+		"no route connects": func(w *world) {
+			w.web.broken["GenerateIT"], w.web.broken["att/log"] = httpxtest.BrokenConnection(), httpxtest.NoSuchName()
+		},
 		"the routes answer with errors": func(w *world) { w.web.noRoute(fails(400, "SECRET")) },
 		"the routes answer nonsense":    func(w *world) { w.web.noRoute(text(`{"SECRET":["SECRET"`)) },
 		"the routes answer other types": func(w *world) { w.web.noRoute(text(`{"integrityToken":"SECRET"}`)) },

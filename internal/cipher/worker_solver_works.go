@@ -59,8 +59,10 @@ func (s *WorkerSolver) joinWay(p *solverPlayer, w solveWay, file *CompiledPlayer
 	return s.join(p, w.String(), func(*solverWork) error { return s.loadOrPrepare(p, w, file) })
 }
 
+// joinRecheck is the question to YouTube whether it still has the script that c is made
+// of. Each of a player's two scripts has its own.
 func (s *WorkerSolver) joinRecheck(p *solverPlayer, c *loadedPlayer) *solverWork {
-	return s.join(p, "recheck", func(*solverWork) error { return s.recheck(p, c) })
+	return s.join(p, "recheck "+c.way.variant(), func(*solverWork) error { return s.recheck(p, c) })
 }
 
 // joinPreparation is the work that has a script prepared, by the port or by ejs. What
@@ -313,26 +315,42 @@ func (s *WorkerSolver) refuse(p *solverPlayer, f *wayFailed, body PlayerBody) er
 
 // recheck asks YouTube whether the script that c is made of is still the current one. If
 // it is not, the port gets the new one at once, whether or not somebody waits for it.
+//
+// The question carries the script's date, and YouTube's servers do not agree about those.
+// An old script can have the date of the new one, and is confirmed by it for ever. So after
+// a refused link YouTube has to send the script, and its bytes are compared.
 func (s *WorkerSolver) recheck(p *solverPlayer, c *loadedPlayer) error {
 	variant := c.way.variant()
-	changed, err := s.files.Recheck(context.Background(), p.id, variant, c.body)
+	slot, body := p.slots[variant], c.body
+	s.mu.Lock()
+	if slot.linkRefused && !recently(slot.whole, solverWhole) {
+		body.LastModified, slot.whole = "", wallClock()
+	}
+	slot.linkRefused = false
+	s.mu.Unlock()
+	answered := false
+	defer func() { // also when the question ends with a panic
+		if !answered {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			p.unreachable = wallClock()
+		}
+	}()
+	changed, err := s.files.Recheck(context.Background(), p.id, variant, body)
 	now := wallClock()
 	if err != nil {
 		s.logger.Debug("cipher: YouTube could not be asked whether a player's script has changed", "playerID", p.id, "script", variant)
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		p.unreachable = now
 		return nil
 	}
+	answered = true
 	s.logger.Debug("cipher: asked YouTube whether a player's script has changed", "playerID", p.id, "script", variant, "changed", changed)
-	slot := p.slots[variant]
 	s.mu.Lock()
 	old := slot.isOld(c.body) // somebody has told of another one meanwhile
 	switch {
 	case changed && !old:
 		p.scriptIs(variant, anotherScript, now)
 	case !old:
-		slot.checked = now
+		slot.checked, slot.doubted = now, false
 	}
 	if changed {
 		s.joinWay(p, solveWayOf(wire.ByPort, variant), nil)

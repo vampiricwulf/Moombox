@@ -442,7 +442,7 @@ func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (Pla
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, playerURL, nil)
 	if err != nil {
-		return PlayerBody{}, fmt.Errorf("create request: %w", err)
+		return PlayerBody{}, fmt.Errorf("create request: %w", httpx.Plain(err))
 	}
 	req.Header.Set("User-Agent", playerFetchUserAgent)
 
@@ -466,7 +466,7 @@ func (pc *PlayerCache) fetchInternal(ctx context.Context, playerURL string) (Pla
 		// No-cache case is fatal as before.
 		if cachedExists {
 			if pc.logger != nil {
-				pc.logger.Debug("cipher: revalidation network failure, serving cached", "err", err)
+				pc.logger.Debug("cipher: revalidation network failure, serving cached", "err", httpx.Plain(err))
 			}
 			return pc.handOut(cached, before), nil
 		}
@@ -617,12 +617,12 @@ func (pc *PlayerCache) isLastBody(key, sum string) bool {
 	return sum != "" && pc.lastBody[key] == sum
 }
 
-// playerFetchFailed is the error for a player GET that failed on the way. The
-// cause is only in its text (%v): the client's own limit of 30s ends a request
-// with an error that is a context.DeadlineExceeded, and that means the end of
-// the caller's time to whoever asks for it with errors.Is.
+// playerFetchFailed is the error for a player GET that failed on the way. It
+// names no address, and the client's own limit of 30s does not look like the end
+// of the caller's time in it. But it is a net.Error (httpx.Plain): by that the
+// worker tells an outage, which it waits out, from an answer that is no player.
 func playerFetchFailed(err error) error {
-	return fmt.Errorf("%w: %v", ErrPlayerJSFetch, err)
+	return fmt.Errorf("%w: %w", ErrPlayerJSFetch, httpx.Plain(err))
 }
 
 // playerFetchStatus is the HTTP status of a cold player GET the CDN answered

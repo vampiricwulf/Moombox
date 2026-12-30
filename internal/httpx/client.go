@@ -40,6 +40,8 @@ import (
 //     unset on purpose: that keeps the dialer's default 15 s TCP
 //     keep-alive, the value in use before; DefaultTransport's 30 s would
 //     have halved the probe rate.
+//   - OnProxyConnectResponse: a proxy that refuses is named in the error, by
+//     its status (proxyAnswered).
 //
 // Engine downloads use a custom-built transport with a fixed, generously
 // sized MaxIdleConnsPerHost (engineMaxIdleConnsPerHost = 64) — see the
@@ -67,8 +69,9 @@ func newDialer(timeout time.Duration) *net.Dialer {
 
 func newDefaultTransport() *http.Transport {
 	return &http.Transport{
-		Proxy:       http.ProxyFromEnvironment,
-		DialContext: newDialer(dialTimeout).DialContext,
+		Proxy:                  http.ProxyFromEnvironment,
+		OnProxyConnectResponse: proxyAnswered,
+		DialContext:            newDialer(dialTimeout).DialContext,
 		HTTP2: &http.HTTP2Config{
 			SendPingTimeout: http2SendPingTimeout,
 			PingTimeout:     http2PingTimeout,
@@ -99,7 +102,8 @@ func Client(timeout time.Duration) *http.Client {
 }
 
 // unprobedTransport is the transport shape Moombox shipped through v2.9.8:
-// the shared tuning with no HTTP/2 health check and the zero-value dialer.
+// the shared tuning with no HTTP/2 health check, the zero-value dialer and
+// net/http's own answer to a proxy that refuses.
 // Only the self-update uses it (owner ruling of 2026-11-10: the update path's
 // network behaviour stays as released; the health check and connect timeout
 // are for everything else).
@@ -109,6 +113,7 @@ func newUnprobedTransport() *http.Transport {
 	t := newDefaultTransport()
 	t.DialContext = nil
 	t.HTTP2 = nil
+	t.OnProxyConnectResponse = nil
 	return t
 }
 
