@@ -59,14 +59,13 @@ COPY --from=build /out/moombox /usr/local/bin/moombox
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/moombox-entrypoint
 
 # /data holds everything: config.toml, database, logs, staging, finished
-# downloads, and the compiled YouTube players (HOME=/data → /data/.cache).
-# Mount a volume here. World-writable so `user:` overrides work without a
-# chown.
+# downloads, and YouTube's players (HOME=/data → /data/.cache). Mount a
+# volume here. World-writable so `user:` overrides work without a chown.
 RUN mkdir -p /data && chmod 777 /data
 WORKDIR /data
 
-# HOME=/data puts the compiled YouTube players on the volume, so a recreated
-# container finds them instead of compiling them again. A `user:` override
+# HOME=/data puts YouTube's players on the volume, as downloaded and as
+# compiled, so a recreated container does neither again. A `user:` override
 # needs it too: Moombox takes its single-instance lock under HOME, which
 # Docker sets to / for a user the image does not know. MOOMBOX_NO_TUI
 # keeps the app headless even when the container is started with a TTY.
