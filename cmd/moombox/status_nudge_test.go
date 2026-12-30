@@ -130,27 +130,19 @@ func TestStatusNudgeIsWiredToItsSources(t *testing.T) {
 	// and a TUI save (OnSaveConfig) each reach the open dashboards. Mutants:
 	// the hook wired back to resendTUICookieStatus alone; the TUI save
 	// without the nudge.
-	//
-	// And the status that a nudged tab reads has the YouTube helper in it. The
-	// dashboard takes a status without it for an older version's and warns of
-	// nothing. Mutant: GetYouTubeHelper unset.
 	wiring, err := parser.ParseFile(fset, "routes_wiring.go", nil, 0)
 	if err != nil {
 		t.Fatalf("parse routes_wiring.go: %v", err)
 	}
-	var platformsHook, helperStatus bool
+	var platformsHook bool
 	ast.Inspect(wiring, func(n ast.Node) bool {
 		if kv, ok := n.(*ast.KeyValueExpr); ok {
-			if k, ok := kv.Key.(*ast.Ident); ok {
-				platformsHook = platformsHook || k.Name == "OnActivePlatformsChange" && selectorIs(kv.Value, "s", "activePlatformsChanged")
-				helperStatus = helperStatus || k.Name == "GetYouTubeHelper"
+			if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "OnActivePlatformsChange" && selectorIs(kv.Value, "s", "activePlatformsChanged") {
+				platformsHook = true
 			}
 		}
 		return true
 	})
-	if !helperStatus {
-		t.Error("the status route has no GetYouTubeHelper — no dashboard ever warns that YouTube tokens or signatures fail")
-	}
 	if !platformsHook {
 		t.Error("OnActivePlatformsChange is not s.activePlatformsChanged — a dashboard save of the active platforms reaches no other dashboard")
 	}

@@ -21,7 +21,7 @@ const (
 	// pausePoll is how often the check after the start looks whether a pause is over.
 	pausePoll = 15 * time.Second
 
-	// outagePoll is how often somebody looks whether a worker can be started.
+	// outagePoll is how often tellOfOutages looks whether a worker can be started.
 	outagePoll = time.Minute
 
 	// checkBinding is what the token of a check is good for. That is no video and no
@@ -51,8 +51,8 @@ var (
 
 // youtubeChecks finds out whether YouTube tokens and signatures can be made, by making some.
 // The watch has it do that when something has failed, and it does so by itself once, soon
-// after the start of Moombox. The watch also hears through it how downloads fare, and that
-// no worker can be started when nobody else has reported that.
+// after the start of Moombox. The watch also hears through it how downloads fare, and of
+// outages that nobody else reports.
 type youtubeChecks struct {
 	watch  *ythelper.Watch // somebody has to call its Run
 	maker  youtubeTokenMaker
@@ -229,13 +229,18 @@ func (c *youtubeChecks) outwaitPause(ctx context.Context) bool {
 	return ctx.Err() == nil
 }
 
-// tellOfOutages tells the watch every minute that no worker can be started, while that is
-// so. Whoever finds it out reports it too. But an outage can also begin with a request of
-// which nobody does, like the solver's second opinion or one whose caller has no time left,
-// and it ends only when somebody asks for a worker again. Until then downloads do without
-// signatures where they can (cipher.WorkerSolver.ChallengesSolvable), so perhaps nobody
-// would. The checks of the watch do. It returns at once, and goes on until ctx ends.
-func (c *youtubeChecks) tellOfOutages(ctx context.Context) {
+// tellOfOutages looks every minute whether a worker can be started, and asks for one if not:
+// an outage ends only when somebody does. Downloads may have no reason to, because until
+// then they do without signatures where they can (cipher.WorkerSolver.ChallengesSolvable).
+// And the checks of the watch wait while YouTube holds Moombox off, although live streams
+// begin then, too. Asking for a worker asks nothing of YouTube.
+//
+// If there is still none, the watch hears of it here. It would not know of an outage that
+// has begun with a request of which nobody reports how it went, like the solver's second
+// opinion or one whose caller had no time left.
+//
+// It returns at once, and goes on until ctx ends.
+func (c *youtubeChecks) tellOfOutages(ctx context.Context, host *jshost.Host) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -243,8 +248,13 @@ func (c *youtubeChecks) tellOfOutages(ctx context.Context) {
 			}
 		}()
 		for utils.Sleep(ctx, outagePoll) == nil {
-			if !c.maker.CanStart() {
-				c.watch.Report(ythelper.Tokens, "", jshost.ErrUnavailable)
+			if host.CanStart() {
+				continue
+			}
+			// No request is smaller. A worker answers that it has no such player, and any
+			// answer ends the outage.
+			if _, err := host.SolvePlayer(ctx, "none", nil, nil); errors.Is(err, jshost.ErrUnavailable) {
+				c.watch.Report(ythelper.Tokens, "", err)
 			}
 		}
 	}()
@@ -280,7 +290,7 @@ func (s *runState) startYouTubeChecks() {
 		c.watch.Run(s.ctx)
 	}()
 	c.checkAfterStart(s.ctx)
-	c.tellOfOutages(s.ctx)
+	c.tellOfOutages(s.ctx, s.helper.host)
 	s.stopYouTubeChecks = func() {
 		<-ended
 		alerts.stop()

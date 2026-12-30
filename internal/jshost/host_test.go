@@ -450,8 +450,8 @@ func TestADeathIsTriedOnceMore(t *testing.T) {
 					t.Errorf("a worker that always dies gives the error %v, want %v with the reason", err, jshost.ErrGone)
 				}
 				b.mustHaveStarted(0, 0)
-				if lines := b.log.at("WARN"); len(lines) != 2 {
-					t.Errorf("the log has the warnings %q, want one for each death", lines)
+				if lines := b.log.at("WARN"); len(lines) != 1 {
+					t.Errorf("the log has the warnings %q, want one for both deaths", lines)
 				}
 			})
 		})
@@ -1185,6 +1185,9 @@ func TestAfterTheHold(t *testing.T) {
 		synctest.Sleep(20 * second)
 		b.call(within(t, 5*second), openPage).mustEnd("the caller that starts the right one", b.now(), jshost.ErrUnavailable)
 		mustBeCalm(t, &b.log, "INFO")
+		if lines := b.log.at("INFO"); len(lines) != 1 {
+			t.Errorf("the log has %q, want one line for all starts of the other release", lines)
+		}
 		// Its death is the first of a row, so the next one is started at once.
 		b.call(within(t, 5*second), openPage).mustEnd("the caller after that", b.now(), nil)
 		if n := b.started(); n != 10 {
@@ -1256,8 +1259,8 @@ func TestWhyAWorkerEnded(t *testing.T) {
 				if want := jshost.ErrGone.Error() + ": " + c.want; err == nil || err.Error() != want {
 					t.Errorf("the error is %v, want %s", err, want)
 				}
-				if lines := b.log.at("WARN"); len(lines) != 2 || !strings.HasSuffix(lines[0], "="+c.want) {
-					t.Errorf("the log has the warnings %q, want %q in each", lines, c.want)
+				if lines := b.log.at("WARN"); len(lines) != 1 || !strings.HasSuffix(lines[0], "="+c.want) {
+					t.Errorf("the log has the warnings %q, want one with %q", lines, c.want)
 				}
 			})
 		})
@@ -1269,10 +1272,34 @@ func TestWhyAWorkerEnded(t *testing.T) {
 			if want := jshost.ErrUnavailable.Error() + ": fork/exec moombox: no such file"; err == nil || err.Error() != want {
 				t.Errorf("the error is %v, want %s", err, want)
 			}
-			if lines := b.log.at("WARN"); len(lines) != 2 || !strings.HasSuffix(lines[0], "no such file") {
-				t.Errorf("the log has the warnings %q, want one for each start", lines)
+			if lines := b.log.at("WARN"); len(lines) != 1 || !strings.HasSuffix(lines[0], "no such file") {
+				t.Errorf("the log has the warnings %q, want one with the reason", lines)
 			}
 		})
+	})
+}
+
+// Moombox asks for a worker every minute while an outage lasts, and that can be days. So the
+// log warns when it begins and when its reason changes. The next outage is news again, also
+// if it has the old reason.
+func TestAnOutageWarnsOnceForEachReason(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		blocked, gone := behaviour{Missing: "access is denied"}, behaviour{Missing: "no such file"}
+		b := newBench(t, blocked, blocked, blocked, behaviour{}, blocked, blocked, blocked, gone, gone)
+		b.mustOpenPage() // and with that the first outage is over
+		synctest.Sleep(time.Hour)
+		for range 4 {
+			b.call(within(t, second), openPage).mustEnd("a caller", b.now(), jshost.ErrUnavailable)
+			synctest.Sleep(time.Minute)
+		}
+		if n := b.started(); n != 9 {
+			t.Errorf("there have been %d starts, want 9", n)
+		}
+		const warning = "WARN [YouTubeHelper] the script worker cannot be started reason="
+		want := []string{warning + "access is denied", warning + "access is denied", warning + "no such file"}
+		if lines := b.log.at("WARN"); !slices.Equal(lines, want) {
+			t.Errorf("the log warns\n\t%s\nwant\n\t%s", strings.Join(lines, "\n\t"), strings.Join(want, "\n\t"))
+		}
 	})
 }
 

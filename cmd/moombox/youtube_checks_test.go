@@ -40,7 +40,6 @@ type checksTrial struct {
 	homepage string                      // the player that it names; "" if it cannot be read
 	token    func(context.Context) error // what comes of making one; nil: it works
 	fails    map[string]error            // the players that cannot be solved, by their addresses
-	outage   bool                        // no worker can be started
 	pause    bool
 }
 
@@ -101,12 +100,6 @@ func (m checksMaker) PlayerURL(context.Context) (string, error) {
 		return "", errCheckHomepage
 	}
 	return m.x.homepage, nil
-}
-
-func (m checksMaker) CanStart() bool {
-	m.x.mu.Lock()
-	defer m.x.mu.Unlock()
-	return !m.x.outage
 }
 
 // Check takes two seconds.
@@ -214,26 +207,6 @@ func TestWhatDownloadsReport(t *testing.T) {
 		x.solved("abcdef12-tcl", errCheckPlayer)
 		synctest.Sleep(time.Minute)
 		x.want(t, "what has failed", "30s token", "31s tokens work", "31s "+checkedTCL, "33s signatures work")
-	})
-}
-
-// An outage ends when somebody asks for a worker again. But it can begin with a request of
-// which nobody reports how it went, and then no download may have a reason to ask.
-func TestAnOutageThatNobodyReports(t *testing.T) {
-	inChecksTrial(t, func(t *testing.T, x *checksTrial) {
-		x.tellOfOutages(x.ctx)
-		synctest.Sleep(time.Hour + 30*time.Second)
-		x.want(t, "while all is well")
-		x.set(func() {
-			x.outage = true
-			x.token = func(context.Context) error {
-				x.set(func() { x.outage = false })
-				return nil
-			}
-		})
-		synctest.Sleep(time.Hour)
-		x.want(t, "the outage", "1h1m30s token", "1h1m31s tokens work", "1h1m31s homepage",
-			"1h1m31s "+checkedMain, "1h1m33s signatures work")
 	})
 }
 
