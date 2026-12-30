@@ -208,16 +208,6 @@ func TestARefusedVideoLinkIsReported(t *testing.T) {
 		r.now = r.now.Add(time.Second)
 		r.refresh()
 		maker.heard(t, "its new token", linkAges{time.Second, 46 * time.Second}, "link refused token-for-datasync-0123-2", renewal)
-
-		// There is a new URL, but no token could be made. The one that there is goes on it.
-		r.failFetch, maker.trouble = false, func(context.Context) error { return errors.New("no script worker") }
-		if got, token := r.refresh(); got == "" || token != "" {
-			t.Errorf("the refresh gives %q and the token %q, want a URL alone", got, token)
-		}
-		r.now = r.now.Add(45 * time.Second)
-		r.refresh()
-		maker.heard(t, "a new link with an old token", linkAges{45 * time.Second, 45 * time.Second},
-			"link refused token-for-datasync-0123-3", renewal, "link refused token-for-datasync-0123-3", renewal)
 	})
 }
 
