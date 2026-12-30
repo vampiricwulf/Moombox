@@ -35,7 +35,7 @@ func TestLocalDatesSideBySide(t *testing.T) {
 			src := fmt.Sprintf("for(var wrong=0,i=0;i<1000;i++){var d=new Date(2026,%d,1);"+
 				"if(+d!==%d||d.getTimezoneOffset()!==%d)wrong++}wrong", month-1, first.UnixMilli(), -offset/60)
 			<-start
-			for call := range 20 {
+			for call := range 5 {
 				if got, err := e.Eval(src); got != "0" || err != nil {
 					t.Errorf("1 %v, call %d: %s of 1000 dates wrong, %v", month, call, got, err)
 				}

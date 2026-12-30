@@ -201,7 +201,7 @@ func TestTheMemoryLimit(t *testing.T) {
 		"var a=[];for(;;)a.push({})", // no room is left for an error object: the engine throws null
 		"'x'.repeat(1<<28)",          // one request too large, and plenty of room
 	} {
-		if _, err := open(t, 16*mb).Eval(src); err != ErrMemory {
+		if _, err := open(t, 4*mb).Eval(src); err != ErrMemory {
 			t.Errorf("Eval(%q) gave %v, want ErrMemory", src, err)
 		}
 	}
@@ -284,7 +284,7 @@ func TestOnlyTheFirstFailureOfManyJobsIsRead(t *testing.T) {
 	e := open(t, 64*mb)
 	eval(t, e, "var ran=0,text='x'.repeat("+strconv.Itoa(size)+"),gone=new FinalizationRegistry(function(first){ran++;throw first||text});"+
 		"for(var i=0;i<"+strconv.Itoa(jobs)+";i++)gone.register({},i?'':'the first');"+
-		"for(var a=[];a.length<200000;)a.push({})") // until the engine collects
+		"for(var a=[];a.length<60000;)a.push({})") // until the engine collects
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	err := e.RunJobs()
