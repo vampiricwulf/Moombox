@@ -177,8 +177,8 @@ func TestNobodyWaitsLongForYouTubesWord(t *testing.T) {
 			}
 			return nil
 		})
-		if _, err := w.solver.N(t.Context(), solverPlayerID, bad); !errors.Is(err, ErrPlayerJSStale) {
-			t.Errorf("the bad challenge gives %v, want ErrPlayerJSStale", err)
+		if _, err := w.solver.N(t.Context(), solverPlayerID, bad); !errors.Is(err, ErrNoSolverAnswers) {
+			t.Errorf("the bad challenge gives %v, want ErrNoSolverAnswers", err)
 		}
 		// Now both scripts are loaded, as ejs has prepared them.
 		time.Sleep(time.Hour)

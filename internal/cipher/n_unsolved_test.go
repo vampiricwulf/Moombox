@@ -40,7 +40,7 @@ func TestNUnsolvedFailsTheURL(t *testing.T) {
 		solver Solver
 		cause  error // in the error beside ErrNUnsolved
 	}{
-		{"the solver fails", &staticSolver{nErr: fmt.Errorf("%w: nobody solves it", ErrPlayerJSStale)}, ErrPlayerJSStale},
+		{"the solver fails", &staticSolver{nErr: fmt.Errorf("%w: nobody solves it", ErrNoSolverAnswers)}, ErrNoSolverAnswers},
 		{"the solver answers with the exception sentinel", &staticSolver{n: map[string]string{nChallenge: "enhanced_except_AAAAAAAA_" + nChallenge}}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

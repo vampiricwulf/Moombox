@@ -285,8 +285,8 @@ func (w *solverWorld) wantSig(t *testing.T, when, sig string) {
 // wantStale asks for one n that nobody can answer.
 func (w *solverWorld) wantStale(t *testing.T, when string) {
 	t.Helper()
-	if got, err := w.n(t); !errors.Is(err, ErrPlayerJSStale) {
-		t.Errorf("%s: N = %q, %v, want ErrPlayerJSStale", when, got, err)
+	if got, err := w.n(t); !errors.Is(err, ErrNoSolverAnswers) {
+		t.Errorf("%s: N = %q, %v, want ErrNoSolverAnswers", when, got, err)
 	}
 }
 

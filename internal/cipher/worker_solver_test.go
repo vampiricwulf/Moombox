@@ -153,8 +153,8 @@ func TestABadChallengeOnAGoodPlayer(t *testing.T) {
 			return nil
 		})
 		askBad := func() {
-			if got, err := w.solver.N(t.Context(), solverPlayerID, bad); !errors.Is(err, ErrPlayerJSStale) {
-				t.Errorf("the bad challenge gives %q, %v, want ErrPlayerJSStale", got, err)
+			if got, err := w.solver.N(t.Context(), solverPlayerID, bad); !errors.Is(err, ErrNoSolverAnswers) {
+				t.Errorf("the bad challenge gives %q, %v, want ErrNoSolverAnswers", got, err)
 			}
 		}
 		done := solverGo(t, askBad)
@@ -247,8 +247,8 @@ func TestAPlayerNobodySolves(t *testing.T) {
 		})
 		for range 2 {
 			_, err := w.n(t)
-			if !errors.Is(err, ErrPlayerJSStale) {
-				t.Fatalf("N = %v, want ErrPlayerJSStale", err)
+			if !errors.Is(err, ErrNoSolverAnswers) {
+				t.Fatalf("N = %v, want ErrNoSolverAnswers", err)
 			}
 			for _, said := range []string{"cannot prepare port main#1", "cannot prepare ejs tv#1"} {
 				if !strings.Contains(err.Error(), said) {
@@ -635,7 +635,7 @@ func TestAPlayerThatCannotBeFetched(t *testing.T) {
 		w.failing(unfetched(notThere, VariantMain, VariantTV))
 		for _, when := range []time.Duration{0, 10*time.Minute - time.Second} {
 			time.Sleep(when)
-			if _, err := w.n(t); !errors.Is(err, ErrPlayerJSFetch) || errors.Is(err, ErrPlayerJSStale) {
+			if _, err := w.n(t); !errors.Is(err, ErrPlayerJSFetch) || errors.Is(err, ErrNoSolverAnswers) {
 				t.Errorf("N = %v, want ErrPlayerJSFetch", err)
 			}
 			w.wantDid(t, "within ten minutes", "fetch", "main", "tv")
@@ -755,7 +755,7 @@ func TestAPassingTrouble(t *testing.T) {
 			return nil
 		})
 		_, err := w.n(t)
-		if !errors.Is(err, ErrSolverUnavailable) || !errors.Is(err, jshost.ErrUnavailable) || errors.Is(err, ErrPlayerJSStale) || !strings.Contains(err.Error(), "exit code 3") {
+		if !errors.Is(err, ErrSolverUnavailable) || !errors.Is(err, jshost.ErrUnavailable) || errors.Is(err, ErrNoSolverAnswers) || !strings.Contains(err.Error(), "exit code 3") {
 			t.Errorf("N = %v, want ErrSolverUnavailable and what the host said", err)
 		}
 		if len(reported) != 1 || !errors.Is(reported[0], jshost.ErrUnavailable) {
@@ -1079,8 +1079,8 @@ func TestWhichScriptsAreUsed(t *testing.T) {
 	runInSolverWorld(t, "one address for both scripts", func(t *testing.T, w *solverWorld) {
 		const player = "75013312" + tclIDSuffix // variantOverrides
 		w.onlySolves()
-		if _, err := w.solver.N(t.Context(), player, solverN); !errors.Is(err, ErrPlayerJSStale) {
-			t.Errorf("N = %v, want ErrPlayerJSStale", err)
+		if _, err := w.solver.N(t.Context(), player, solverN); !errors.Is(err, ErrNoSolverAnswers) {
+			t.Errorf("N = %v, want ErrNoSolverAnswers", err)
 		}
 		w.wantDid(t, "with one address", "prepare", "port main#1", "ejs main#1")
 		if w.solver.ChallengesSolvable(PlayerURLForID(player)) {
@@ -1119,11 +1119,11 @@ func TestSignaturesAndNAreKeptApart(t *testing.T) {
 			return noN(n)
 		})
 		w.wantStale(t, "n")
-		want("after an n", false, ErrPlayerJSStale)
+		want("after an n", false, ErrNoSolverAnswers)
 		w.wantSig(t, "a signature", solverSigA)
 		want("after a signature", false)
-		if err := w.solver.Check(t.Context(), player); !errors.Is(err, ErrPlayerJSStale) {
-			t.Errorf("Check = %v, want ErrPlayerJSStale", err)
+		if err := w.solver.Check(t.Context(), player); !errors.Is(err, ErrNoSolverAnswers) {
+			t.Errorf("Check = %v, want ErrNoSolverAnswers", err)
 		}
 		time.Sleep(3 * time.Hour)
 		w.wantSig(t, "a signature hours later", solverSigA)
@@ -1210,15 +1210,15 @@ func TestWhatIsReported(t *testing.T) {
 			return nil
 		})
 		w.wantStale(t, "with players that do not solve")
-		want("a player that nobody solves", ErrPlayerJSStale)
+		want("a player that nobody solves", ErrNoSolverAnswers)
 		w.wantStale(t, "while all four are refused")
-		want("a solve that met only refusals", ErrPlayerJSStale)
+		want("a solve that met only refusals", ErrNoSolverAnswers)
 		w.wantSig(t, "from the pattern again", solverSigA)
 		want("an answer from the pattern while all four are refused")
 
 		time.Sleep(10 * time.Minute)
-		if err := w.solver.Check(t.Context(), PlayerURLForID(solverPlayerID)); !errors.Is(err, ErrPlayerJSStale) {
-			t.Errorf("Check = %v, want ErrPlayerJSStale", err)
+		if err := w.solver.Check(t.Context(), PlayerURLForID(solverPlayerID)); !errors.Is(err, ErrNoSolverAnswers) {
+			t.Errorf("Check = %v, want ErrNoSolverAnswers", err)
 		}
 		time.Sleep(10 * time.Minute)
 		w.failing(nil)
@@ -1261,8 +1261,8 @@ func TestCheck(t *testing.T) {
 					}
 					return nil
 				})
-				if err := w.solver.Check(t.Context(), player); !errors.Is(err, ErrPlayerJSStale) {
-					t.Errorf("Check with a player that fails on every %s = %v, want ErrPlayerJSStale", failing, err)
+				if err := w.solver.Check(t.Context(), player); !errors.Is(err, ErrNoSolverAnswers) {
+					t.Errorf("Check with a player that fails on every %s = %v, want ErrNoSolverAnswers", failing, err)
 				}
 			})
 		}

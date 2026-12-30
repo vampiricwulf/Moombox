@@ -70,7 +70,7 @@ func visionosCopies(info *youtube.VideoInfo) []youtube.Format {
 // TestDownloadVodFallsBackToChallengeFreeFormats is audit G10's VOD half.
 // When the chosen format's URL fails to resolve for a reason every format
 // needing the player JS shares — no script worker (cipher.ErrSolverUnavailable),
-// a player nobody can solve (cipher.ErrPlayerJSStale) or nothing could fetch
+// a player nobody can solve (cipher.ErrNoSolverAnswers) or nothing could fetch
 // (cipher.ErrPlayerJSFetch), an n without an answer (cipher.ErrNUnsolved),
 // no player URL — the job used to re-select
 // once with that one itag excluded, fail again on the next tv format, and end
@@ -109,7 +109,7 @@ func TestDownloadVodFallsBackToChallengeFreeFormats(t *testing.T) {
 		cause     error
 	}{
 		{"no script worker", true, false, &challengeSolver{sigErr: fmt.Errorf("%w: it does not start", cipher.ErrSolverUnavailable)}, 1, cipher.ErrSolverUnavailable},
-		{"player JS stale", true, false, &challengeSolver{sigErr: fmt.Errorf("%w: ejs solve sig: no solutions", cipher.ErrPlayerJSStale)}, 1, cipher.ErrPlayerJSStale},
+		{"no solver answers", true, false, &challengeSolver{sigErr: fmt.Errorf("%w: ejs solve sig: no solutions", cipher.ErrNoSolverAnswers)}, 1, cipher.ErrNoSolverAnswers},
 		{"player JS unfetchable", true, false, &challengeSolver{sigErr: fmt.Errorf("player JS for cafef00d: %w: status 503", cipher.ErrPlayerJSFetch)}, 1, cipher.ErrPlayerJSFetch},
 		{"n unsolved", false, false, &challengeSolver{n: sentinelOf}, 1, cipher.ErrNUnsolved},
 		{"no player URL", true, true, &challengeSolver{}, 0, errChallengesUnsolvable},
@@ -248,7 +248,7 @@ func TestSystemicResolveFailure(t *testing.T) {
 		want   bool
 	}{
 		{"no script worker", fmt.Errorf("x: %w", cipher.ErrSolverUnavailable), challenged, nPlayer, true},
-		{"player JS stale", fmt.Errorf("x: %w", cipher.ErrPlayerJSStale), challenged, nPlayer, true},
+		{"no solver answers", fmt.Errorf("x: %w", cipher.ErrNoSolverAnswers), challenged, nPlayer, true},
 		{"player JS unfetchable", fmt.Errorf("player JS for cafef00d: %w: status 503", cipher.ErrPlayerJSFetch), challenged, nPlayer, true},
 		{"n unsolved", fmt.Errorf("x: %w", cipher.ErrNUnsolved), challenged, nPlayer, true},
 		{"no player URL", plain, challenged, "", true},

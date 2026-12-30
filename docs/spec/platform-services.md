@@ -650,7 +650,7 @@ A DASH manifest's `Initialization`, resolved against its representation's n-bear
 A resolve can fail for a reason every format needing the player JS shares (`systemicResolveFailure`, `internal/worker/challenge_free.go`):
 
 - No script worker can be started, and the learned pattern did not know the signature either (`cipher.ErrSolverUnavailable`). A setup has the time to wait for the end of the outage first (§ When No Worker Can Be Started; owner decision PR-R3), so a short one during a burst of streams going live does not commit each capture to the fallback path.
-- No way leads to an answer (`ErrPlayerJSStale`; § The Four Ways to an Answer).
+- No way leads to an answer (`ErrNoSolverAnswers`; § The Four Ways to an Answer).
 - The player could not be fetched, with no copy on disk to serve (`ErrPlayerJSFetch`; § The Player's Scripts). yt-dlp's challenge director catches a provider that cannot load the player and leaves its challenges unanswered (`jsc/_director.py:95-140`). An n surfaces this as `ErrNUnsolved` already, a signature as itself.
 - An n that got no answer (`ErrNUnsolved`), or no player URL.
 
@@ -1634,7 +1634,7 @@ For a signature there is the learned pattern as well (below).
 
 What the player says has to be an answer. A signature that comes back as it was is none, and neither is an n that ends in its own challenge (`checkNResult`).
 
-**How a solve fails** (`WorkerSolver.N` names all of it): with `ErrPlayerJSStale` when no way leads to an answer, `ErrPlayerJSFetch` when a script could not be fetched or neither is there, `ErrSolverUnavailable` when no worker can be started (if workers have ended over this very player, it says so, because the watch looks for the one that is to blame), `jshost.ErrClosed` when Moombox ends, and the caller's own error when its time is over. A time limit of the solver's own never looks like that last one. No error quotes a challenge or an answer, because errors get into the log.
+**How a solve fails** (`WorkerSolver.N` names all of it): with `ErrNoSolverAnswers` when no way leads to an answer, `ErrPlayerJSFetch` when a script could not be fetched or neither is there, `ErrSolverUnavailable` when no worker can be started (if workers have ended over this very player, it says so, because the watch looks for the one that is to blame), `jshost.ErrClosed` when Moombox ends, and the caller's own error when its time is over. A time limit of the solver's own never looks like that last one. No error quotes a challenge or an answer, because errors get into the log.
 
 **What is prepared stays on disk** (`CompiledStore`, `internal/cipher/compiled_store.go`; data-and-storage.md § Players on Disk), so a new worker is ready to answer at once. A file is good for one version of the engine, the port, ejs and the text around the player. One of another version counts as not there, so an update of any of them needs no cleaning up. Without a folder it all works too, and each new worker prepares the player anew.
 

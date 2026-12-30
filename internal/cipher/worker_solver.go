@@ -145,7 +145,7 @@ func (s *WorkerSolver) Sig(ctx context.Context, playerID, encryptedSig string) (
 
 // N answers an encrypted n. An error wraps one of these:
 //
-//   - ErrPlayerJSStale: no way leads to an answer
+//   - ErrNoSolverAnswers: no way leads to an answer
 //   - ErrPlayerJSFetch: the player's script could not be fetched
 //   - ErrSolverUnavailable, with jshost.ErrUnavailable: no worker can be started
 //
@@ -660,7 +660,7 @@ func (s *WorkerSolver) noteFailure(one *oneSolve, f *wayFailed) {
 func (s *WorkerSolver) nobodyAnswers(one *oneSolve, failed []*wayFailed) error {
 	p := one.p
 	first, last := failed[0], failed[len(failed)-1]
-	err := fmt.Errorf("%w: %w", ErrPlayerJSStale, first)
+	err := fmt.Errorf("%w: %w", ErrNoSolverAnswers, first)
 	if last != first {
 		err = fmt.Errorf("%w; %w", err, last)
 	}

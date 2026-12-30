@@ -108,7 +108,7 @@ func RoutedResolveURL(ctx context.Context, solver Solver, req ResolveURLRequest)
 // and RoutedDecryptNInURL, which hand its error to unsolvedN. An answer that
 // checkNResult says is no answer counts as solver failing. It is checked here
 // for a solver that hands on whatever the player's n function returned. The
-// error is the solver's as it came (ErrPlayerJSStale, ErrSolverUnavailable).
+// error is the solver's as it came (ErrNoSolverAnswers, ErrSolverUnavailable).
 func solveN(ctx context.Context, solver Solver, playerID, challenge string) (string, error) {
 	dec, err := solver.N(ctx, playerID, challenge)
 	if err == nil {

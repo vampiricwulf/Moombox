@@ -29,7 +29,7 @@ var errChallengesUnsolvable = errors.New("the player's JS challenges cannot be s
 //     one first, within a minute of the outage's start (jshost.Host, owner
 //     decision PR-R3), so a worker that is merely replaced does not reach
 //     here.
-//   - cipher.ErrPlayerJSStale: neither Moombox's own port of yt-dlp's solver
+//   - cipher.ErrNoSolverAnswers: neither Moombox's own port of yt-dlp's solver
 //     nor that solver itself has an answer (cipher.WorkerSolver) — the case
 //     of a player rotation that upstream does not handle yet.
 //   - cipher.ErrPlayerJSFetch: the player could not be fetched, with no
@@ -63,7 +63,7 @@ func systemicResolveFailure(err error, f *youtube.Format, playerURL string) bool
 	}
 	return f.SolverPlayerURL(playerURL) == "" ||
 		errors.Is(err, cipher.ErrSolverUnavailable) ||
-		errors.Is(err, cipher.ErrPlayerJSStale) ||
+		errors.Is(err, cipher.ErrNoSolverAnswers) ||
 		errors.Is(err, cipher.ErrPlayerJSFetch) ||
 		errors.Is(err, cipher.ErrNUnsolved)
 }
@@ -89,7 +89,7 @@ func setupFailedOnChallenges(err error) bool {
 	return errors.Is(err, errChallengesUnsolvable) ||
 		errors.Is(err, cipher.ErrNUnsolved) ||
 		errors.Is(err, cipher.ErrSolverUnavailable) ||
-		errors.Is(err, cipher.ErrPlayerJSStale) ||
+		errors.Is(err, cipher.ErrNoSolverAnswers) ||
 		errors.Is(err, cipher.ErrPlayerJSFetch)
 }
 
