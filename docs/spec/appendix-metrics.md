@@ -57,10 +57,10 @@ Source lines exclude `_test.go` files; the test-file count is listed separately.
 
 | Package | Source Lines | Src Files | Test Files | Description |
 |---------|-------------|-----------|------------|-------------|
-| worker/ | ~47,430 | 98 | 265 | Download orchestration, strategies, queue, quality monitor, disk-full gate, channel removal |
+| worker/ | ~47,440 | 98 | 265 | Download orchestration, strategies, queue, quality monitor, disk-full gate, channel removal |
 | tui/ | ~35,210 | 73 | 189 | 2-over-1 panel layout, overlays, chord system |
 | cookies/ | ~20,160 | 46 | 114 | Cookie jar, refresh, auto-cookie (Firefox/Chromium), Job Object |
-| engine/ | ~13,410 | 31 | 93 | Segment downloader (DASH/HLS/VOD), manifest, resume, eviction probe, reorder budget |
+| engine/ | ~13,400 | 31 | 93 | Segment downloader (DASH/HLS/VOD), manifest, resume, eviction probe, reorder budget |
 | web/routes/ | ~12,550 | 31 | 117 | REST handlers (jobs, config, stats, output, staging, cookies, import) |
 | youtube/ | ~11,690 | 23 | 62 | YouTube service, player API, format selector, membership tab |
 | twitch/ | ~10,240 | 18 | 64 | Twitch GQL API, auth, HLS, IRC chat, VOD chat, emotes |
@@ -68,37 +68,37 @@ Source lines exclude `_test.go` files; the test-file count is listed separately.
 | database/ | ~6,180 | 11 | 33 | SQLite/WAL, migrations, synchronous writes, pub/sub |
 | notifications/ | ~5,870 | 13 | 32 | Manager + Discord webhook, batching, edit-mode message ids |
 | web/ | ~5,530 | 13 | 35 | chi router, WebSocket, auth, middleware, embed, folder-open composer |
-| cipher/ | ~5,100 | 19 | 25 | YouTube's players: their scripts and the compiled ones on disk, the Go port of ejs, and the solver that has them answer signatures and `n` in the script worker |
-| utils/ | ~4,430 | 29 | 34 | HTTP helpers, formatters, YouTube URL parsing, JSON, DACL, resolution cap, canonical paths |
+| cipher/ | ~5,070 | 19 | 24 | YouTube's players: their scripts and the compiled ones on disk, the Go port of ejs, and the solver that has them answer signatures and `n` in the script worker |
+| utils/ | ~4,420 | 29 | 34 | HTTP helpers, formatters, YouTube URL parsing, JSON, DACL, resolution cap, canonical paths |
 | chat/ | ~4,320 | 4 | 29 | YouTube live chat downloader (polling + batching) |
 | config/ | ~3,450 | 9 | 32 | TOML config, FlexDuration, channel terms, migrations |
 | updater/ | ~1,450 | 5 | 9 | GitHub release checker, self-updater, Ed25519, signed release manifest |
 | logger/ | ~1,270 | 4 | 5 | slog wrapper, file rotation, ring buffer, pub/sub |
+| jshost/ | ~1,130 | 9 | 7 | Starts the script worker, gives it requests and ends it |
 | cookies/dpapi/ | ~1,110 | 6 | 9 | Windows DPAPI decryption for browser cookie stores |
-| jshost/ | ~1,070 | 7 | 7 | Starts the script worker, gives it requests and ends it |
 | jsworker/ | ~1,010 | 8 | 8 | What runs in the script worker: BotGuard's page, and players that are prepared, loaded and asked |
-| potoken/ | ~970 | 3 | 5 | Makes PO tokens: YouTube's homepage, BotGuard in the script worker, the two routes to an integrity token |
+| potoken/ | ~1,000 | 3 | 5 | Makes PO tokens: YouTube's homepage, BotGuard in the script worker, the two routes to an integrity token |
 | connectivity/ | ~710 | 4 | 6 | Reachability monitor; gates stream-end verdicts during outages |
 | jsengine/ | ~680 | 4 | 2 | QuickJS, with limits on time and memory |
 | ythelper/ | ~660 | 2 | 1 | The watch over YouTube tokens and signatures, and the one rule for its warning |
 | constants/ | ~610 | 1 | 2 | Hardcoded values (client configs, UAs, URLs) |
 | jobstate/ | ~600 | 9 | 6 | Derived job sub-states both UIs show — the pending automatic action (the one Twitch auto-retry predicate), the wait-line marker, a Queued row's admission hold by the scheduler's precedence; imports only `database`, mirrored by utils.js against a shared table |
 | redact/ | ~580 | 4 | 4 | One redaction rule per kind of secret for error text, log lines and notifications — a media URL's credentials (a googlevideo URL's client IP, signatures and GVS PO token in both its URL forms; the playback session a Twitch weaver playlist's or edge segment's path spells), a credential inside a URL |
-| bgutils/ | ~540 | 3 | 11 | Hands out PO tokens and keeps the finished ones (`PotProvider`) |
+| bgutils/ | ~530 | 3 | 11 | Hands out PO tokens and keeps the finished ones (`PotProvider`) |
 | jobfilter/ | ~520 | 2 | 6 | Dashboard filter language (Go twin of `filter-parser.js`/`filter-engine.js`), used by the TUI's `/` filter box |
 | botguard/ | ~420 | 2 | 2 | Reads what a page of YouTube's has for BotGuard, and decides which script may be fetched and run |
 | ytdlpplugin/ | ~410 | 1 | 2 | yt-dlp PO-token plugin status/install — shared by the dashboard's Integrations card and the TUI's E Y overlay |
 | disk/ | ~410 | 9 | 6 | Disk space queries: kernel32 on Windows, statfs on Linux |
 | childproc/ | ~380 | 4 | 4 | FFmpeg, ffprobe and the script worker, started tied to the process that runs them (Pdeathsig on a locked thread on Linux, a kill-on-close Job Object of the child's own on Windows) |
-| jsworker/wire/ | ~360 | 2 | 2 | The messages between Moombox and the script worker |
+| jsworker/wire/ | ~370 | 2 | 2 | The messages between Moombox and the script worker |
 | httpx/ | ~310 | 2 | 4 | Shared keep-alive-tuned http.Client/Transport shapes, and why a request failed in words without an address (`Plain`) |
 | treeguard/ | ~200 | 1 | 1 | Test-only: every tested package's `TestMain` runs through `Run`, which fails a run that leaves files in the package directory |
 | keepawake/ | ~180 | 3 | 2 | Asks Windows not to sleep on its idle timer while a capture or mux is running (`downloader.keep_awake`); a no-op on Linux. |
 | notifications/notificationtest/ | ~180 | 1 | 2 | Shared fakes for the notification manager's tests |
 | httpx/httpxtest/ | ~160 | 2 | 2 | Test-only: an http.Client that serves a handler in the test's own process, so a request can run inside a `testing/synctest` bubble (the updater's stall tests, the engine's idle-deadline and ceiling tests) |
 | jobverbs/ | ~120 | 1 | 1 | One status predicate per job verb (Cancel, Resume, Reinitialize, Mux, Delete, Watched, Trim, chapter import) — called by the REST routes, the TUI and the worker; imports only `database` |
+| jsassets/ | ~100 | 1 | 1 | jsdom and ejs as compiled code, which `jspage/` builds |
 | ffmpegtest/ | ~100 | 1 | 0 | Test-only: the stand-in FFmpeg of the trim tests in `worker` and `web/routes` and of the worker tests that hold a mux open — the test binary run again as the encoder (`RunIfStandIn` first in `TestMain`), so the tests that stop a running trim run on Windows too |
-| jsassets/ | ~100 | 1 | 3 | jsdom and ejs as compiled code, which `jspage/` builds |
 | stats/ | ~80 | 1 | 2 | Figures shared by the Web Stats tab and the TUI's E T overlay — job aggregates, disk reading |
 | webtest/ | ~70 | 1 | 2 | Shared goja harness for evaluating shipped Web UI JS (`settings.js`) from Go tests |
 | sqliteuri/ | ~30 | 1 | 2 | The `file:` URI every SQLite open goes through — the job database and the browsers' cookie databases |
@@ -106,11 +106,11 @@ Source lines exclude `_test.go` files; the test-file count is listed separately.
 
 ### Totals
 
-- **cmd/:** ~15,690 lines across 49 source files (48 in `cmd/moombox` — entry/launcher/adapters/wiring — plus the sign tool), plus 152 test files (~25,630 lines)
-- **internal/ packages:** ~207,990 lines across 527 source files in 46 packages
-- **Test code:** ~337,410 lines across 1,282 test files under `internal/` (`internal/docs`'s 5 included)
-- **tools/:** ~2,820 lines across 18 source files, plus 11 test files (~2,940 lines): `jspage-compile` (makes the files in `internal/jsassets`), `live-tests` (the live test runner's helper), `session-report` (measures a session of the finished program)
-- **Frontend:** ~29,350 lines across 29 files (~1,250 KB) — `app.js`, `boot-theme.js`, `favicon.svg`, `index.html`, `login.html`, `login.js`, `moombox.css`, plus 22 ES modules under `web/public/modules/` (`chapter-import.js`, `chat-timeline.js`, `cookie-setup-session.js`, `files.js`, `filter-bar.js`, `filter-engine.js`, `filter-parser.js`, `imports.js`, `job-details.js`, `log-panel.js`, `logout.js`, `nico-geometry.js`, `nico-lanes.js`, `nico-scheduler.js`, `player.js`, `segments.js`, `settings.js`, `setup.js`, `stats.js`, `trimmer.js`, `update-indicator.js`, `utils.js`)
+- **cmd/:** ~15,760 lines across 49 source files (48 in `cmd/moombox` — entry/launcher/adapters/wiring — plus the sign tool), plus 150 test files (~25,470 lines)
+- **internal/ packages:** ~208,030 lines across 529 source files in 46 packages
+- **Test code:** ~331,410 lines across 1,279 test files under `internal/` (`internal/docs`'s 5 included)
+- **tools/:** ~2,820 lines across 18 source files, plus 11 test files (~2,240 lines): `jspage-compile` (makes the files in `internal/jsassets`), `live-tests` (the live test runner's helper), `session-report` (measures a session of the finished program)
+- **Frontend:** ~29,360 lines across 29 files (~1,250 KB) — `app.js`, `boot-theme.js`, `favicon.svg`, `index.html`, `login.html`, `login.js`, `moombox.css`, plus 22 ES modules under `web/public/modules/` (`chapter-import.js`, `chat-timeline.js`, `cookie-setup-session.js`, `files.js`, `filter-bar.js`, `filter-engine.js`, `filter-parser.js`, `imports.js`, `job-details.js`, `log-panel.js`, `logout.js`, `nico-geometry.js`, `nico-lanes.js`, `nico-scheduler.js`, `player.js`, `segments.js`, `settings.js`, `setup.js`, `stats.js`, `trimmer.js`, `update-indicator.js`, `utils.js`)
 
 ## Entry Points
 
