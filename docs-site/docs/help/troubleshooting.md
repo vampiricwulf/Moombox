@@ -367,6 +367,17 @@ Staged data is kept, so you can:
 - **Mux** to turn what was captured into an archive as it is;
 - **Reinitialize** to discard the attempt and start again.
 
+An error of a YouTube job with *HTTP 403* in it means that YouTube refused the
+link to the video. See
+[A YouTube download fails with HTTP 403](#a-youtube-download-fails-with-http-403).
+
+An error with *no format is left that can be fetched without solving the player
+JS*, *usable without a GVS PO token* or *the YouTube helper is not available*
+in it means that Moombox could not solve YouTube's signatures or make a PO
+token, and that YouTube offers no copy of the video that needs neither. The
+same text goes on with the reason, and
+[What the reason means](#what-the-reason-means) says what to do about it.
+
 An error that begins *Age restricted: …* and ends *(cookies from an
 age-verified account would allow this)* means YouTube refused the video to
 your session because of its age restriction. No notification is sent for it,
@@ -425,6 +436,24 @@ this IP is likely being blocked by YouTube* means YouTube answered with a
 different video. Moombox never records the substitute. It cannot work around
 an IP block: it passes when YouTube lifts it, or from another address.
 
+### A YouTube download fails with HTTP 403
+
+An error such as *download: size probe refused: HTTP 403* means that YouTube
+refused the link to the video itself. Moombox has already tried again by then,
+with a new link and a new PO token. The status bars show no warning for this:
+Moombox can still make tokens and solve signatures, but YouTube does not accept
+what comes of them, and does not say why.
+
+- **Check for an update first** (see
+  [Updating](../getting-started/updating.md)). If YouTube has changed what it
+  accepts, only a new version helps.
+- **Try again later**, with **Resume** or **Reinitialize**, or from another
+  address. YouTube may be refusing yours, and that passes.
+- **If it stays, [report it](#reporting-a-bug)** with the lines of the log that
+  say `[POT] YouTube refused a link`. Moombox has two ways of making tokens. If
+  it changes from one to the other because of a refusal, a line at `INFO` level
+  says which one was refused and which one comes next; add that too.
+
 ### Downloads return 403 with many segment workers
 
 At startup, or when you save a new value, a `segment_workers` above 16 logs:
@@ -459,27 +488,32 @@ recorded. See [A job ended in `Error`](#a-job-ended-in-error).
 
 Moombox checks again by itself, every 5 minutes and, after the first hour,
 every 30 minutes, and takes the warning back when it works again. If the
-warning stays:
-
-- **Read the reason first.** It is in the hover text of the dashboard's
-  warning, in the notification and in the log. The notification has it under
-  **Reason** or, if both fail for different reasons, under **Reason (tokens)**
-  and **Reason (signatures)**.
-- **Signatures fail:** most likely YouTube has published a player version that
-  Moombox cannot read yet. Check for an update; fixes for this arrive as
-  releases (see [Updating](../getting-started/updating.md)).
-- **Tokens fail:** if the reason says that YouTube refused its homepage, with
-  a captcha or a rate limit, an update will not help; see
-  [Rate limits and captchas](../guide/youtube.md#rate-limits-and-captchas).
-  Otherwise check that this machine reaches YouTube, through your
-  [proxy](../configuration/network.md#outbound-proxy) if you use one, and then
-  for an update.
-- **Both fail:** usually the YouTube helper, one more copy of the Moombox
-  program, cannot start. If you replaced the program file while Moombox was
-  running, restart Moombox. Otherwise the reason says what stopped it.
-
-More on this in
+warning stays, the reason says what to do. It is in the hover text of the
+dashboard's warning, in the notification and in the log. The notification has
+it under **Reason** or, if tokens and signatures fail for different reasons,
+under **Reason (tokens)** and **Reason (signatures)**. More on this in
 [YouTube](../guide/youtube.md#when-tokens-or-signatures-fail).
+
+#### What the reason means
+
+YouTube's scripts run in the YouTube helper, one more copy of the Moombox
+program that Moombox starts when it needs it. The reason says what went wrong
+with that, or with what Moombox asked YouTube for. A job that could not do
+without a token or a signature has the same words in its error. If more than
+one row fits, the upper one counts.
+
+| The reason contains | What has happened | What to do |
+|---|---|---|
+| *cannot find the file*, *Access is denied*, *permission denied*, *virus*, *blocked* | The program file is gone, or the system does not let Moombox start it as the helper. Often a virus scanner is behind this. | Put the file back if it is gone, and make an exception for it in the scanner. If the warning stays after that, restart Moombox. |
+| *belongs to another release* | The program file was replaced while Moombox was running. | Restart Moombox. |
+| *signal: killed*, *out of memory*, *not enough memory*, *no memory*, *cannot allocate*, *paging file*, *VirtualAlloc* | The machine, or the container, had no memory left for the helper. | Free some memory. Give a container [at least 512 MB](../getting-started/docker.md#memory). |
+| *status 429*, *captcha* | YouTube finds that too many requests come from your address. | Wait; an update does not help. See [Rate limits and captchas](../guide/youtube.md#rate-limits-and-captchas). |
+| *cannot be looked up*, *connection*, *unreachable*, *the proxy*, *certificate*, *redirects to*, *no answer within*, *no answer in time* | This machine does not get through to YouTube or Google. | Check the network, and your [proxy](../configuration/network.md#outbound-proxy) if you use one. With *certificate*, check the computer's clock too. |
+| *no answer to*, *no hello*, *did not finish* | The helper took too long, as can happen on a small board or a very busy machine. | Nothing at first; Moombox tries again. If the warning stays, check for an update. |
+| *no solver has an answer for YouTube's player*, *BotGuard*, *no integrity token*, *took too much memory*, *is its limit* | YouTube has changed something that this version of Moombox cannot handle. | Check for an update; fixes for this arrive as releases (see [Updating](../getting-started/updating.md)). |
+
+If no row fits and the warning stays, check for an update, and
+[report the problem](#reporting-a-bug) with the reason if there is none.
 
 ### A recording starts at the live edge, or has gaps
 

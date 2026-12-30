@@ -402,7 +402,8 @@ on or to set.
   [Memory](../configuration/disk-memory-connectivity.md#memory).
 - **Closed off.** YouTube's scripts run in the helper and nowhere else. It
   opens no files and no network connections: Moombox fetches what the scripts
-  need and hands it over.
+  need and hands it over. Your cookies are not among that, so the helper never
+  sees your login.
 - **Network.** The requests for tokens therefore go through the same
   [proxy](../configuration/network.md#outbound-proxy) as everything else, so
   tokens come from the same address as the downloads.
@@ -460,8 +461,9 @@ does not fail at once when the helper cannot be started: it goes back to
 If the helper cannot be started at all, a download first waits for it, for a
 minute or a little more. The job's log says which path it took and why.
 
-What you can do about a warning that stays is in
-[Troubleshooting](../help/troubleshooting.md#youtube-tokens-or-signatures-are-failing).
+What you can do about a warning that stays depends on the reason:
+[Troubleshooting](../help/troubleshooting.md#what-the-reason-means) has a table
+of what they mean.
 
 ## Signature and n-parameter challenges
 
@@ -478,8 +480,9 @@ version starts faster:
   `%LOCALAPPDATA%\Moombox\players` on Windows, `~/.cache/Moombox/players` on
   Linux (or under `$XDG_CACHE_HOME`), `/data/.cache/Moombox/players` in the
   Docker image.
-- The folder takes a few MB. Moombox deletes the files it has not used for 7
-  days. If you delete them yourself, it makes them again.
+- The folder takes about 10 MB for each player version, so some tens of MB.
+  Moombox deletes the files it has not used for 7 days. If you delete them
+  yourself, it makes them again.
 - Once a day while a player is in use, and after YouTube has refused a link,
   Moombox asks YouTube whether the script has changed.
 - Without a cache folder it can write to, Moombox works too, but it has to
