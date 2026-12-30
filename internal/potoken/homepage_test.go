@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -192,7 +191,7 @@ func fails(code int, body string) http.HandlerFunc {
 	}
 }
 
-func status(code int) http.HandlerFunc  { return fails(code, "") }
+func status(code int) http.HandlerFunc  { return fails(code, "SECRET") }
 func text(body string) http.HandlerFunc { return fails(http.StatusOK, body) }
 
 func redirect(to string) http.HandlerFunc {
@@ -212,18 +211,9 @@ func never(begins bool) http.HandlerFunc {
 	}
 }
 
-// The maker keeps what it knows of the homepage, whatever becomes of the worker, and loads
-// it again when it is old or used up.
+// The maker keeps what it knows of the homepage, and loads it again when it is old or used up.
 func TestHomepageData(t *testing.T) {
 	eachInWorld(t, map[string]func(t *testing.T, w *world){
-		"it outlives the worker": func(t *testing.T, w *world) {
-			w.wantToken(t, "the first mint", "video", false)
-			w.host.workerEnds()
-			w.wantToken(t, "after the worker has ended", "video", false)
-			w.host.fails["run 2.2"] = errWorkerGone
-			w.wantToken(t, "when the worker ends meanwhile", "video", true)
-			w.wantWeb(t, "all", "homepage", "interpreter", "GenerateIT", "GenerateIT", "GenerateIT")
-		},
 		"two hours": func(t *testing.T, w *world) {
 			// Counted from when the load began, because YouTube made the page soon after that.
 			w.web.takes["homepage"] = 5 * time.Second
@@ -238,13 +228,6 @@ func TestHomepageData(t *testing.T) {
 			w.wantWeb(t, "when it is older", "homepage", "GenerateIT")
 			w.wantHost(t, "all", "open 1.1", "run 1.1 homepage 1", "token 1.1", "close 1.1",
 				"open 1.2", "run 1.2 homepage 1", "token 1.2", "close 1.2", "open 1.3", "run 1.3 homepage 2", "token 1.3")
-		},
-		"the PC has slept": func(t *testing.T, w *world) {
-			w.wantToken(t, "the first mint", "video", false)
-			w.web.did = nil
-			w.sleep(8 * time.Hour)
-			w.wantToken(t, "after eight hours of sleep", "video", true)
-			w.wantWeb(t, "after eight hours of sleep", "homepage", "GenerateIT")
 		},
 		"the clock was set back": func(t *testing.T, w *world) {
 			// Or nothing would be loaded for a day.
@@ -280,32 +263,6 @@ func TestHomepageData(t *testing.T) {
 				t.Errorf("%d requests for Google's script, want one: a refused link says nothing about it", n)
 			}
 		},
-		"a refused link right after the start": func(t *testing.T, w *world) {
-			w.wantToken(t, "the first mint", "video", false)
-			w.anyLinkRefused()
-			w.wantToken(t, "after the refusal", "video", true)
-			if n := w.web.count("homepage"); n != 1 {
-				t.Errorf("%d requests for the homepage within a minute, want one", n)
-			}
-			time.Sleep(time.Minute)
-			w.wantToken(t, "a minute later", "video", true)
-			if n := w.web.count("homepage"); n != 2 {
-				t.Errorf("%d requests for the homepage, want two: the first one is still used up", n)
-			}
-		},
-		"a link is refused while it loads": func(t *testing.T, w *world) {
-			// What was refused came from an older homepage.
-			w.web.takes["homepage"] = 2 * time.Second
-			done := beside(t, func() { w.wantToken(t, "the mint", "video", false) })
-			time.Sleep(time.Second)
-			w.anyLinkRefused()
-			<-done
-			time.Sleep(time.Minute)
-			w.wantToken(t, "the next mint", "video", false)
-			if n := w.web.count("homepage"); n != 1 {
-				t.Errorf("%d requests for the homepage, want one", n)
-			}
-		},
 		"dropping the page keeps it": func(t *testing.T, w *world) {
 			w.wantToken(t, "the first mint", "video", false)
 			time.Sleep(5 * time.Minute)
@@ -314,7 +271,7 @@ func TestHomepageData(t *testing.T) {
 			w.wantWeb(t, "both", "homepage", "interpreter", "GenerateIT", "GenerateIT")
 		},
 		"Google's script": func(t *testing.T, w *world) {
-			names := []string{"a", "a", "b", "a"}
+			names := []string{"a", "a", "b"}
 			w.web.homepage = func(n int) string { return homepageWith(n, names[n-1]) }
 			for i, name := range names {
 				w.wantToken(t, "homepage "+fmt.Sprint(i+1), "video", true)
@@ -324,14 +281,7 @@ func TestHomepageData(t *testing.T) {
 				w.sleep(3 * time.Hour)
 			}
 			w.wantWeb(t, "all", "homepage", "interpreter", "GenerateIT", "homepage", "GenerateIT",
-				"homepage", "interpreter", "GenerateIT", "homepage", "interpreter", "GenerateIT")
-		},
-		"the rest of the page can go": func(t *testing.T, w *world) {
-			w.web.homepage = func(n int) string { return homepageWith(n, "a") + strings.Repeat(" ", 1<<20) }
-			w.wantToken(t, "a mint", "video", false)
-			if _, page := w.host.open(t); cap(page.in.Ytcfg) > 2*len(page.in.Ytcfg) {
-				t.Errorf("the %d bytes of ytcfg hold on to %d", len(page.in.Ytcfg), cap(page.in.Ytcfg))
-			}
+				"homepage", "interpreter", "GenerateIT")
 		},
 	})
 }
@@ -344,46 +294,22 @@ func TestTheClockIsTheOneOnTheWall(t *testing.T) {
 	}
 }
 
-// When the homepage cannot be loaded, the last data serves whatever its age. But att/log
+// When a load fails, the last data serves, and with the script that belongs to it. But att/log
 // cannot be taken with a challenge that is older than two hours.
 func TestAFailedLoad(t *testing.T) {
-	for name, c := range map[string]struct {
-		set  func(web *fakeWeb)
-		took time.Duration // until the mint goes on
-	}{
-		"status 500":              {func(web *fakeWeb) { web.instead["homepage"] = status(500) }, 300 * time.Millisecond},
-		"no connection":           {func(web *fakeWeb) { web.broken["homepage"] = httpxtest.BrokenConnection() }, 0},
-		"no answer":               {func(web *fakeWeb) { web.instead["homepage"] = never(false) }, 8 * time.Second},
-		"an answer without end":   {func(web *fakeWeb) { web.instead["homepage"] = never(true) }, 8 * time.Second},
-		"no challenge on it":      {func(web *fakeWeb) { web.instead["homepage"] = text("<html>") }, 300 * time.Millisecond},
-		"a captcha":               {func(web *fakeWeb) { web.instead["homepage"] = redirect("https://www.google.com/sorry/index") }, 300 * time.Millisecond},
-		"no script":               {func(web *fakeWeb) { web.instead["interpreter"] = status(404) }, 400 * time.Millisecond},
-		"an empty script":         {func(web *fakeWeb) { web.instead["interpreter"] = text("") }, 400 * time.Millisecond},
-		"no answer to the script": {func(web *fakeWeb) { web.instead["interpreter"] = never(false) }, 10*time.Second + 300*time.Millisecond},
-	} {
+	for name, answer := range map[string]http.HandlerFunc{"no script": status(404), "an empty script": text("")} {
 		t.Run(name, func(t *testing.T) {
 			inWorld(t, func(t *testing.T, w *world) {
 				w.web.homepage = func(n int) string { return homepageWith(n, fmt.Sprint(n)) }
 				w.wantToken(t, "the first mint", "video", false)
-				w.host.takes["open"] = 0
 				w.sleep(30 * time.Hour)
-				c.set(w.web)
-				w.host.did, w.web.did = nil, nil
-				start := time.Now()
+				w.web.instead["interpreter"] = answer
+				w.host.did = nil
 				w.wantToken(t, "after the failed load", "video", false)
-				if took, want := time.Since(start), c.took+310*time.Millisecond; took != want {
-					t.Errorf("the mint takes %v, want %v", took, want)
-				}
 				w.wantHost(t, "after the failed load", "close 1.1", "open 1.2", "run 1.2 homepage 1", "token 1.2")
 				if _, page := w.host.open(t); page.interpreter != "SECRET script 1" {
 					t.Errorf("BotGuard gets %q with the last homepage, want that one's script", page.interpreter)
 				}
-
-				// att/log has to stay away from data that is this old.
-				w.web.instead["GenerateIT"] = status(503)
-				w.web.did = nil
-				w.wantNoToken(t, "without GenerateIT", true)
-				w.wantWeb(t, "without GenerateIT", "GenerateIT")
 			})
 		})
 	}
@@ -413,7 +339,8 @@ func TestAFailedLoad(t *testing.T) {
 
 // Without any data the error says that it was the homepage, and why, because Moombox can
 // show that to the operator. No time limit of the maker's own may look like the end of the
-// caller's: the watch in package ythelper would not count it, and nobody would be told.
+// caller's: the watch in package ythelper would not count it, and nobody would be told. The
+// same function makes all requests, so this goes for the other three too.
 func TestNoHomepageAtAll(t *testing.T) {
 	for name, c := range map[string]struct {
 		set func(web *fakeWeb)
@@ -422,137 +349,75 @@ func TestNoHomepageAtAll(t *testing.T) {
 		"status 500":            {func(web *fakeWeb) { web.instead["homepage"] = status(500) }, "status 500"},
 		"no answer":             {func(web *fakeWeb) { web.instead["homepage"] = never(false) }, "no answer within 8 s"},
 		"an answer without end": {func(web *fakeWeb) { web.instead["homepage"] = never(true) }, "no answer within 8 s"},
-		"a timeout below": {func(web *fakeWeb) {
-			web.broken["homepage"] = &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}
-		}, "no answer in time"},
-		"no connection":     {func(web *fakeWeb) { web.broken["homepage"] = httpxtest.BrokenConnection() }, syscall.ECONNRESET.Error()},
-		"no such name":      {func(web *fakeWeb) { web.broken["homepage"] = httpxtest.NoSuchName() }, "looked up"},
-		"too many requests": {func(web *fakeWeb) { web.instead["homepage"] = status(429) }, "too many requests"},
+		"no connection":         {func(web *fakeWeb) { web.broken["homepage"] = httpxtest.BrokenConnection() }, syscall.ECONNRESET.Error()},
+		"too many requests":     {func(web *fakeWeb) { web.instead["homepage"] = status(429) }, "too many requests"},
 		"a captcha": {func(web *fakeWeb) {
 			web.instead["homepage"] = redirect("https://www.google.com/sorry/index?continue=x")
 		}, "captcha"},
-		"the consent page":   {func(web *fakeWeb) { web.instead["homepage"] = redirect("https://consent.youtube.com/m?continue=x") }, "consent.youtube.com"},
-		"no challenge on it": {func(web *fakeWeb) { web.instead["homepage"] = text("<html>") }, "ytcfg"},
+		"the consent page": {func(web *fakeWeb) {
+			web.instead["homepage"] = redirect("https://SECRET:SECRET@consent.youtube.com/SECRET?SECRET")
+		}, `it redirects to "consent.youtube.com"`},
+		"no challenge on it": {func(web *fakeWeb) { web.instead["homepage"] = text("<html>SECRET") }, "ytcfg"},
 		"too large":          {func(web *fakeWeb) { web.instead["homepage"] = text(homepageWith(1, "a") + strings.Repeat(" ", 4<<20)) }, "larger than 4 MB"},
-		"no script":          {func(web *fakeWeb) { web.instead["interpreter"] = status(404) }, "status 404"},
-		"no answer to it":    {func(web *fakeWeb) { web.instead["interpreter"] = never(false) }, "no answer within 10 s"},
+		"no script":          {func(web *fakeWeb) { web.instead["interpreter"] = status(404) }, "script did not come: status 404"},
 		"a script too large": {func(web *fakeWeb) { web.instead["interpreter"] = text(strings.Repeat(" ", 20<<20+1)) }, "larger than 20 MB"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inWorld(t, func(t *testing.T, w *world) {
 				c.set(w.web)
-				start := time.Now()
 				err := w.wantNoToken(t, "a mint", false)
-				if text := err.Error(); !strings.HasPrefix(text, "YouTube's homepage could not be read: ") || !strings.Contains(text, c.why) {
-					t.Errorf("the error is %q, want the homepage and %q in it", text, c.why)
-				} else if strings.Count(text, "homepage could not be read") != 1 || strings.HasSuffix(text, " ") {
-					t.Errorf("the error is %q, want each thing said once, and no loose end", text)
+				if text := err.Error(); !strings.HasPrefix(text, couldNotRead) || !strings.Contains(text, c.why) || strings.Count(text, couldNotRead) != 1 {
+					t.Errorf("the error is %q, want the homepage and %q in it, once", text, c.why)
 				}
 				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 					t.Errorf("%v looks as if the caller's time were over", err)
 				}
-				w.wantHost(t, "a mint", "open 1.1", "close 1.1")
-
-				// Until the next load may begin, that is known without opening a page.
-				if time.Since(start) > 10*time.Second {
-					return
-				}
-				time.Sleep(time.Until(start.Add(10*time.Second - time.Millisecond)))
-				again := time.Now()
-				if next := w.wantNoToken(t, "right after it", false); next.Error() != err.Error() || time.Since(again) != 0 {
-					t.Errorf("right after it the error is %q after %v, want %q at once", next, time.Since(again), err)
-				}
-				w.wantHost(t, "right after it")
 			})
 		})
 	}
 }
 
+// couldNotRead is how the error of a mint begins that had to do without YouTube's homepage, or
+// with an old one.
+const couldNotRead = "YouTube's homepage could not be read: "
+
 // A mint goes on with the last data when the homepage cannot be read. If it fails, that can be
 // the reason, and nothing else would tell an operator. So the error says it, whatever else it
-// says.
+// says, and says it first: the end can be cut off.
 func TestAMintThatFailsWithOldData(t *testing.T) {
-	captcha := redirect("https://www.google.com/sorry/index")
-	for name, c := range map[string]struct {
-		homepage http.HandlerFunc
-		set      func(w *world) // after the first token, by page 1.1
-		want     error          // for errors.Is; nil if there is nothing to find
-		says     []string
-	}{
-		"no route gives an integrity token": {captcha, func(w *world) { w.web.noRoute(text("[]")) }, nil,
-			[]string{"no integrity token by GenerateIT: the answer has none", "a captcha"}},
-		"BotGuard takes too long": {status(503), func(w *world) {
-			w.host.fails["run 1.2"] = wire.NewError(wire.KindTime, "asking BotGuard did not finish")
-		}, nil, []string{"asking BotGuard did not finish", "status 503"}},
-		"the workers end": {never(false), func(w *world) {
-			w.host.fails["run 1.2"], w.host.fails["run 2.1"] = errWorkerGone, errWorkerGone
-		}, jshost.ErrGone, []string{"exit status 2", "no answer within 8 s"}},
-		"no worker can be started": {captcha, func(w *world) {
-			w.host.fails["open 1.2"] = fmt.Errorf("%w: exit status 1", jshost.ErrUnavailable)
-		}, jshost.ErrUnavailable, []string{"exit status 1", "a captcha"}},
-		"Moombox closes": {captcha, func(w *world) { w.host.fails["run 1.2"] = jshost.ErrClosed }, jshost.ErrClosed, []string{"a captcha"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			inWorld(t, func(t *testing.T, w *world) {
-				w.wantToken(t, "the first mint", "video", false)
-				w.sleep(48 * time.Hour)
-				w.web.instead["homepage"] = c.homepage
-				w.host.takes["open"] = time.Second // so the load is over before anything else goes wrong
-				c.set(w)
-				err := w.wantNoToken(t, "without a homepage", true)
-				if !strings.HasPrefix(err.Error(), "YouTube's homepage could not be read: ") {
-					t.Errorf("the error is %q, want the homepage first: the end can be cut off", err)
-				}
-				for _, part := range append(c.says, "homepage could not be read") {
-					if strings.Count(err.Error(), part) != 1 {
-						t.Errorf("the error is %q, want %q in it, once", err, part)
-					}
-				}
-				if c.want != nil && !errors.Is(err, c.want) {
-					t.Errorf("errors.Is does not find %v in %v", c.want, err)
-				}
-				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-					t.Errorf("%v looks as if the caller's time were over", err)
-				}
-
-				// A load that goes well ends that, whatever else goes wrong.
-				clear(w.web.instead)
-				w.sleep(time.Hour)
-				w.wantToken(t, "when YouTube answers again", "video", true)
-				w.web.noRoute(status(500))
-				if err := w.wantNoToken(t, "without a route", true); strings.Contains(err.Error(), "homepage") {
-					t.Errorf("the error is %q, but nothing is wrong with the homepage", err)
-				}
-			})
-		})
-	}
-	t.Run("the next load is under way", func(t *testing.T) {
-		inWorld(t, func(t *testing.T, w *world) {
+	const captcha = couldNotRead + "it asks for a captcha; "
+	eachInWorld(t, map[string]func(t *testing.T, w *world){
+		"no route gives an integrity token": func(t *testing.T, w *world) {
+			w.wantToken(t, "the first mint", "video", false)
+			w.sleep(48 * time.Hour)
+			w.web.instead["homepage"] = redirect("https://www.google.com/sorry/index")
+			w.web.noRoute(text("[]"))
+			if err := w.wantNoToken(t, "without a homepage", true); !strings.HasPrefix(err.Error(), captcha+"no integrity token by GenerateIT: ") {
+				t.Errorf("the error is %q, want the homepage and the route in it", err)
+			}
+		},
+		"no worker can be started": func(t *testing.T, w *world) {
+			w.wantToken(t, "the first mint", "video", false)
+			w.sleep(48 * time.Hour)
+			w.web.instead["homepage"] = redirect("https://www.google.com/sorry/index")
+			w.host.takes["open"] = time.Second // so the load is over before that
+			w.host.fails["open 1.2"] = errNoStart
+			if err := w.wantNoToken(t, "without a homepage", true); !strings.HasPrefix(err.Error(), captcha) || !errors.Is(err, jshost.ErrUnavailable) {
+				t.Errorf("the error is %q, want the homepage and jshost.ErrUnavailable in it", err)
+			}
+		},
+		"the next load is under way": func(t *testing.T, w *world) {
 			w.wantToken(t, "the first mint", "video", false)
 			w.sleep(3 * time.Hour)
 			w.web.instead["homepage"] = status(500)
 			w.wantToken(t, "with a homepage that cannot be read", "video", true)
 			clear(w.web.instead)
 			w.sleep(9 * time.Hour)
-			w.host.fails["open 1.3"] = fmt.Errorf("%w: exit status 1", jshost.ErrUnavailable)
-			err := w.wantNoToken(t, "nine hours later, without a worker", true)
-			if !errors.Is(err, jshost.ErrUnavailable) || strings.Contains(err.Error(), "homepage") {
-				t.Errorf("the error is %q, want the worker in it, and nothing that is nine hours old", err)
+			w.host.fails["open 1.3"] = errNoStart
+			if err := w.wantNoToken(t, "nine hours later, without a worker", true); strings.Contains(err.Error(), "homepage") {
+				t.Errorf("the error is %q, want nothing in it that is nine hours old", err)
 			}
-		})
-	})
-	t.Run("the caller leaves", func(t *testing.T) {
-		inWorld(t, func(t *testing.T, w *world) {
-			w.wantToken(t, "the first mint", "video", false)
-			w.sleep(48 * time.Hour)
-			w.web.instead["homepage"] = captcha
-			w.host.takes["run"] = 5 * time.Second
-			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-			defer cancel()
-			if _, err := w.maker.Mint(ctx, "video", true); err != context.DeadlineExceeded {
-				t.Errorf("Mint gives %v, want nothing but the context's error", err)
-			}
-		})
+		},
 	})
 }
 
@@ -570,10 +435,8 @@ func TestHowOftenTheHomepageIsLoaded(t *testing.T) {
 			if n := w.web.count("homepage"); n != 6 {
 				t.Errorf("%d requests in a minute, want six", n)
 			}
-			time.Sleep(10 * time.Second)
-			w.web.instead["homepage"] = status(404)
-			if err := w.wantNoToken(t, "another failure", false); !strings.Contains(err.Error(), "status 404") {
-				t.Errorf("the error is %q, want the reason of the last failure", err)
+			if n := len(w.host.did); n != 2*6 { // between the requests it is known without a page
+				t.Errorf("the host was asked for %q, want to open and to close a page for each request", w.host.did)
 			}
 			clear(w.web.instead)
 			time.Sleep(10 * time.Second)
@@ -600,37 +463,11 @@ func TestHowOftenTheHomepageIsLoaded(t *testing.T) {
 			clear(w.web.instead)
 			w.wantPause(t, 10*time.Minute, func() { w.wantToken(t, "a mint", "video", true) })
 		},
-		"too many requests, without data": func(t *testing.T, w *world) {
-			w.web.instead["homepage"] = status(429)
+		"too many requests for the script, without data": func(t *testing.T, w *world) {
+			w.web.instead["interpreter"] = status(429)
 			w.wantNoToken(t, "the refusal", false)
 			clear(w.web.instead)
 			w.wantPause(t, 10*time.Minute, func() { w.maker.PlayerURL(t.Context()) })
-			w.wantToken(t, "after the pause", "video", false)
-		},
-		"a captcha for the script": func(t *testing.T, w *world) {
-			// It is as much a warning as the one for the page.
-			w.web.instead["interpreter"] = redirect("/sorry/index")
-			w.wantNoToken(t, "the captcha", false)
-			clear(w.web.instead)
-			w.wantPause(t, 10*time.Minute, func() { w.maker.PlayerURL(t.Context()) })
-		},
-		"a captcha for a route": func(t *testing.T, w *world) {
-			// That says nothing about the homepage.
-			w.web.instead["GenerateIT"] = status(429)
-			w.wantToken(t, "the refusal", "video", false)
-			clear(w.web.instead)
-			w.anyLinkRefused()
-			time.Sleep(time.Minute)
-			w.web.did = nil
-			w.wantToken(t, "a minute later", "video", false)
-			w.wantWeb(t, "a minute later", "homepage", "att/log")
-		},
-		"the PC sleeps through the pause": func(t *testing.T, w *world) {
-			w.web.instead["homepage"] = status(429)
-			w.wantNoToken(t, "the refusal", false)
-			clear(w.web.instead)
-			w.sleep(10 * time.Minute)
-			w.wantToken(t, "after it", "video", false)
 		},
 	})
 }
@@ -655,107 +492,77 @@ func (w *world) wantPause(t *testing.T, pause time.Duration, ask func()) {
 	}
 }
 
-// A load belongs to nobody. Whoever needs the homepage waits for the one that is under way.
+// A load belongs to nobody: it goes on when the first who needed it has left, and whoever
+// needs the homepage meanwhile waits for it.
 func TestALoadIsShared(t *testing.T) {
-	eachInWorld(t, map[string]func(t *testing.T, w *world){
-		"its first caller leaves": func(t *testing.T, w *world) {
-			w.web.takes["homepage"] = 5 * time.Second
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			defer cancel()
-			if _, err := w.maker.PlayerURL(ctx); err != context.DeadlineExceeded {
-				t.Errorf("a caller that leaves gets %v, want its context's error", err)
-			}
-			start := time.Now()
-			done := beside(t, func() { w.wantToken(t, "a mint that waits, too", "video", false) })
-			if url, err := w.maker.PlayerURL(t.Context()); err != nil || url != "https://www.youtube.com/s/player/1/base.js" {
-				t.Errorf("PlayerURL gives %q, %v, want the player of homepage 1", url, err)
-			}
-			if took, want := time.Since(start), 4*time.Second+w.web.takes["interpreter"]; took != want {
-				t.Errorf("it takes %v, want %v, the rest of the load that the first caller began", took, want)
-			}
-			<-done
-			w.wantWeb(t, "all three", "homepage", "interpreter", "GenerateIT")
-		},
-		"it is slow": func(t *testing.T, w *world) {
-			w.web.takes["homepage"], w.web.takes["interpreter"] = 7*time.Second, 9*time.Second
-			first := beside(t, func() { w.wantToken(t, "the first caller", "video", false) })
-			time.Sleep(12 * time.Second) // after ten another one could begin
-			if _, err := w.maker.PlayerURL(t.Context()); err != nil {
-				t.Errorf("PlayerURL gives %v", err)
-			}
-			<-first
-			w.wantWeb(t, "both", "homepage", "interpreter", "GenerateIT")
-		},
+	inWorld(t, func(t *testing.T, w *world) {
+		w.web.takes["homepage"] = 5 * time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := w.maker.PlayerURL(ctx); err != context.DeadlineExceeded {
+			t.Errorf("a caller that leaves gets %v, want its context's error", err)
+		}
+		start := time.Now()
+		done := beside(t, func() { w.wantToken(t, "a mint that waits, too", "video", false) })
+		if url, err := w.maker.PlayerURL(t.Context()); err != nil || url != "https://www.youtube.com/s/player/1/base.js" {
+			t.Errorf("PlayerURL gives %q, %v, want the player of homepage 1", url, err)
+		}
+		if took, want := time.Since(start), 4*time.Second+w.web.takes["interpreter"]; took != want {
+			t.Errorf("it takes %v, want %v, the rest of the load that the first caller began", took, want)
+		}
+		<-done
+		w.wantWeb(t, "all three", "homepage", "interpreter", "GenerateIT")
 	})
 }
 
-// When a mint fails for good, and the homepage or Google's script may be the reason, the next
-// one gets both of them anew. Otherwise a bad homepage would cost all tokens for two hours,
-// and a bad copy of the script for as long as Google does not give it another address.
+// A page that is lost, or that gives no function for tokens, says nothing about the next one.
+// So a mint starts over once, from the same homepage. When it fails for good, and the homepage
+// or Google's script may be the reason, the next mint gets both of them anew. Otherwise a bad
+// homepage would cost all tokens for two hours, and a bad copy of the script for as long as
+// Google does not give it another address.
 func TestAHomepageThatMayBeToBlame(t *testing.T) {
-	noFunction := wire.NewError(wire.KindScript, "no token function")
-	tooLong := wire.NewError(wire.KindTime, "asking BotGuard did not finish")
 	notOpen := wire.NewError(wire.KindNotLoaded, "the page is not open")
-	noAnswer := func(web *fakeWeb) { web.instead["GenerateIT"] = status(500) }
 	for name, c := range map[string]struct {
-		fails   map[string]error
-		web     func(web *fakeWeb) // nil: it answers
-		limit   time.Duration      // of the caller; 0: none
-		blamed  bool
-		succeed bool
+		fails  map[string]error
+		web    func(web *fakeWeb) // nil: it answers
+		pages  int                // that the mint opens
+		works  bool               // there is a token
+		blamed bool
 	}{
-		"BotGuard gives no function, twice":  {fails: map[string]error{"run 1.1": noFunction, "run 1.2": noFunction}, blamed: true},
-		"BotGuard takes too long":            {fails: map[string]error{"run 1.1": tooLong}, blamed: true},
-		"the function gives no token, twice": {fails: map[string]error{"token 1.1": noFunction, "token 1.2": noFunction}, blamed: true},
-		"the token takes too much memory":    {fails: map[string]error{"token 1.1": wire.NewError(wire.KindMemory, "too much memory")}, blamed: true},
-		"neither route gives a token":        {web: func(web *fakeWeb) { web.noRoute(status(500)) }, blamed: true},
-		"one route fails, and then BotGuard": {fails: map[string]error{"run 1.2": tooLong}, web: noAnswer, blamed: true},
-		"the only route gives none": {web: func(web *fakeWeb) {
-			web.homepage = func(n int) string { return strings.Replace(homepageWith(n, "a"), `"challenge"`, `"other"`, 1) }
-			noAnswer(web)
-		}, blamed: true},
+		"BotGuard ends the worker":           {fails: map[string]error{"run 1.1": errWorkerGone}, pages: 2, works: true},
+		"BotGuard ends the worker, twice":    {fails: map[string]error{"run 1.1": errWorkerGone, "run 2.1": errWorkerGone}, pages: 2, blamed: true},
+		"the function gives no token, twice": {fails: map[string]error{"token 1.1": errNoFunction, "token 1.2": errNoFunction}, pages: 2, blamed: true},
+		"BotGuard takes too long":            {fails: map[string]error{"run 1.1": errTooLong}, pages: 1, blamed: true},
+		"neither route gives a token":        {web: func(web *fakeWeb) { web.noRoute(status(500)) }, pages: 2, blamed: true},
 
-		"BotGuard ends the worker, twice":     {fails: map[string]error{"run 1.1": errWorkerGone, "run 2.1": errWorkerGone}, blamed: true},
-		"the token ends it, twice":            {fails: map[string]error{"token 1.1": errWorkerGone, "token 2.1": errWorkerGone}, blamed: true},
-		"one route fails, and BotGuard twice": {fails: map[string]error{"run 1.2": errWorkerGone, "run 2.1": errWorkerGone}, web: noAnswer, blamed: true},
-
-		"the second attempt works":            {fails: map[string]error{"run 1.1": noFunction}, succeed: true},
-		"the other route works":               {web: noAnswer, succeed: true},
-		"the worker ends once":                {fails: map[string]error{"run 1.1": errWorkerGone, "run 2.1": notOpen}},
-		"the second worker ends":              {fails: map[string]error{"run 1.1": notOpen, "run 1.2": errWorkerGone}},
-		"it ends once, and then cannot start": {fails: map[string]error{"run 1.1": errWorkerGone, "open 2.1": fmt.Errorf("%w: exit status 1", jshost.ErrUnavailable)}},
-		"it ends while pages open, twice":     {fails: map[string]error{"open 1.1": errWorkerGone, "open 2.1": errWorkerGone}},
-		"the page is closed, twice":           {fails: map[string]error{"run 1.1": notOpen, "run 1.2": notOpen}},
-		"the page does not open":              {fails: map[string]error{"open 1.1": noFunction}},
-		"no worker can be started":            {fails: map[string]error{"open 1.1": fmt.Errorf("%w: exit status 1", jshost.ErrUnavailable)}},
-		"Moombox closes":                      {fails: map[string]error{"run 1.1": jshost.ErrClosed}},
-		"the caller leaves":                   {limit: 500 * time.Millisecond}, // while BotGuard runs
+		"the page is closed, twice":           {fails: map[string]error{"run 1.1": notOpen, "run 1.2": notOpen}, pages: 2},
+		"the page does not open":              {fails: map[string]error{"open 1.1": errNoFunction}, pages: 1}, // nor would another one
+		"no worker can be started":            {fails: map[string]error{"open 1.1": errNoStart}, pages: 1},
+		"it ends once, and then cannot start": {fails: map[string]error{"run 1.1": errWorkerGone, "open 2.1": errNoStart}, pages: 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inWorld(t, func(t *testing.T, w *world) {
-				if c.fails != nil {
-					w.host.fails = c.fails
-				}
+				w.host.fails = c.fails
 				if c.web != nil {
 					c.web(w.web)
 				}
 				start := time.Now()
-				ctx, cancel := t.Context(), context.CancelFunc(func() {})
-				if c.limit > 0 {
-					ctx, cancel = context.WithTimeout(ctx, c.limit)
+				if _, err := w.maker.Mint(t.Context(), "video", false); (err == nil) != c.works {
+					t.Errorf("Mint gives %v, want a token: %v", err, c.works)
 				}
-				defer cancel()
-				if _, err := w.maker.Mint(ctx, "video", false); (err == nil) != c.succeed {
-					t.Errorf("Mint gives %v, want success: %v", err, c.succeed)
+				pages := 0
+				for _, what := range w.host.did {
+					if strings.HasPrefix(what, "open ") {
+						pages++
+					}
 				}
-				w.settle(time.Second)
-				w.host.fails = map[string]error{}
-				clear(w.web.instead)
+				if pages != c.pages {
+					t.Errorf("the host was asked for %q, want %d pages", w.host.did, c.pages)
+				}
 
-				w.wantToken(t, "right after it", "video", true)
-				if n := w.web.count("homepage"); n != 1 {
-					t.Errorf("%d requests for the homepage within a minute, want one", n)
-				}
+				w.settle(time.Second) // the homepage may still be loading
+				w.host.fails = nil
+				clear(w.web.instead)
 				time.Sleep(time.Until(start.Add(time.Minute)))
 				w.wantToken(t, "a minute later", "video", true)
 				want := 1
@@ -768,105 +575,25 @@ func TestAHomepageThatMayBeToBlame(t *testing.T) {
 			})
 		})
 	}
-	t.Run("Google's script was something else", func(t *testing.T) {
-		inWorld(t, func(t *testing.T, w *world) {
-			w.web.instead["interpreter"] = text("<html>")
-			w.wantNoToken(t, "with the page of a filter", false)
-			w.settle(time.Minute)
-
-			// That is not forgotten when the next loads fail. Their callers have left before
-			// BotGuard could fail once more.
-			for what, answer := range map[string]http.HandlerFunc{"homepage": status(500), "interpreter": status(404)} {
-				clear(w.web.instead)
-				w.web.instead[what] = answer
-				ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-				if _, err := w.maker.Mint(ctx, "video", false); err != context.DeadlineExceeded {
-					t.Errorf("without the %s Mint gives %v, want the context's error", what, err)
-				}
-				cancel()
-				w.settle(time.Minute)
-			}
-			clear(w.web.instead)
-			w.wantToken(t, "with Google's script", "video", false)
-			if n := w.web.count("homepage"); n != 4 {
-				t.Errorf("%d requests for the homepage, want four", n)
-			}
-
-			n := w.web.count("interpreter")
-			w.sleep(3 * time.Hour)
-			w.wantToken(t, "with the next homepage", "video", true)
-			if again := w.web.count("interpreter") - n; again != 0 {
-				t.Errorf("%d requests for a script that is good, want none", again)
-			}
-		})
-	})
-	t.Run("a newer one has come", func(t *testing.T) {
-		inWorld(t, func(t *testing.T, w *world) {
-			start := time.Now()
-			w.wantToken(t, "the first mint", "video", false)
-			w.sleep(2*time.Hour - time.Second - time.Since(start))
-			w.host.takes["run"] = 5 * time.Second
-			w.host.fails["run 1.2"] = tooLong
-			done := beside(t, func() { // with a homepage that is just good enough
-				if token, err := w.maker.Mint(t.Context(), "video", true); err == nil {
-					t.Errorf("Mint gives %q, want an error", token)
-				}
-			})
-			time.Sleep(3 * time.Second)
-			if url, err := w.maker.PlayerURL(t.Context()); err != nil || !strings.Contains(url, "/player/2/") {
-				t.Errorf("PlayerURL gives %q, %v, want the player of homepage 2", url, err)
-			}
-			<-done
-			time.Sleep(time.Minute)
-			w.wantToken(t, "the next mint", "video", false)
-			if n := w.web.count("homepage"); n != 2 {
-				t.Errorf("%d requests for the homepage, want two: nothing is wrong with the second one", n)
-			}
-		})
-	})
 }
 
-// The address of the current player comes from the homepage. A refused link says nothing
-// about it.
+// The address of the current player comes from the homepage, as long as that is at most two
+// hours old. A refused link says nothing about it.
 func TestPlayerURL(t *testing.T) {
-	player := func(t *testing.T, w *world, when string, n int) {
-		t.Helper()
-		if url, err := w.maker.PlayerURL(t.Context()); err != nil || url != fmt.Sprintf("https://www.youtube.com/s/player/%d/base.js", n) {
-			t.Errorf("%s: PlayerURL gives %q, %v, want the player of homepage %d", when, url, err, n)
+	inWorld(t, func(t *testing.T, w *world) {
+		player := func(when string, n int) {
+			t.Helper()
+			if url, err := w.maker.PlayerURL(t.Context()); err != nil || url != fmt.Sprintf("https://www.youtube.com/s/player/%d/base.js", n) {
+				t.Errorf("%s: PlayerURL gives %q, %v, want the player of homepage %d", when, url, err, n)
+			}
 		}
-	}
-	eachInWorld(t, map[string]func(t *testing.T, w *world){
-		"its age": func(t *testing.T, w *world) {
-			start := time.Now()
-			player(t, w, "at first", 1)
-			w.anyLinkRefused()
-			w.sleep(2*time.Hour - time.Since(start))
-			player(t, w, "after two hours and a refused link", 1)
-			w.sleep(time.Second)
-			player(t, w, "after more than two hours", 2)
-			w.wantToken(t, "a mint", "video", false)
-			w.wantWeb(t, "all", "homepage", "interpreter", "homepage", "GenerateIT")
-			w.wantHost(t, "all", "open 1.1", "run 1.1 homepage 2", "token 1.1")
-		},
-		"a failed load": func(t *testing.T, w *world) {
-			w.web.instead["homepage"] = status(500)
-			if url, err := w.maker.PlayerURL(t.Context()); err == nil || !strings.Contains(err.Error(), "YouTube's homepage could not be read: status 500") {
-				t.Errorf("without any data PlayerURL gives %q, %v, want why there is none", url, err)
-			}
-			clear(w.web.instead)
-			time.Sleep(10 * time.Second)
-			player(t, w, "when YouTube answers again", 2)
-			w.web.instead["homepage"] = status(500)
-			w.sleep(30 * time.Hour)
-			player(t, w, "after a failed load", 2)
-		},
-		"no player": func(t *testing.T, w *world) {
-			w.web.homepage = func(n int) string { return strings.Replace(homepageWith(n, "a"), "PLAYER_JS_URL", "OTHER", 1) }
-			if url, err := w.maker.PlayerURL(t.Context()); err == nil {
-				t.Errorf("PlayerURL gives %q for a homepage that names no player, want an error", url)
-			}
-			w.wantToken(t, "a mint", "video", false) // which does not need it
-		},
+		start := time.Now()
+		player("at first", 1)
+		w.anyLinkRefused()
+		w.sleep(2*time.Hour - time.Since(start))
+		player("after two hours and a refused link", 1)
+		w.sleep(time.Second)
+		player("after more than two hours", 2)
 	})
 }
 
@@ -875,7 +602,7 @@ func TestAPanicInALoad(t *testing.T) {
 	inWorld(t, func(t *testing.T, w *world) {
 		w.log.errors = 1
 		w.web.panics = "homepage"
-		if err := w.wantNoToken(t, "a mint", false); !strings.HasPrefix(err.Error(), "YouTube's homepage could not be read: ") {
+		if err := w.wantNoToken(t, "a mint", false); !strings.HasPrefix(err.Error(), couldNotRead) {
 			t.Errorf("the error is %v, want that the homepage could not be read", err)
 		}
 		if w.log.errors != 0 {

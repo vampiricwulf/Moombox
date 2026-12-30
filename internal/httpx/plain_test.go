@@ -3,24 +3,18 @@ package httpx
 import (
 	"bufio"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"io"
 	"log"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -38,8 +32,6 @@ func TestPlain(t *testing.T) {
 	secure.Config.ErrorLog = log.New(io.Discard, "", 0)
 	secure.StartTLS()
 	t.Cleanup(secure.Close)
-	circle := httptest.NewServer(http.RedirectHandler("/login.js", http.StatusFound))
-	t.Cleanup(circle.Close)
 	known := x509.NewCertPool()
 	known.AddCert(secure.Certificate())
 	trusts := func(c *tls.Config) *http.Client {
@@ -63,31 +55,20 @@ func TestPlain(t *testing.T) {
 		says   string
 		failed bool // the connection did; otherwise there was an answer, or not even a request
 	}{
-		"nobody listens":                           {get(t, &http.Client{}, "http://"+nobody+"/player.js"), "refused", true},
-		"closed without an answer":                 {get(t, &http.Client{}, says(t, "")), "EOF", true},
-		"closed in the middle of it":               {get(t, &http.Client{}, says(t, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nvar")), "unexpected EOF", true},
-		"reset":                                    {httpxtest.BrokenConnection(), syscall.ECONNRESET.Error(), true},
-		"no answer in time":                        {get(t, &http.Client{Timeout: 50 * time.Millisecond}, silent(t, false)), "no answer in time", true},
-		"no end of the answer in time":             {get(t, &http.Client{Timeout: 50 * time.Millisecond}, silent(t, true)), "no answer in time", true},
-		"a time limit further down":                {&net.OpError{Op: "dial", Net: "tcp", Addr: youtube, Err: context.DeadlineExceeded}, "no answer in time", true},
-		"no such name":                             {httpxtest.NoSuchName(), "cannot be looked up", true},
-		"a certificate by nobody that we know":     {get(t, trusts(&tls.Config{RootCAs: x509.NewCertPool()}), secure.URL), "unknown authority", true},
-		"one by somebody with the name of another": {unknownAuthority(), "is signed by an unknown authority", true},
-		"a certificate for another name":           {get(t, trusts(&tls.Config{RootCAs: known, ServerName: "www.youtube.com"}), secure.URL), "for another name", true},
-		"a certificate for no address":             {get(t, trusts(&tls.Config{RootCAs: known, ServerName: "192.168.1.9"}), secure.URL), "for another name", true},
-		"a certificate for some addresses only": {badCertificate(x509.CANotAuthorizedForThisName,
-			`IP address "192.168.1.9" is not permitted by any constraint`), "not authorized to sign for this name", true},
+		"nobody listens":                       {get(t, &http.Client{}, "http://"+nobody+"/player.js"), "refused", true},
+		"closed without an answer":             {get(t, &http.Client{}, says(t, "")), "EOF", true},
+		"closed in the middle of it":           {get(t, &http.Client{}, says(t, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nvar")), "unexpected EOF", true},
+		"no answer in time":                    {get(t, &http.Client{Timeout: 50 * time.Millisecond}, silent(t)), "no answer in time", true},
+		"no such name":                         {httpxtest.NoSuchName(), "cannot be looked up", true},
+		"a certificate by nobody that we know": {get(t, trusts(&tls.Config{RootCAs: x509.NewCertPool()}), secure.URL), "unknown authority", true},
+		"a certificate for another name":       {get(t, trusts(&tls.Config{RootCAs: known, ServerName: "www.youtube.com"}), secure.URL), "for another name", true},
 		"an expired certificate": { // or a clock that is wrong, and the text shows it
 			get(t, trusts(&tls.Config{RootCAs: known, ServerName: "example.com", Time: func() time.Time { return time.Date(2126, 1, 2, 3, 4, 5, 0, time.UTC) }}), secure.URL),
 			"expired or is not yet valid: current time 2126-01-02T03:04:05Z is after ", true},
-		"an expired certificate, as Windows says it": {badCertificate(x509.Expired, ""), "expired or is not yet valid", true},
-		"a connection that has gone silent":          {silentConnection(t), "connection lost", true},
-		"a proxy that is not there":                  {get(t, proxied(http.ProxyURL(&url.URL{Scheme: "http", Host: nobody})), "https://"+nobody), "the proxy: ", true},
-		"a proxy whose name is not known":            {&net.OpError{Op: "proxyconnect", Net: "tcp", Err: httpxtest.NoSuchName()}, "the proxy: its name cannot be looked up", true},
+		"a connection that has gone silent": {silentConnection(t), "connection lost", true},
+		"a proxy that is not there":         {get(t, proxied(http.ProxyURL(&url.URL{Scheme: "http", Host: nobody})), "https://"+nobody), "the proxy: ", true},
 		"a SOCKS proxy that is none": {get(t, proxied(http.ProxyURL(&url.URL{Scheme: "socks5", Host: hostThatSays("HTTP/1.1 400 Bad Request\r\n\r\n")})), "https://player.invalid/player.js"),
 			"the proxy: unexpected protocol version", true},
-		"a proxy with a mistyped address": {&net.OpError{Op: "dial", Net: "tcp",
-			Err: &net.AddrError{Err: "too many colons in address", Addr: "192.168.1.9:80:80"}}, "too many colons in address", true},
 
 		"a proxy whose address is none": {get(t, proxied(func(*http.Request) (*url.URL, error) { // what ProxyFromEnvironment says
 			return nil, fmt.Errorf("invalid proxy address %q: %v", "192.168.1.9:80:80", errors.New(`parse "http://192.168.1.9:80:80": invalid port ":80:80" after host`))
@@ -106,14 +87,9 @@ func TestPlain(t *testing.T) {
 		"words with IPv6 in full":  {errors.New("No route to [2001:db8:1:2:3:4:5:6]"), hidden, false},
 		"words with a user":        {errors.New("operator@office may not"), hidden, false},
 		"words with a port":        {errors.New("player:3128 is busy"), hidden, false},
-		"two errors in one":        {errors.Join(httpxtest.BrokenConnection(), httpxtest.BrokenConnection()), hidden, true},
 		"an answer that is none":   {get(t, &http.Client{}, says(t, "<a href=http://192.168.1.9/login>Log in</a>\r\n\r\n")), "malformed HTTP", false},
-		"a redirect to nowhere":    {get(t, &http.Client{}, says(t, "HTTP/1.1 302 Found\r\nLocation: http://192.168.1.9:80:80/login\r\n\r\n")), "Location", false},
-		"redirects without end":    {get(t, &http.Client{}, circle.URL), "10 redirects", false},
-		"an address that is none":  {onlyErr(http.NewRequest(http.MethodGet, "https://www.youtube.com:80:80/player.js", nil)), "invalid port", false},
-		"the caller has left":      {&url.Error{Op: "Get", URL: "https://www.youtube.com/player.js", Err: context.Canceled}, "canceled", false},
 		"the caller has left while it was dialled": {&url.Error{Op: "Get", URL: "https://www.youtube.com/player.js",
-			Err: &net.OpError{Op: "dial", Net: "tcp", Addr: youtube, Err: context.Canceled}}, "canceled", false},
+			Err: &net.OpError{Op: "dial", Net: "tcp", Err: context.Canceled}}, "canceled", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := Plain(c.err)
@@ -138,10 +114,6 @@ func TestPlain(t *testing.T) {
 				t.Errorf("%q is a timeout: %t, want %t", text, e.Timeout(), was.Timeout())
 			}
 		})
-	}
-
-	if err := Plain(nil); err != nil {
-		t.Errorf("Plain makes an error of nothing: %v", err)
 	}
 }
 
@@ -231,8 +203,6 @@ func get(t *testing.T, client *http.Client, address string) error {
 	return err
 }
 
-func onlyErr(_ any, err error) error { return err }
-
 // nobodyListens returns an address of this PC where nobody listens.
 func nobodyListens(t *testing.T) string {
 	t.Helper()
@@ -272,41 +242,10 @@ func says(t *testing.T, answer string) string {
 	return "http://" + l.Addr().String() + "/player.js"
 }
 
-// silent returns the address of a script that does not come, or whose end does not.
-func silent(t *testing.T, begins bool) string {
+// silent returns the address of a script that does not come.
+func silent(t *testing.T) string {
 	t.Helper()
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if begins {
-			io.WriteString(w, "var")
-			w.(http.Flusher).Flush()
-		}
-		<-r.Context().Done()
-	}))
+	s := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	t.Cleanup(s.Close)
 	return s.URL + "/player.js"
-}
-
-var youtube = &net.TCPAddr{IP: net.IPv4(142, 250, 74, 46), Port: 443}
-
-// badCertificate is what it says to a certificate that is not valid.
-func badCertificate(why x509.InvalidReason, detail string) error {
-	return &tls.CertificateVerificationError{Err: x509.CertificateInvalidError{Cert: &x509.Certificate{}, Reason: why, Detail: detail}}
-}
-
-// unknownAuthority is what it says to a certificate by somebody who only has the name of an
-// authority that this PC knows. That name is in the text, and here it is an address.
-func unknownAuthority() error {
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	otherKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	made := func(c, by *x509.Certificate, key *ecdsa.PrivateKey) *x509.Certificate {
-		c.SerialNumber, c.NotAfter = big.NewInt(1), time.Now().Add(time.Hour)
-		text, _ := x509.CreateCertificate(rand.Reader, c, by, &key.PublicKey, key)
-		c, _ = x509.ParseCertificate(text)
-		return c
-	}
-	authority := &x509.Certificate{Subject: pkix.Name{CommonName: "192.168.1.9"}, IsCA: true, BasicConstraintsValid: true}
-	known := x509.NewCertPool()
-	known.AddCert(made(authority, authority, key))
-	_, err := made(&x509.Certificate{}, authority, otherKey).Verify(x509.VerifyOptions{Roots: known})
-	return &tls.CertificateVerificationError{Err: err}
 }

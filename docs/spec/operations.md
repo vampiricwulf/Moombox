@@ -1152,5 +1152,5 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 **Event Types**
 
-- `sidecar_down` and `sidecar_restored`: `TestHelperAlertMessages`, `TestHelperAlertIsSentOnce`, `TestHelperAlertsOneAfterTheOther` (`cmd/moombox/helper_alerts_test.go`); over a restart: `TestHelperAlertsOpenAcrossARestart` (`cmd/moombox/open_alerts_test.go`).
+- `sidecar_down` and `sidecar_restored`: `TestHelperAlertMessages`, `TestHelperAlertsOneAfterTheOther` (`cmd/moombox/helper_alerts_test.go`); over a restart: `TestHelperAlertsOpenAcrossARestart` (`cmd/moombox/open_alerts_test.go`).
 - `live_edge` on every fall: `TestLiveEdgeStartIsRecordedAndNotifiedOnEveryFall`, `TestLiveEdgeFallInALaterPartIsNotALateStart` (`internal/worker/live_edge_test.go`).

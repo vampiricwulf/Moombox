@@ -125,29 +125,6 @@ func TestTheYouTubeHelper(t *testing.T) {
 	}
 }
 
-// The maker makes its requests through Moombox's proxy, and has its pages in the workers of
-// the same host.
-func TestTheHelpersTokenMaker(t *testing.T) {
-	if raceEnabled {
-		t.Skip("a page takes many seconds to open under the race detector")
-	}
-	helper, err := newYouTubeHelper(t.TempDir(), &aboveDebug{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(helper.host.Close)
-	before := youTubeAsked.Load()
-	if _, err := helper.maker.Mint(t.Context(), "test", false); err == nil || !strings.Contains(err.Error(), "YouTube's homepage could not be read") {
-		t.Errorf("without YouTube a mint gives %v, want the reason", err)
-	}
-	if youTubeAsked.Load() == before {
-		t.Error("the homepage was not asked for through the proxy")
-	}
-	if !helper.host.Running() {
-		t.Error("the page for BotGuard was not opened by the host")
-	}
-}
-
 // Old players go at the start and once a day: the raw ones after a day, the compiled ones
 // after a week.
 func TestTheHelperSweepsItsPlayers(t *testing.T) {

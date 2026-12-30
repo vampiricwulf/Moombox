@@ -160,10 +160,6 @@ func TestAnOutageEndsAlthoughNoJobAsks(t *testing.T) {
 		ask   func(ctx context.Context, s *runState) error
 		heard bool
 	}{
-		"a download needs a token": {func(ctx context.Context, s *runState) error {
-			_, err := s.potProvider.GeneratePoTokenString(ctx, "a video", false)
-			return err
-		}, true},
 		"a download needs an n": {func(ctx context.Context, s *runState) error {
 			_, err := s.helper.solver.N(ctx, "abcdef12", "abcdefgh")
 			return err

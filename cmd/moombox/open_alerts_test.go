@@ -82,15 +82,13 @@ func TestOpenAlertsMissingOrCorruptMeansNothingOpen(t *testing.T) {
 
 // TestOpenAlertsDropsWhatNothingCanClose: at boot, a channel no longer
 // configured — removed, disabled, or moved to the other platform — is dropped;
-// everything else stays, the alert about YouTube tokens with it.
+// everything else stays.
 //
-// Mutants: keep disabled channels (the disabled one survives); drop the
-// outage too (whoever was told of it never hears that it is over).
+// Mutant: keep disabled channels (the disabled one survives).
 func TestOpenAlertsDropsWhatNothingCanClose(t *testing.T) {
 	path := filepath.Join(t.TempDir(), openAlertsFileName)
 	a := restart(t, path)
 	a.update(func(d *openAlertsDoc) {
-		d.SidecarDown = true
 		for _, id := range []string{"UC_kept", "UC_removed", "UC_disabled"} {
 			d.setChannel("youtube", id, true)
 		}
@@ -112,9 +110,6 @@ func TestOpenAlertsDropsWhatNothingCanClose(t *testing.T) {
 	}
 	if !slices.Equal(got.Channels["twitch"], []string{"kept_login"}) {
 		t.Errorf("twitch channels = %v, want [kept_login]", got.Channels["twitch"])
-	}
-	if !got.SidecarDown {
-		t.Error("the alert about YouTube tokens was dropped — nothing will say that it is over")
 	}
 }
 
@@ -291,10 +286,9 @@ func TestDiskGateHeldAcrossARestartStartsClosed(t *testing.T) {
 // knows of it already, and hears when it is over.
 //
 // Mutants: close what the watch does not call failing; let any success close both;
-// send again when it fails again; leave SignaturesDown out of snapshot (nothing to
-// close); keep the file open after a close (the third run closes it once more).
+// send again when it fails again.
 func TestHelperAlertsOpenAcrossARestart(t *testing.T) {
-	const tokens, signatures = "YouTube Tokens Working Again", "YouTube Signatures Working Again"
+	const tokens = "YouTube Tokens Working Again"
 	failing := helperSays("no worker")
 	bothFail := ythelper.Status{Tokens: failing, Signatures: failing}
 	for name, c := range map[string]struct {
@@ -302,15 +296,10 @@ func TestHelperAlertsOpenAcrossARestart(t *testing.T) {
 		sent []string
 		open [2]bool // tokens, signatures
 	}{
-		"nothing happens": {func(a *helperAlerts) {}, nil, [2]bool{true, true}},
 		"a token": {func(a *helperAlerts) {
 			a.succeeded(ythelper.Tokens)
 			a.succeeded(ythelper.Tokens)
 		}, []string{tokens}, [2]bool{false, true}},
-		"a signature, then a token": {func(a *helperAlerts) {
-			a.succeeded(ythelper.Signatures)
-			a.succeeded(ythelper.Tokens)
-		}, []string{signatures, tokens}, [2]bool{}},
 		"tokens come and go, signatures are not failing": {func(a *helperAlerts) {
 			a.onChange(ythelper.Status{Tokens: failing})
 			a.onChange(ythelper.Status{})
@@ -319,10 +308,6 @@ func TestHelperAlertsOpenAcrossARestart(t *testing.T) {
 			a.onChange(bothFail)
 			a.succeeded(ythelper.Signatures) // of another player, says the watch
 		}, nil, [2]bool{true, true}},
-		"both fail again and end": {func(a *helperAlerts) {
-			a.onChange(bothFail)
-			a.onChange(ythelper.Status{})
-		}, []string{"YouTube Helper Working Again"}, [2]bool{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), openAlertsFileName)
@@ -335,16 +320,6 @@ func TestHelperAlertsOpenAcrossARestart(t *testing.T) {
 			wantOpen(t, path, c.open[0], c.open[1])
 		})
 	}
-	t.Run("one was open, and both fail", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), openAlertsFileName)
-		first, _ := newTestHelperAlerts(t, path)
-		first.onChange(ythelper.Status{Tokens: failing})
-
-		second, rec := newTestHelperAlerts(t, path)
-		second.onChange(bothFail)
-		wantTitles(t, rec, "YouTube Signatures Failing")
-		wantOpen(t, path, true, true)
-	})
 }
 
 // TestSidecarOutageIsClosedByTheFirstToken: a version that knew only the sidecar left

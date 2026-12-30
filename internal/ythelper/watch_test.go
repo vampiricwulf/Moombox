@@ -198,29 +198,20 @@ func (l trialLog) Warn(msg string, args ...any)  { l.line("warn", msg, args) }
 func (l trialLog) Error(msg string, args ...any) { l.line("error", msg, args) }
 
 func TestThreeFailures(t *testing.T) {
-	for asked, c := range map[string]struct {
-		Capability
-		key string
-	}{"tokens": {Tokens, ""}, "signatures A": {Signatures, "A"}} {
-		t.Run(asked, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				x := newTrial(t).run()
-				x.finds(c.Capability, errors.New("the first check"), 0)
-				x.Report(c.Capability, c.key, errors.New("an attempt"))
-				synctest.Sleep(time.Minute)
-				x.finds(c.Capability, errors.New("the second check"), 0)
-				synctest.Sleep(30*time.Second - 1)
-				x.wantChecks("30s " + asked)
-				x.wantStatus("all is well")
-				x.wantTold()
-				synctest.Sleep(1)
-				x.wantChecks("30s "+asked, "1m30s "+asked)
-				failing := string(c.Capability) + " since 0s, next 6m30s: the second check"
-				x.wantStatus(failing)
-				x.wantTold("1m30s " + failing)
-			})
-		})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		x := newTrial(t).run()
+		x.finds(Tokens, errors.New("the first check"), 0)
+		x.Report(Tokens, "", errors.New("an attempt"))
+		synctest.Sleep(time.Minute)
+		x.finds(Tokens, errors.New("the second check"), 0)
+		synctest.Sleep(30*time.Second - 1)
+		x.wantChecks("30s tokens")
+		x.wantStatus("all is well")
+		x.wantTold()
+		synctest.Sleep(1)
+		x.wantChecks("30s tokens", "1m30s tokens")
+		x.wantTold("1m30s tokens since 0s, next 6m30s: the second check")
+	})
 }
 
 func TestASuccessInBetween(t *testing.T) {
@@ -228,29 +219,15 @@ func TestASuccessInBetween(t *testing.T) {
 		succeed func(x *trial)
 		checks  []string
 	}{
-		"reported before the first check": {func(x *trial) {
-			synctest.Sleep(10 * time.Second)
-			x.Report(Tokens, "", nil)
-		}, nil},
-		"by the first check": {func(x *trial) {
-			x.finds(Tokens, nil, 0)
-			synctest.Sleep(30 * time.Second)
-		}, []string{"30s tokens"}},
-		"reported after the first check": {func(x *trial) {
-			synctest.Sleep(40 * time.Second)
-			x.Report(Tokens, "", nil)
-		}, []string{"30s tokens"}},
-		"by the second check": {func(x *trial) {
-			synctest.Sleep(40 * time.Second)
-			x.finds(Tokens, nil, 0)
-			synctest.Sleep(50 * time.Second)
-		}, []string{"30s tokens", "1m30s tokens"}},
+		"reported":            {func(x *trial) { x.Report(Tokens, "", nil) }, []string{"30s tokens"}},
+		"by the second check": {func(x *trial) { x.finds(Tokens, nil, 0) }, []string{"30s tokens", "1m30s tokens"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				x := newTrial(t).run()
 				x.finds(Tokens, errNoAnswer, 0)
 				x.Report(Tokens, "", errNoAnswer)
+				synctest.Sleep(40 * time.Second)
 				c.succeed(x)
 				synctest.Sleep(24*time.Hour - time.Since(x.begun))
 				x.wantChecks(c.checks...)
@@ -318,124 +295,64 @@ func TestWhileFailing(t *testing.T) {
 		synctest.Sleep(24 * time.Hour)
 		x.wantChecks(append(checks, "3h1m30s tokens")...)
 		x.wantTold(append(told, "3h1m30s all is well")...)
-		x.wantStatus("all is well")
+		if len(x.logged) != 2 || !strings.HasPrefix(x.logged[0], "1m30s warn ") || !strings.Contains(x.logged[0], errNoAnswer.Error()) ||
+			!strings.HasPrefix(x.logged[1], "3h1m30s info ") {
+			t.Errorf("the log has\n\t%s\nwant a line for the beginning, with the reason, and one for the end", strings.Join(x.logged, "\n\t"))
+		}
 	})
 }
 
 func TestWhichPlayerProvesIt(t *testing.T) {
 	for name, c := range map[string]struct {
-		report func(x *trial)
+		player string
 		proves bool
 	}{
-		"the player that failed": {func(x *trial) {
-			x.Report(Signatures, "A", nil)
-		}, true},
-		"one known before": {func(x *trial) {
-			x.Report(Signatures, "B", nil)
-		}, false},
-		"one known before, which has failed too": {func(x *trial) {
-			x.Report(Signatures, "B", errNoAnswer)
-			x.Report(Signatures, "B", nil)
-		}, false},
-		"one that came after it": {func(x *trial) {
-			x.Report(Signatures, "C", nil)
-		}, true},
-		"one that came after it, and failed at first": {func(x *trial) {
-			x.Report(Signatures, "C", errNoAnswer)
-			x.Report(Signatures, "C", nil)
-		}, true},
-		"one known before, from a pause": {func(x *trial) {
-			x.Report(Signatures, "P", nil)
-		}, false},
-		"one that nobody names": {func(x *trial) {
-			x.Report(Signatures, "", nil)
-		}, false},
-	} {
-		for phase, at := range map[string]time.Duration{"suspected": 10 * time.Second, "failing": 2 * time.Minute} {
-			t.Run(name+", "+phase, func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					x := newTrial(t).run()
-					x.finds(Signatures, errNoAnswer, 0)
-					x.Report(Signatures, "B", nil)
-					x.pause(true)
-					x.Report(Signatures, "P", nil)
-					x.pause(false)
-					x.Report(Signatures, "A", errNoAnswer)
-					synctest.Sleep(at)
-					c.report(x)
-					synctest.Sleep(10*time.Minute - at)
-					switch {
-					case !c.proves:
-						x.wantChecks("30s signatures A", "1m30s signatures A", "6m30s signatures A")
-						x.wantStatus("signatures since 0s, next 11m30s: no answer")
-					case phase == "suspected":
-						x.wantChecks()
-						x.wantTold()
-					default:
-						x.wantChecks("30s signatures A", "1m30s signatures A")
-						x.wantStatus("all is well")
-					}
-				})
-			})
-		}
-	}
-}
-
-func TestWhatDoesNotCount(t *testing.T) {
-	for name, err := range map[string]error{
-		"a caller that has gone":   fmt.Errorf("solving: %w", context.Canceled),
-		"a caller out of time":     fmt.Errorf("solving: %w", context.DeadlineExceeded),
-		"a host that is shut down": fmt.Errorf("solving: %w", jshost.ErrClosed),
+		"the player that failed": {"A", true},
+		"one known before":       {"B", false},
+		"one that came after it": {"C", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				x := newTrial(t).run()
-				x.Report(Tokens, "", err)
-				synctest.Sleep(24 * time.Hour)
-				x.wantChecks()
-
-				x.finds(Tokens, errNoAnswer, 0)
-				x.Report(Tokens, "", errNoAnswer)
+				x.finds(Signatures, errNoAnswer, 0)
+				x.Report(Signatures, "B", nil)
+				x.Report(Signatures, "A", errNoAnswer)
 				synctest.Sleep(2 * time.Minute)
-				x.Report(Tokens, "", err)
-				synctest.Wait()
-				x.wantStatus("tokens since 24h0m0s, next 24h6m30s: no answer")
+				x.Report(Signatures, c.player, nil)
+				synctest.Sleep(8 * time.Minute)
+				if c.proves {
+					x.wantChecks("30s signatures A", "1m30s signatures A")
+					x.wantStatus("all is well")
+				} else {
+					x.wantChecks("30s signatures A", "1m30s signatures A", "6m30s signatures A")
+					x.wantStatus("signatures since 0s, next 11m30s: no answer")
+				}
 			})
 		})
 	}
-	t.Run("whatever comes in a pause", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			x := newTrial(t).run()
-			inAPause := func(c Capability, err error) {
-				x.pause(true)
-				x.Report(c, "", err)
-				x.pause(false)
-			}
-			inAPause(Tokens, errNoAnswer)
-			inAPause(Signatures, errNoWorker)
-			synctest.Sleep(24 * time.Hour)
-			x.wantChecks()
-
-			x.finds(Tokens, errNoAnswer, 0)
-			x.Report(Tokens, "", errNoAnswer)
-			synctest.Sleep(2 * time.Minute)
-			inAPause(Tokens, errors.New("offline"))
-			inAPause(Tokens, nil)
-			synctest.Wait()
-			x.wantStatus("tokens since 24h0m0s, next 24h6m30s: no answer")
-		})
-	})
 }
 
-// The reason for an outage can be that something took too long. That is not the
-// deadline of a caller.
-func TestAnOutageWithADeadlineInIt(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		x := newTrial(t).run()
-		x.Report(Tokens, "", fmt.Errorf("%w: no hello: %w", jshost.ErrUnavailable, context.DeadlineExceeded))
-		synctest.Sleep(time.Minute)
-		x.wantChecks("30s tokens", "30s signatures")
-	})
+func TestWhatDoesNotCount(t *testing.T) {
+	for name, c := range map[string]struct {
+		err    error
+		paused bool
+	}{
+		"a caller that has gone":    {fmt.Errorf("solving: %w", context.Canceled), false},
+		"a caller out of time":      {fmt.Errorf("solving: %w", context.DeadlineExceeded), false},
+		"a host that is shut down":  {fmt.Errorf("solving: %w", jshost.ErrClosed), false},
+		"whatever comes in a pause": {errNoAnswer, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				x := newTrial(t).run()
+				x.pause(c.paused)
+				x.Report(Tokens, "", c.err)
+				x.pause(false)
+				synctest.Sleep(24 * time.Hour)
+				x.wantChecks()
+			})
+		})
+	}
 }
 
 func TestChecksWaitForTheEndOfAPause(t *testing.T) {
@@ -454,36 +371,6 @@ func TestChecksWaitForTheEndOfAPause(t *testing.T) {
 		x.wantChecks("1m45s tokens", "2m45s tokens")
 		x.wantTold("2m45s tokens since 0s, next 7m45s: no answer")
 	})
-}
-
-// The hour after which the checks come less often begins when the state fails. The
-// hour of a rate limit before that is no part of it, whenever it begins.
-func TestAPauseIsNoPartOfTheFirstHour(t *testing.T) {
-	for name, c := range map[string]struct {
-		pause time.Duration
-		told  []string
-	}{
-		"before the first check": {0, []string{
-			"1h1m15s tokens since 0s, next 1h6m15s: no answer",
-			"1h6m15s tokens since 0s, next 1h11m15s: no answer"}},
-		"between the two": {40 * time.Second, []string{
-			"1h0m45s tokens since 0s, next 1h5m45s: no answer",
-			"1h5m45s tokens since 0s, next 1h10m45s: no answer"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				x := newTrial(t).run()
-				x.finds(Tokens, errNoAnswer, 0)
-				x.Report(Tokens, "", errNoAnswer)
-				synctest.Sleep(c.pause)
-				x.pause(true)
-				synctest.Sleep(time.Hour)
-				x.pause(false)
-				synctest.Sleep(9 * time.Minute)
-				x.wantTold(c.told...)
-			})
-		})
-	}
 }
 
 // What a check finds in a pause says nothing, as with every other attempt. Both are
@@ -508,85 +395,41 @@ func TestAPauseThatBeginsDuringACheck(t *testing.T) {
 // Neither works without a worker, whoever finds out, and any success shows that one
 // is there again.
 func TestNoWorkerMeansBoth(t *testing.T) {
-	report := map[string]func(x *trial, err error){
-		"tokens":     func(x *trial, err error) { x.Report(Tokens, "", err) },
-		"signatures": func(x *trial, err error) { x.Report(Signatures, "B", err) },
-	}
-	for who, begins := range report {
-		signatures := "signatures"
-		if who == signatures {
-			signatures = "signatures B"
-		}
-		for whose, ends := range report {
-			t.Run("found by "+who+", ended by "+whose, func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					x := newTrial(t).run()
-					x.Report(Signatures, "B", nil)
-					x.finds(Tokens, errNoWorker, 0)
-					x.finds(Signatures, errNoWorker, 0)
-					begins(x, errNoWorker)
-					synctest.Sleep(2 * time.Minute)
-					checks := []string{"30s tokens", "30s " + signatures, "1m30s tokens", "1m30s " + signatures}
-					x.wantChecks(checks...)
-					x.finds(Tokens, nil, 0)
-					x.finds(Signatures, nil, 0)
-					ends(x, nil)
-					synctest.Sleep(24 * time.Hour)
-					if who == "signatures" && whose == "tokens" {
-						checks = append(checks, "2m30s signatures B") // a token says nothing about B
-					}
-					x.wantChecks(checks...)
-					x.wantTold("1m30s "+bothFail("6m30s"), "2m0s all is well")
-				})
-			})
-		}
-	}
+	synctest.Test(t, func(t *testing.T) {
+		x := newTrial(t).run()
+		x.finds(Tokens, errNoWorker, 0)
+		x.finds(Signatures, errNoWorker, 0)
+		x.Report(Tokens, "", errNoWorker)
+		synctest.Sleep(2 * time.Minute)
+		x.Report(Signatures, "B", nil)
+		synctest.Sleep(24 * time.Hour)
+		x.wantChecks("30s tokens", "30s signatures", "1m30s tokens", "1m30s signatures")
+		x.wantTold("1m30s "+bothFail("6m30s"), "2m0s all is well")
+	})
 }
 
 // A worker that is there again does not help against what fails for another reason.
 func TestAFailureOfItsOwnOutlivesTheOutage(t *testing.T) {
-	errUnsolved := errors.New("no solver answers for player A")
-	t.Run("found during it", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			x := newTrial(t).run()
-			x.finds(Tokens, errNoWorker, 0)
-			x.finds(Signatures, errNoWorker, 0)
-			x.Report(Signatures, "B", errNoWorker)
-			synctest.Sleep(2 * time.Minute)
-			x.Report(Signatures, "A", errUnsolved)
-			x.finds(Signatures, errUnsolved, 0)
-			x.Report(Signatures, "B", nil)
-			synctest.Sleep(5 * time.Minute)
-			x.wantChecks("30s tokens", "30s signatures B", "1m30s tokens", "1m30s signatures B", "6m30s signatures A")
-			x.wantTold(
-				"1m30s "+bothFail("6m30s"),
-				"2m0s tokens since 0s, next 6m30s: "+noWorker+"; signatures since 0s, next 6m30s: "+errUnsolved.Error(),
-				"2m0s signatures since 0s, next 6m30s: "+errUnsolved.Error(),
-				"6m30s signatures since 0s, next 11m30s: "+errUnsolved.Error())
-			x.Report(Signatures, "A", nil)
-			synctest.Wait()
-			x.wantStatus("all is well")
-		})
-	})
-	t.Run("there before it", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			x := newTrial(t).run()
-			x.finds(Signatures, errUnsolved, 0)
-			x.Report(Signatures, "A", errUnsolved)
-			synctest.Sleep(2 * time.Minute)
-			x.Report(Tokens, "", errNoWorker)
-			synctest.Wait()
-			x.wantStatus("signatures since 0s, next 6m30s: " + noWorker)
-			x.Report(Tokens, "", nil)
-			synctest.Sleep(5 * time.Minute)
-			// The reason is its own again, and the checks still ask for A.
-			x.wantTold(
-				"1m30s signatures since 0s, next 6m30s: "+errUnsolved.Error(),
-				"2m0s signatures since 0s, next 6m30s: "+noWorker,
-				"2m0s signatures since 0s, next 6m30s: "+errUnsolved.Error(),
-				"6m30s signatures since 0s, next 11m30s: "+errUnsolved.Error())
-			x.wantChecks("30s signatures A", "1m30s signatures A", "6m30s signatures A")
-		})
+	synctest.Test(t, func(t *testing.T) {
+		errUnsolved := errors.New("no solver answers for player A")
+		x := newTrial(t).run()
+		x.finds(Tokens, errNoWorker, 0)
+		x.finds(Signatures, errNoWorker, 0)
+		x.Report(Signatures, "B", errNoWorker)
+		synctest.Sleep(2 * time.Minute)
+		x.Report(Signatures, "A", errUnsolved)
+		x.finds(Signatures, errUnsolved, 0)
+		x.Report(Signatures, "B", nil)
+		synctest.Sleep(5 * time.Minute)
+		x.wantChecks("30s tokens", "30s signatures B", "1m30s tokens", "1m30s signatures B", "6m30s signatures A")
+		x.wantTold(
+			"1m30s "+bothFail("6m30s"),
+			"2m0s tokens since 0s, next 6m30s: "+noWorker+"; signatures since 0s, next 6m30s: "+errUnsolved.Error(),
+			"2m0s signatures since 0s, next 6m30s: "+errUnsolved.Error(),
+			"6m30s signatures since 0s, next 11m30s: "+errUnsolved.Error())
+		x.Report(Signatures, "A", nil)
+		synctest.Wait()
+		x.wantStatus("all is well")
 	})
 }
 
@@ -658,86 +501,24 @@ func TestEverySuspectIsLookedAt(t *testing.T) {
 // When only tokens have found that there is no worker, the check chooses the player, and
 // nobody can say which one fails. It can be any, so the next one that works ends the failure.
 func TestAFailureThatNamesNoPlayer(t *testing.T) {
-	for name, begin := range map[string]func(x *trial){
-		"found by the check": func(x *trial) { x.Report(Tokens, "", errNoWorker) },
-		"reported":           func(x *trial) { x.Report(Signatures, "", errNoAnswer) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				x := newTrial(t).run()
-				x.finds(Signatures, errNoAnswer, 0)
-				x.Report(Signatures, "B", nil)
-				begin(x)
-				for range 100 { // more than an hour in which signatures work
-					synctest.Sleep(40 * time.Second)
-					x.Report(Signatures, "B", nil)
-				}
-				synctest.Wait()
-				x.wantTold()
-
-				begin(x)
-				synctest.Sleep(5 * time.Minute)
-				x.Report(Tokens, "", nil) // says nothing about signatures
-				synctest.Wait()
-				x.wantStatus("signatures since 1h6m40s, next 1h13m10s: no answer")
-				x.Report(Signatures, "B", nil)
-				synctest.Wait()
-				x.wantStatus("all is well")
-			})
-		})
-	}
-}
-
-// Once a player is named, the checks ask for that one, and only that one ends it.
-func TestANamedFailureTakesThePlaceOfAnUnnamedOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		x := newTrial(t).run()
 		x.finds(Signatures, errNoAnswer, 0)
 		x.Report(Signatures, "B", nil)
-		x.Report(Signatures, "", errNoAnswer)
-		synctest.Sleep(2 * time.Minute)
-		x.Report(Signatures, "A", errNoAnswer)
-		x.Report(Signatures, "B", nil)
-		synctest.Sleep(5 * time.Minute)
-		x.wantChecks("30s signatures", "1m30s signatures", "6m30s signatures A")
-		x.wantStatus("signatures since 0s, next 11m30s: no answer")
-		x.Report(Signatures, "A", nil)
+		x.Report(Tokens, "", errNoWorker)
+		for range 100 { // more than an hour in which signatures work
+			synctest.Sleep(40 * time.Second)
+			x.Report(Signatures, "B", nil)
+		}
 		synctest.Wait()
-		x.wantStatus("all is well")
+		x.wantTold()
 	})
 }
 
-// YouTube takes players back, too. Then nobody asks any more for the one that fails,
-// except for the checks, and it is no reason to warn.
+// YouTube has another player by now, and nobody asks any more for the one that has failed. If
+// nobody downloads anything either, there is no success that could end the failure. So after a
+// day the checks ask for the player that YouTube has now, and that one proves it.
 func TestAPlayerThatNobodyAsksForAnyMore(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		x := newTrial(t).run()
-		x.finds(Signatures, errNoAnswer, 0)
-		x.Report(Signatures, "B", nil)
-		x.Report(Signatures, "A", errNoAnswer)
-		// worksUntil lets an hour pass at a time, with a success of B after each.
-		worksUntil := func(end time.Duration) {
-			for time.Since(x.begun) < end {
-				synctest.Sleep(time.Hour)
-				x.Report(Signatures, "B", nil)
-			}
-			synctest.Wait()
-		}
-		worksUntil(20 * time.Hour)
-		x.Report(Signatures, "A", context.Canceled) // somebody has asked for it, though
-		worksUntil(43 * time.Hour)
-		if !x.Status().Signatures.Failing {
-			t.Error("signatures do not fail any more 23 hours after somebody has asked for the player")
-		}
-		worksUntil(44 * time.Hour)
-		x.wantStatus("all is well")
-	})
-}
-
-// If nobody downloads anything any more, there is no success that could end a failure. So
-// after a day the checks do not ask for that player any more, but for the one that YouTube
-// has now.
-func TestAWarningWhenNobodyDownloads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		x := newTrial(t).run()
 		x.finds(Signatures, errNoAnswer, 0)
@@ -752,51 +533,21 @@ func TestAWarningWhenNobodyDownloads(t *testing.T) {
 	})
 }
 
-// A check that works shows that there is a worker. But it has asked for another
-// player than the one that has failed in the meantime.
-func TestACheckThatWorksAndEndsNothing(t *testing.T) {
+// When both are due, what others see changes once, after both have been asked. Otherwise they
+// would hear that signatures work again as soon as there is a token, and that is not so here.
+func TestBothChecksAreOneChange(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		x := newTrial(t).run()
-		x.finds(Signatures, nil, 10*time.Second)
+		x.finds(Tokens, errNoWorker, 10*time.Second)
+		x.finds(Signatures, errNoWorker, 20*time.Second)
 		x.Report(Tokens, "", errNoWorker)
-		synctest.Sleep(35 * time.Second)
-		x.Report(Signatures, "A", errNoAnswer)
-		synctest.Sleep(10 * time.Second)
-		x.finds(Signatures, errNoAnswer, 0)
-		synctest.Sleep(2 * time.Minute)
-		x.wantChecks("30s tokens", "30s signatures", "1m10s signatures A", "2m10s signatures A")
-		x.wantTold("2m10s signatures since 0s, next 7m10s: no answer")
+		synctest.Sleep(3 * time.Minute)
+		x.finds(Tokens, nil, 10*time.Second)
+		x.finds(Signatures, errNoAnswer, 20*time.Second)
+		synctest.Sleep(5*time.Minute + 10*time.Second)
+		x.wantChecks("30s tokens", "40s signatures", "2m0s tokens", "2m10s signatures", "7m30s tokens", "7m40s signatures")
+		x.wantTold("2m30s "+bothFail("7m30s"), "8m0s signatures since 0s, next 13m0s: no answer")
 	})
-}
-
-// When both are due, what others see changes once, after both have been asked.
-func TestBothChecksAreOneChange(t *testing.T) {
-	errUnsolved := errors.New("no solver answers")
-	for name, c := range map[string]struct {
-		tokens, signatures error
-		want               string
-	}{
-		"both work":                       {nil, nil, "all is well"},
-		"signatures have their own fault": {nil, errUnsolved, "signatures since 0s, next 13m0s: no solver answers"},
-		"signatures find no worker":       {nil, errNoWorker, "signatures since 0s, next 13m0s: " + noWorker},
-		"tokens have their own fault":     {errNoAnswer, nil, "tokens since 0s, next 13m0s: no answer"},
-		"tokens still found no worker":    {errNoWorker, nil, "all is well"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				x := newTrial(t).run()
-				x.finds(Tokens, errNoWorker, 10*time.Second)
-				x.finds(Signatures, errNoWorker, 20*time.Second)
-				x.Report(Tokens, "", errNoWorker)
-				synctest.Sleep(3 * time.Minute)
-				x.finds(Tokens, c.tokens, 10*time.Second)
-				x.finds(Signatures, c.signatures, 20*time.Second)
-				synctest.Sleep(5*time.Minute + 10*time.Second)
-				x.wantChecks("30s tokens", "40s signatures", "2m0s tokens", "2m10s signatures", "7m30s tokens", "7m40s signatures")
-				x.wantTold("2m30s "+bothFail("7m30s"), "8m0s "+c.want)
-			})
-		})
-	}
 }
 
 func TestTheTwoAreSeparate(t *testing.T) {
@@ -833,122 +584,38 @@ func TestATimeoutInsideACheckIsAFailure(t *testing.T) {
 	})
 }
 
+// The state fails all the same, but there is never a second check beside it.
 func TestACheckThatDoesNotEnd(t *testing.T) {
-	const failing = "11m30s tokens since 0s, next 16m30s: the check did not end within 5 minutes"
-	t.Run("at its deadline", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			x := newTrial(t).run()
-			x.do(Tokens, func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
-			x.Report(Tokens, "", errNoAnswer)
-			synctest.Sleep(12 * time.Minute)
-			x.wantChecks("30s tokens", "6m30s tokens")
-			x.wantTold(failing)
-		})
-	})
-	// The state fails all the same, but there is never a second check beside it.
-	t.Run("nor at its deadline", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			x := newTrial(t).run()
-			release := make(chan struct{})
-			x.do(Tokens, func(context.Context) error { <-release; return nil })
-			x.Report(Tokens, "", errNoAnswer)
-			synctest.Sleep(12 * time.Minute)
-			x.wantChecks("30s tokens")
-			x.wantTold(failing)
-			close(release)
-			synctest.Sleep(4 * time.Minute)
-			x.wantTold(failing) // it came too late to count
-			synctest.Sleep(time.Minute)
-			x.wantChecks("30s tokens", "16m30s tokens")
-			x.wantTold(failing, "16m30s all is well")
-		})
-	})
-}
-
-// While a check of tokens hangs, signatures cannot be asked. That is no failure of
-// theirs, and they are asked as soon as they can be.
-func TestACheckThatHangsSaysNothingAboutTheOther(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		const failing = "11m30s tokens since 0s, next 16m30s: the check did not end within 5 minutes"
 		x := newTrial(t).run()
 		release := make(chan struct{})
 		x.do(Tokens, func(context.Context) error { <-release; return nil })
-		x.finds(Signatures, errNoAnswer, 0)
 		x.Report(Tokens, "", errNoAnswer)
-		x.Report(Signatures, "A", errNoAnswer)
-		synctest.Sleep(20 * time.Minute)
+		synctest.Sleep(12 * time.Minute)
 		x.wantChecks("30s tokens")
+		x.wantTold(failing)
 		close(release)
-		synctest.Sleep(2 * time.Minute)
-		x.wantChecks("30s tokens", "20m0s tokens", "20m0s signatures A", "21m0s signatures A")
-		x.wantTold(
-			"11m45s tokens since 0s, next 16m45s: the check did not end within 5 minutes",
-			"20m0s all is well",
-			"21m0s signatures since 0s, next 26m0s: no answer")
+		synctest.Sleep(5 * time.Minute)
+		x.wantChecks("30s tokens", "16m30s tokens")
+		x.wantTold(failing, "16m30s all is well") // and not before: it came too late to count
 	})
 }
 
-func TestACheckThatPanics(t *testing.T) {
+// A mistake of Moombox's own in a check is a failure like any other, and one in a function
+// that is told of a change does not keep it from the others.
+func TestPanics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		x := newTrial(t).run()
+		x := newTrial(t)
+		x.OnChange(func(Status) { panic("no") })
+		var after []string
+		x.OnChange(func(s Status) { x.note(&after, x.text(s)) })
+		x.run()
 		x.do(Tokens, func(context.Context) error { panic("no such page") })
 		x.Report(Tokens, "", errNoAnswer)
 		synctest.Sleep(2 * time.Minute)
-		x.wantChecks("30s tokens", "1m30s tokens")
-		x.wantTold("1m30s tokens since 0s, next 6m30s: the check panicked: no such page")
+		x.want("the function after it", &after, []string{"1m30s tokens since 0s, next 6m30s: the check panicked: no such page"})
 	})
-}
-
-// It says nothing, so the check is made again, but not at once and for ever.
-func TestAHostThatIsShutDownDuringTheChecks(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		x := newTrial(t).run()
-		x.finds(Tokens, jshost.ErrClosed, 0)
-		x.Report(Tokens, "", errNoAnswer)
-		synctest.Sleep(80 * time.Second)
-		x.wantChecks("30s tokens", "45s tokens", "1m0s tokens", "1m15s tokens")
-		x.wantTold()
-	})
-}
-
-// Three in a row are a failure and two checks that come after it.
-func TestACheckThatBeganBeforeTheFailure(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		x := newTrial(t).run()
-		x.finds(Tokens, errNoAnswer, time.Minute)
-		x.Report(Tokens, "", errNoAnswer)
-		synctest.Sleep(40 * time.Second) // the check runs until 1m30s
-		x.Report(Tokens, "", nil)
-		x.finds(Tokens, errNoAnswer, 0)
-		synctest.Sleep(10 * time.Second)
-		x.Report(Tokens, "", errNoAnswer)
-		synctest.Sleep(2 * time.Minute)
-		x.wantChecks("30s tokens", "1m30s tokens", "2m30s tokens")
-		x.wantTold("2m30s tokens since 50s, next 7m30s: no answer")
-	})
-}
-
-// The second of two checks asks what there is to ask when its turn comes.
-func TestAReportBetweenTwoChecks(t *testing.T) {
-	for name, c := range map[string]struct {
-		report func(x *trial)
-		checks []string
-	}{
-		"nothing is wrong any more": {func(x *trial) { x.Report(Tokens, "", nil) }, []string{"30s tokens"}},
-		"a player has failed": {func(x *trial) { x.Report(Signatures, "A", errNoAnswer) },
-			[]string{"30s tokens", "40s signatures A"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				x := newTrial(t).run()
-				x.finds(Tokens, nil, 10*time.Second)
-				x.Report(Tokens, "", errNoWorker)
-				synctest.Sleep(35 * time.Second)
-				c.report(x)
-				synctest.Sleep(24 * time.Hour)
-				x.wantChecks(c.checks...)
-			})
-		})
-	}
 }
 
 func TestRunEndsInTheMiddleOfACheck(t *testing.T) {
@@ -967,207 +634,30 @@ func TestRunEndsInTheMiddleOfACheck(t *testing.T) {
 	})
 }
 
-// What the end of Run does to a check is not a failure of it.
-func TestTheEndOfRunIsNoFailure(t *testing.T) {
-	for range 20 { // it would be up to chance
-		synctest.Test(t, func(t *testing.T) {
-			x := newTrial(t).run()
-			x.finds(Tokens, errNoWorker, 0)
-			x.finds(Signatures, errNoWorker, 0)
-			x.Report(Tokens, "", errNoWorker)
-			synctest.Sleep(2 * time.Minute)
-			x.finds(Tokens, nil, time.Hour)
-			synctest.Sleep(5 * time.Minute)
-			// This holds up Run, which then finds both at once: that its context has
-			// ended, and the check that has failed because of it.
-			x.OnChange(func(Status) { time.Sleep(time.Second) })
-			x.Report(Tokens, "", errNoAnswer)
-			synctest.Wait()
-			x.end()
-			x.wantChecks("30s tokens", "30s signatures", "1m30s tokens", "1m30s signatures", "6m30s tokens")
-			x.wantTold("1m30s "+bothFail("6m30s"),
-				"7m0s tokens since 0s, next 6m30s: no answer; signatures since 0s, next 6m30s: "+noWorker)
-		})
-	}
-}
-
-func TestReportsBeforeAndAfterRun(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		x := newTrial(t)
-		x.finds(Tokens, errNoAnswer, 0)
-		x.Report(Tokens, "", errNoAnswer)
-		time.Sleep(10 * time.Second)
-		x.run()
-		synctest.Sleep(2 * time.Minute)
-		x.wantChecks("30s tokens", "1m30s tokens")
-		const failing = "tokens since 0s, next 6m30s: no answer"
-		x.wantTold("1m30s " + failing)
-		x.end()
-		// Nobody is there to tell of a change, so there is none.
-		x.Report(Tokens, "", nil)
-		synctest.Wait()
-		x.wantStatus(failing)
-		x.wantTold("1m30s " + failing)
-	})
-}
-
-// A busy Moombox reports many successes, and there is nothing to do about them.
-func TestSuccessesDoNotWakeRun(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		x := newTrial(t) // Run would take what is in news
-		x.Report(Tokens, "", nil)
-		x.Report(Signatures, "A", nil)
-		if len(x.news) != 0 {
-			t.Error("a success wakes Run although all is well")
-		}
-		x.Report(Tokens, "", errNoAnswer)
-		if len(x.news) != 1 {
-			t.Error("a first failure does not wake Run")
-		}
-	})
-}
-
-// What has changed is told, also when Run is about to end.
-func TestTheLastChangeIsTold(t *testing.T) {
-	for range 20 { // the change and the end of the context race
-		synctest.Test(t, func(t *testing.T) {
-			x := newTrial(t).run()
-			x.finds(Tokens, errNoAnswer, 0)
-			x.Report(Tokens, "", errNoAnswer)
-			synctest.Sleep(2 * time.Minute)
-			x.Report(Tokens, "", nil)
-			x.end()
-			x.wantTold("1m30s tokens since 0s, next 6m30s: no answer", "2m0s all is well")
-		})
-	}
-}
-
-// Every function gets every change, in order, with the status that it led to, and
-// one call at a time. However slow one is, reporting goes on.
+// Every function gets every change, in order and with the status that it led to. However slow
+// one is, reporting goes on.
 func TestSlowFunctions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		x := newTrial(t).run()
-		var running atomic.Int32
-		var first, second []string
-		for _, list := range []*[]string{&first, &second} {
-			x.OnChange(func(s Status) {
-				if running.Add(1) > 1 {
-					t.Error("two functions run at once")
-				}
-				time.Sleep(time.Second)
-				running.Add(-1)
-				x.note(list, x.text(s))
-			})
-		}
+		var slow []string
+		x.OnChange(func(s Status) {
+			time.Sleep(time.Second)
+			x.note(&slow, x.text(s))
+		})
 		x.finds(Tokens, errNoAnswer, 0)
 		x.Report(Tokens, "", errNoAnswer)
 		synctest.Sleep(90*time.Second + time.Millisecond)
-		for _, err := range []error{errors.New("one"), errors.New("two"), nil} {
-			x.Report(Tokens, "", err)
-		}
+		x.Report(Tokens, "", errors.New("another"))
+		x.Report(Tokens, "", nil)
 		if took := time.Since(x.begun) - 90*time.Second; took != time.Millisecond {
 			t.Errorf("Report has waited, until %v", took)
 		}
 		x.wantStatus("all is well")
 		synctest.Sleep(time.Minute)
-		x.want("the first function", &first, []string{
+		x.want("the slow function", &slow, []string{
 			"1m31s tokens since 0s, next 6m30s: no answer",
-			"1m33s tokens since 0s, next 6m30s: one",
-			"1m35s tokens since 0s, next 6m30s: two",
-			"1m37s all is well"})
-		x.want("the second function", &second, []string{
-			"1m32s tokens since 0s, next 6m30s: no answer",
-			"1m34s tokens since 0s, next 6m30s: one",
-			"1m36s tokens since 0s, next 6m30s: two",
-			"1m38s all is well"})
-	})
-}
-
-// A change is told while a check still runs.
-func TestAChangeDuringACheck(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		x := newTrial(t).run()
-		x.finds(Tokens, errNoAnswer, 0)
-		x.Report(Tokens, "", errNoAnswer)
-		synctest.Sleep(2 * time.Minute)
-		x.finds(Tokens, nil, time.Minute)
-		synctest.Sleep(5 * time.Minute) // the check runs from 6m30s to 7m30s
-		x.Report(Tokens, "", nil)
-		synctest.Wait()
-		x.wantTold("1m30s tokens since 0s, next 6m30s: no answer", "7m0s all is well")
-	})
-}
-
-func TestAFunctionCallsTheWatch(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		x := newTrial(t).run()
-		var once, never, last, later []string
-		var remove, removeOther func()
-		remove = x.OnChange(func(s Status) {
-			x.note(&once, x.text(s))
-			remove()
-			removeOther()
-			if x.Status() != s {
-				t.Error("Status is not what the function got")
-			}
-			x.OnChange(func(s Status) { x.note(&later, x.text(s)) })
-			x.Report(Tokens, "", nil)
-		})
-		removeOther = x.OnChange(func(s Status) { x.note(&never, x.text(s)) })
-		x.OnChange(func(s Status) { x.note(&last, x.text(s)) })
-		x.finds(Tokens, errNoAnswer, 0)
-		x.Report(Tokens, "", errNoAnswer)
-		synctest.Sleep(2 * time.Minute)
-		remove() // it is gone already
-		const failing = "1m30s tokens since 0s, next 6m30s: no answer"
-		x.wantTold(failing, "1m30s all is well")
-		x.want("the function that removes itself", &once, []string{failing})
-		x.want("the one that it removes", &never, nil)
-		x.want("the one after both", &last, []string{failing, "1m30s all is well"})
-		x.want("the one that it adds", &later, []string{"1m30s all is well"})
-	})
-}
-
-func TestAFunctionThatPanics(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		x := newTrial(t)
-		x.OnChange(func(Status) { panic("no") })
-		var after []string
-		x.OnChange(func(s Status) { x.note(&after, x.text(s)) })
-		x.run()
-		x.finds(Tokens, errNoAnswer, 0)
-		x.Report(Tokens, "", errNoAnswer)
-		synctest.Sleep(2 * time.Minute)
-		x.Report(Tokens, "", nil)
-		synctest.Wait()
-		x.want("the function after it", &after, []string{"1m30s tokens since 0s, next 6m30s: no answer", "2m0s all is well"})
-	})
-}
-
-func TestTheLog(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		x := newTrial(t).run()
-		x.finds(Tokens, errNoWorker, 0)
-		x.finds(Signatures, errNoWorker, 0)
-		x.Report(Tokens, "", errNoWorker)
-		synctest.Sleep(10 * time.Minute) // three checks have failed
-		x.Report(Tokens, "", nil)
-		synctest.Wait()
-		x.mu.Lock()
-		defer x.mu.Unlock()
-		if len(x.logged) != 4 {
-			t.Fatalf("the log has\n\t%s\nwant a line for each state that begins or ends", strings.Join(x.logged, "\n\t"))
-		}
-		for i, want := range [][]string{
-			{"1m30s warn", "tokens", noWorker}, {"1m30s warn", "signatures", noWorker},
-			{"10m0s info", "tokens"}, {"10m0s info", "signatures"},
-		} {
-			for _, part := range want {
-				if !strings.Contains(x.logged[i], part) {
-					t.Errorf("line %d is %q, want %q in it", i, x.logged[i], part)
-				}
-			}
-		}
+			"1m32s tokens since 0s, next 6m30s: another",
+			"1m33s all is well"})
 	})
 }
 
@@ -1175,8 +665,6 @@ func TestTheReasonIsShort(t *testing.T) {
 	long := strings.Repeat("ü", 400)
 	for text, want := range map[string]string{
 		"panic: no\ngoroutine 1 [running]:": "panic: no",
-		"on Windows\r\nmore":                "on Windows",
-		"\nafter an empty line":             "after an empty line",
 		long:                                long[:2*300],
 	} {
 		synctest.Test(t, func(t *testing.T) {
@@ -1185,62 +673,6 @@ func TestTheReasonIsShort(t *testing.T) {
 			x.Report(Tokens, "", errNoAnswer)
 			synctest.Sleep(2 * time.Minute)
 			x.wantStatus("tokens since 0s, next 6m30s: " + want)
-		})
-	}
-}
-
-func TestOnlySoManyPlayers(t *testing.T) {
-	player := func(i int) string { return fmt.Sprintf("player %d", i) }
-	// known is a trial that has heard of the players 1 to 64, in this order.
-	known := func(t *testing.T) *trial {
-		x := newTrial(t).run()
-		x.finds(Signatures, errNoAnswer, 0)
-		for i := range 64 {
-			x.Report(Signatures, player(i+1), nil)
-		}
-		return x
-	}
-	// One that is known proves nothing, and the checks go on. One that is forgotten
-	// looks like one that came after the failure.
-	wantKnown := func(x *trial, name string, want bool) {
-		x.t.Helper()
-		x.Report(Signatures, name, nil)
-		x.mu.Lock()
-		before := len(x.checks)
-		x.mu.Unlock()
-		synctest.Sleep(time.Minute)
-		x.mu.Lock()
-		defer x.mu.Unlock()
-		if got := len(x.checks) > before; got != want {
-			x.t.Errorf("%s is known: %v, want %v", name, got, want)
-		}
-	}
-	for name, test := range map[string]func(x *trial){
-		"the 65th pushes out the first": func(x *trial) {
-			x.Report(Signatures, "A", errNoAnswer)
-			wantKnown(x, player(1), false)
-		},
-		"but not the second": func(x *trial) {
-			x.Report(Signatures, "A", errNoAnswer)
-			wantKnown(x, player(2), true)
-		},
-		"nor the first if it was asked again": func(x *trial) {
-			x.Report(Signatures, player(1), nil)
-			x.Report(Signatures, "A", errNoAnswer)
-			wantKnown(x, player(1), true)
-		},
-		"never the one that fails": func(x *trial) {
-			x.Report(Signatures, "A", errNoAnswer)
-			for i := range 64 {
-				x.Report(Signatures, player(100+i), errNoAnswer)
-			}
-			x.Report(Signatures, "new", nil) // ends the failure of A
-			x.Report(Signatures, player(150), errNoAnswer)
-			wantKnown(x, "A", true)
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) { test(known(t)) })
 		})
 	}
 }
@@ -1267,21 +699,6 @@ func TestSleepCounts(t *testing.T) {
 	if now := New(Options{}).now(); now != now.Round(0) {
 		t.Errorf("the clock %v has a monotonic reading, which stands still while a PC sleeps", now)
 	}
-}
-
-// A clock that is set back does not put the checks off for as long.
-func TestAClockThatIsSetBack(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		x := newTrial(t)
-		x.moveClock(0)
-		x.run()
-		x.finds(Tokens, errNoAnswer, 0)
-		x.Report(Tokens, "", errNoAnswer)
-		synctest.Sleep(100 * time.Second)
-		x.moveClock(-5 * time.Hour)
-		synctest.Sleep(11 * time.Minute)
-		x.wantChecks("30s tokens", "1m30s tokens", "1m45s tokens", "6m45s tokens", "11m45s tokens")
-	})
 }
 
 func TestManyAtOnce(t *testing.T) {

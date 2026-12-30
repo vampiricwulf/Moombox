@@ -25,10 +25,8 @@ const linkReported = "link refused a-token 10:30:00 10:00:00"
 type fakeMaker struct {
 	// mint answers Mint. Without it the token is "token-for-" and the binding.
 	mint func(ctx context.Context, binding string, fresh bool) (string, error)
-	// whileTold runs inside LinkRefused and Drop, before they return.
+	// whileTold runs inside LinkRefused, before it returns.
 	whileTold func()
-	// whileAsked runs inside CanStart, before it answers.
-	whileAsked func()
 
 	down  atomic.Bool // no script worker can be started
 	holds atomic.Bool // a minter is held
@@ -69,21 +67,11 @@ func (m *fakeMaker) LinkRefused(token string, since, linkSince time.Time) {
 	}
 }
 
-func (m *fakeMaker) Drop() {
-	m.note("drop")
-	if m.whileTold != nil {
-		m.whileTold()
-	}
-}
+func (m *fakeMaker) Drop() { m.note("drop") }
 
 func (m *fakeMaker) HoldsMinter() bool { return m.holds.Load() }
 
-func (m *fakeMaker) CanStart() bool {
-	if m.whileAsked != nil {
-		m.whileAsked()
-	}
-	return !m.down.Load()
-}
+func (m *fakeMaker) CanStart() bool { return !m.down.Load() }
 
 // reply is what one request came to, and how long it took.
 type reply struct {

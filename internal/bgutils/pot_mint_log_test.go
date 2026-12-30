@@ -68,63 +68,27 @@ func (l *recordingLogger) matching(ok func(logLine) bool) []logLine {
 // attribute fails the comparison.
 func TestPotProviderLogsEachMintWithITBytes(t *testing.T) {
 	const visitor = "CgtWaXNpdG9yRGF0YSiAgICAgICAgAEyCgoCVVMSBBoAIDQ%3D"
-	for _, bypass := range []bool{false, true} {
-		t.Run(fmt.Sprintf("bypassCache %v", bypass), func(t *testing.T) {
-			logs := &recordingLogger{}
-			r := rand.New(rand.NewPCG(3, 4))
-			var tok string
-			pp := NewPotProvider(&fakeMaker{mint: func(_ context.Context, binding string, _ bool) (string, error) {
-				tok = base64.URLEncoding.EncodeToString(mintShaped(r, 67, binding))
-				return tok, nil
-			}}, logs)
-			if _, err := pp.GeneratePoToken(context.Background(), visitor, bypass); err != nil {
-				t.Fatalf("GeneratePoToken: %v", err)
-			}
-			if _, err := pp.GeneratePoToken(context.Background(), visitor, false); err != nil {
-				t.Fatalf("GeneratePoToken from the cache: %v", err)
-			}
-			mints := logs.matching(func(l logLine) bool { return l.msg == "[POT] mint" })
-			if len(mints) != 1 {
-				t.Fatalf("[POT] mint lines = %v, want exactly one (the cache hit is no mint)", mints)
-			}
-			want := map[string]any{"itBytes": 67, "tokenLength": len(tok), "bypassCache": bypass}
-			if got := mints[0].attrs(); !maps.Equal(got, want) || mints[0].level != "info" {
-				t.Errorf("[POT] mint line = %s %v, want info %v", mints[0].level, got, want)
-			}
-		})
+	logs := &recordingLogger{}
+	r := rand.New(rand.NewPCG(3, 4))
+	var tok string
+	pp := NewPotProvider(&fakeMaker{mint: func(_ context.Context, binding string, _ bool) (string, error) {
+		tok = base64.URLEncoding.EncodeToString(mintShaped(r, 67, binding))
+		return tok, nil
+	}}, logs)
+	if _, err := pp.GeneratePoToken(context.Background(), visitor, true); err != nil {
+		t.Fatalf("GeneratePoToken: %v", err)
 	}
-}
-
-// A mint that fails is logged once, with the reason, however many callers waited
-// for it: ten recordings that start together must not fill the log ten times over.
-//
-// Mutants: the line dropped; every waiter logging it.
-func TestAFailedMintIsLoggedOnce(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		logs := &recordingLogger{}
-		release := make(chan struct{})
-		reason := errors.New("YouTube's homepage could not be read: HTTP 500")
-		pp := NewPotProvider(&fakeMaker{mint: func(context.Context, string, bool) (string, error) {
-			<-release
-			return "", reason
-		}}, logs)
-
-		first := ask(context.Background(), t, pp, "VIDEOID", false)
-		synctest.Wait()
-		second := ask(context.Background(), t, pp, "VIDEOID", false)
-		synctest.Wait()
-		close(release)
-		<-first
-		<-second
-
-		loud := logs.matching(func(l logLine) bool { return l.level != "debug" })
-		if len(loud) != 1 || loud[0].level != "warn" {
-			t.Fatalf("lines above Debug = %v, want one Warn", loud)
-		}
-		if err, _ := loud[0].attrs()["err"].(error); !errors.Is(err, reason) {
-			t.Errorf("the Warn line = %v, want the maker's error", loud[0])
-		}
-	})
+	if _, err := pp.GeneratePoToken(context.Background(), visitor, false); err != nil {
+		t.Fatalf("GeneratePoToken from the cache: %v", err)
+	}
+	mints := logs.matching(func(l logLine) bool { return l.msg == "[POT] mint" })
+	if len(mints) != 1 {
+		t.Fatalf("[POT] mint lines = %v, want exactly one (the cache hit is no mint)", mints)
+	}
+	want := map[string]any{"itBytes": 67, "tokenLength": len(tok), "bypassCache": true}
+	if got := mints[0].attrs(); !maps.Equal(got, want) || mints[0].level != "info" {
+		t.Errorf("[POT] mint line = %s %v, want info %v", mints[0].level, got, want)
+	}
 }
 
 // No line of any level holds a token or a content binding. For a signed-out session

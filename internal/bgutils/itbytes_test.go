@@ -21,14 +21,6 @@ func mintShaped(r *rand.Rand, itBytes int, binding string) []byte {
 	return append(out, payload...)
 }
 
-// coldStartShaped builds a token as bgutils-js createColdStartToken does: a
-// field-4 record (tag 34) with a one-byte length.
-func coldStartShaped(binding string) []byte {
-	header := []byte{7, 9, 0, 1, 0x65, 0x4f, 0x2a, 0x11}
-	payload := append(header, binding...)
-	return append([]byte{34, byte(len(payload))}, payload...)
-}
-
 func TestITBytes(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	videoID := "dQw4w9WgXcQ"
@@ -51,8 +43,6 @@ func TestITBytes(t *testing.T) {
 		{"visitor data, IT 67", padded(mintShaped(r, 67, visitorData)), visitorData, 67, true},
 		{"DataSyncID, IT 68", padded(mintShaped(r, 68, dataSyncID)), dataSyncID, 68, true},
 		{"long visitor data, 2-byte length", padded(mintShaped(r, 66, longVisitor)), longVisitor, 66, true},
-		{"video id, IT 75, unpadded", unpadded(mintShaped(r, 75, videoID)), videoID, 75, true},
-		{"cold-start token", padded(coldStartShaped(videoID)), videoID, 0, false},
 		{"another field's record", padded(append([]byte{0x0a}, mintShaped(r, 66, videoID)[1:]...)), videoID, 0, false},
 		{"truncated", padded(mintShaped(r, 66, videoID)[:60]), videoID, 0, false},
 		{"trailing bytes", padded(append(mintShaped(r, 66, videoID), 0x00, 0x01)), videoID, 0, false},

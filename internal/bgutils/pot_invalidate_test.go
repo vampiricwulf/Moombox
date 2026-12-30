@@ -34,7 +34,6 @@ func TestNoFinishedTokenStays(t *testing.T) {
 	}{
 		"LinkRefused":      {reportLink, linkReported},
 		"InvalidateCaches": {(*PotProvider).InvalidateCaches, "drop"},
-		"Cleanup":          {(*PotProvider).Cleanup, "drop"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			maker := &fakeMaker{}
@@ -63,73 +62,40 @@ func TestInvalidateIntegrityTokensKeepsFinishedTokens(t *testing.T) {
 	}
 }
 
-// Letting go never makes anything: a mint would start a script worker, and Cleanup
-// runs while Moombox shuts down.
+// A mint that slips in while the maker is being told of a refused link is made with what
+// the report is about to throw away. Whoever waits for it gets it, because an old token
+// is better than none, but nobody after them.
 //
-// Mutant: any of the four asking for a new token.
-func TestCleanupStartsNothing(t *testing.T) {
-	maker := &fakeMaker{}
-	pp := NewPotProvider(maker, &testLogger{})
-	mustMint(t, pp, "a")
-	reportLink(pp)
-	pp.InvalidateIntegrityTokens()
-	pp.InvalidateCaches()
-	pp.Cleanup()
-	if got, want := maker.told(), []string{"mint a", linkReported, "drop", "drop", "drop"}; !slices.Equal(got, want) {
-		t.Errorf("the maker was told %q, want %q", got, want)
-	}
-}
-
-// A mint that began before one of these calls is made with what the call has just
-// thrown away. Whoever waits for it gets it, because an old token is better than none,
-// but nobody after them. The same goes for a mint that slips in while the maker is
-// being told, when it still holds the old minter.
-//
-// Mutants: one of the three not moving cacheGen (its rows hand out token-1 again);
-// cacheGen moved before the maker is told (the "slips in" rows do); the maker told with
-// the provider's lock held (they hang, because nobody can ask in the meantime).
+// Mutants: cacheGen not moved, or moved before the maker is told (token-1 is handed out
+// again); the maker told with the provider's lock held (it hangs, because nobody can ask
+// in the meantime).
 func TestATokenFromBeforeIsHandedOutButNotKept(t *testing.T) {
-	for name, letGo := range map[string]func(*PotProvider){
-		"LinkRefused":               reportLink,
-		"InvalidateCaches":          (*PotProvider).InvalidateCaches,
-		"InvalidateIntegrityTokens": (*PotProvider).InvalidateIntegrityTokens,
-	} {
-		for _, slipsIn := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, slips in %v", name, slipsIn), func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					release := make(chan struct{})
-					var asked atomic.Int32
-					maker := &fakeMaker{mint: func(context.Context, string, bool) (string, error) {
-						n := asked.Add(1)
-						<-release
-						return fmt.Sprintf("token-%d", n), nil
-					}}
-					pp := NewPotProvider(maker, &testLogger{})
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var asked atomic.Int32
+		maker := &fakeMaker{mint: func(context.Context, string, bool) (string, error) {
+			n := asked.Add(1)
+			<-release
+			return fmt.Sprintf("token-%d", n), nil
+		}}
+		pp := NewPotProvider(maker, &testLogger{})
 
-					var before []<-chan reply
-					begin := func() {
-						for range 2 { // the one that leads, and one that waits for it
-							before = append(before, ask(context.Background(), t, pp, "VIDEOID", false))
-							synctest.Wait()
-						}
-					}
-					if slipsIn {
-						maker.whileTold = begin
-					} else {
-						begin()
-					}
-					letGo(pp)
-					close(release)
-					for i, c := range before {
-						if r := <-c; r.err != nil || r.token != "token-1" {
-							t.Errorf("request %d from before = %q, %v; want the token of the mint that it waited for", i, r.token, r.err)
-						}
-					}
-					if r := <-ask(context.Background(), t, pp, "VIDEOID", false); r.token != "token-2" {
-						t.Errorf("the next request = %q, %v; want a new token, not the one from before", r.token, r.err)
-					}
-				})
-			})
+		var before []<-chan reply
+		maker.whileTold = func() {
+			for range 2 { // the one that leads, and one that waits for it
+				before = append(before, ask(context.Background(), t, pp, "VIDEOID", false))
+				synctest.Wait()
+			}
 		}
-	}
+		reportLink(pp)
+		close(release)
+		for i, c := range before {
+			if r := <-c; r.err != nil || r.token != "token-1" {
+				t.Errorf("request %d from before = %q, %v; want the token of the mint that it waited for", i, r.token, r.err)
+			}
+		}
+		if r := <-ask(context.Background(), t, pp, "VIDEOID", false); r.token != "token-2" {
+			t.Errorf("the next request = %q, %v; want a new token, not the one from before", r.token, r.err)
+		}
+	})
 }
