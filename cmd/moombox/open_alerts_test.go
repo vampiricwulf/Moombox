@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vampiricwulf/Moombox/internal/bgutils/sidecar"
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/notifications"
 	"github.com/vampiricwulf/Moombox/internal/notifications/notificationtest"
@@ -83,7 +82,7 @@ func TestOpenAlertsMissingOrCorruptMeansNothingOpen(t *testing.T) {
 
 // TestOpenAlertsDropsWhatNothingCanClose: at boot, a channel no longer
 // configured — removed, disabled, or moved to the other platform — is dropped;
-// everything else stays, the sidecar's outage with it.
+// everything else stays, the alert about YouTube tokens with it.
 //
 // Mutants: keep disabled channels (the disabled one survives); drop the
 // outage too (whoever was told of it never hears that it is over).
@@ -115,7 +114,7 @@ func TestOpenAlertsDropsWhatNothingCanClose(t *testing.T) {
 		t.Errorf("twitch channels = %v, want [kept_login]", got.Channels["twitch"])
 	}
 	if !got.SidecarDown {
-		t.Error("the sidecar outage was dropped — nothing will say that it is over")
+		t.Error("the alert about YouTube tokens was dropped — nothing will say that it is over")
 	}
 }
 
@@ -282,44 +281,6 @@ func TestDiskGateHeldAcrossARestartStartsClosed(t *testing.T) {
 	}
 	if !restart(t, path).snapshot().DiskGateHeld {
 		t.Error("the hold restored from the alert was not written back: it would end with the alert, not with the gate's own reopen")
-	}
-}
-
-// TestSidecarOutageOpenAcrossARestartGetsItsClose: "BotGuard Sidecar Down"
-// sent by one process is closed by the next process's first healthy snapshot,
-// and an unhealthy one arms no second alert.
-//
-// Mutants: drop the persist from fireDown (the next process finds nothing to
-// close); drop restoreFrom's seeding (no close, and a second down alert);
-// drop the persist from the restore path (the start after that closes it
-// again).
-func TestSidecarOutageOpenAcrossARestartGetsItsClose(t *testing.T) {
-	path := filepath.Join(t.TempDir(), openAlertsFileName)
-
-	a, rec, clk := newTestSidecarAlerts(t)
-	a.restoreFrom(restart(t, path))
-	a.onHealth(sidecar.Health{Healthy: false, Reason: "spawn failed"})
-	clk.last(t).fire()
-	if got := len(rec.ByEvent("sidecar_down")); got != 1 {
-		t.Fatalf("the first process sent %d sidecar_down, want 1", got)
-	}
-
-	b, rec, clk := newTestSidecarAlerts(t)
-	b.restoreFrom(restart(t, path))
-	b.onHealth(sidecar.Health{Healthy: false, Reason: "still failing"})
-	if len(clk.timers) != 0 {
-		t.Error("an unhealthy snapshot armed a second down alert for an outage already announced")
-	}
-	b.onHealth(sidecar.Health{Healthy: true, Restarts: 2})
-	if got := len(rec.ByEvent("sidecar_restored")); got != 1 {
-		t.Fatalf("sent %d sidecar_restored, want 1 for the outage the previous process announced", got)
-	}
-
-	c, rec, _ := newTestSidecarAlerts(t)
-	c.restoreFrom(restart(t, path))
-	c.onHealth(sidecar.Health{Healthy: true})
-	if got := len(rec.Calls()); got != 0 {
-		t.Errorf("the start after the close sent %d calls, want none", got)
 	}
 }
 

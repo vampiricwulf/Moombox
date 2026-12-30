@@ -24,8 +24,9 @@ const forceExitAfter = worker.StopBudget + 3*time.Second
 // shutdown runs the orderly stop sequence after run()'s main event loop
 // exits (either via Ctrl-C / SIGTERM, TUI quit, or triggerRestart). Order
 // is consumers-first so producers keep firing into live consumers until the
-// consumers drain: monitors → trims → worker → notifications → cookie refresh →
-// PO-token provider → web server → YouTube helper → log/DB unsubscribe → database. A
+// consumers drain: monitors → trims → worker → YouTube checks → notifications →
+// cookie refresh → PO-token provider → web server → YouTube helper → log/DB
+// unsubscribe → database. A
 // force-exit timer (forceExitAfter; consoleEndBudget once Windows is ending
 // the process) closes rate limiters, the database and
 // the logger and exits as a backstop — with exitCodeRestart when a restart is
@@ -173,6 +174,13 @@ func (s *runState) shutdown() bool {
 	if s.keepAwake != nil {
 		stopService("KeepAwake", s.keepAwake.stop)
 	}
+
+	// 2c. The watch over the YouTube helper ends with the run context, so the
+	// end of a script worker (step 6b) is no failure to it. This waits until
+	// it has told what it still had to tell, and then ends its alerts: one
+	// sent after the flush below would not get out, but open-alerts.json would
+	// have it as sent.
+	stopService("YouTubeChecks", s.stopYouTubeChecks)
 
 	// 3. Flush in-flight notifications (may have been fired during worker stop)
 	stopService("Notifications", s.notifyMgr.Wait)

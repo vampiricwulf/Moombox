@@ -40,6 +40,7 @@ type checksTrial struct {
 	homepage string                      // the player that it names; "" if it cannot be read
 	token    func(context.Context) error // what comes of making one; nil: it works
 	fails    map[string]error            // the players that cannot be solved, by their addresses
+	outage   bool                        // no worker can be started
 	pause    bool
 }
 
@@ -48,7 +49,7 @@ type checksTrial struct {
 func inChecksTrial(t *testing.T, test func(t *testing.T, x *checksTrial)) {
 	synctest.Test(t, func(t *testing.T) {
 		x := &checksTrial{begun: time.Now(), homepage: checkedMain, fails: map[string]error{}}
-		x.youtubeChecks = newYouTubeChecks(checksMaker{x}, checksSolver{x}, checksAlerts{x}, x.isPaused, &nopLogger{})
+		x.youtubeChecks = newYouTubeChecks(checksMaker{x: x}, checksSolver{x}, checksAlerts{x}, x.isPaused, &nopLogger{})
 		ctx, cancel := context.WithCancel(context.Background())
 		ended := make(chan struct{})
 		go func() {
@@ -67,7 +68,10 @@ func inChecksTrial(t *testing.T, test func(t *testing.T, x *checksTrial)) {
 }
 
 type (
-	checksMaker  struct{ x *checksTrial }
+	checksMaker struct {
+		youtubeTokenMaker // for what the checks do not use
+		x                 *checksTrial
+	}
 	checksSolver struct{ x *checksTrial }
 	checksAlerts struct{ x *checksTrial }
 )
@@ -97,6 +101,12 @@ func (m checksMaker) PlayerURL(context.Context) (string, error) {
 		return "", errCheckHomepage
 	}
 	return m.x.homepage, nil
+}
+
+func (m checksMaker) CanStart() bool {
+	m.x.mu.Lock()
+	defer m.x.mu.Unlock()
+	return !m.x.outage
 }
 
 // Check takes two seconds.
@@ -207,6 +217,26 @@ func TestWhatDownloadsReport(t *testing.T) {
 	})
 }
 
+// An outage ends when somebody asks for a worker again. But it can begin with a request of
+// which nobody reports how it went, and then no download may have a reason to ask.
+func TestAnOutageThatNobodyReports(t *testing.T) {
+	inChecksTrial(t, func(t *testing.T, x *checksTrial) {
+		x.tellOfOutages(x.ctx)
+		synctest.Sleep(time.Hour + 30*time.Second)
+		x.want(t, "while all is well")
+		x.set(func() {
+			x.outage = true
+			x.token = func(context.Context) error {
+				x.set(func() { x.outage = false })
+				return nil
+			}
+		})
+		synctest.Sleep(time.Hour)
+		x.want(t, "the outage", "1h1m30s token", "1h1m31s tokens work", "1h1m31s homepage",
+			"1h1m31s "+checkedMain, "1h1m33s signatures work")
+	})
+}
+
 func TestTheStartCheck(t *testing.T) {
 	for name, test := range map[string]func(t *testing.T, x *checksTrial){
 		"once, a minute after the start": func(t *testing.T, x *checksTrial) {
@@ -214,13 +244,14 @@ func TestTheStartCheck(t *testing.T) {
 			x.want(t, "the first day", "1m0s token", "1m1s tokens work", "1m1s homepage",
 				"1m1s "+checkedMain, "1m3s "+checkedTCL, "1m5s signatures work")
 		},
-		// An alert that an earlier run has left open can be about either family. So nobody is
-		// told that signatures work when only one does.
-		"one family fails": func(t *testing.T, x *checksTrial) {
-			x.set(func() { x.fails[checkedTCL] = errCheckPlayer })
+		// The other one works, and the watch meets it later. That does not make it a newer player,
+		// for which YouTube has given up the one that fails. An alert that an earlier run has left
+		// open can be about either, so nobody is told that signatures work.
+		"the first family fails": func(t *testing.T, x *checksTrial) {
+			x.set(func() { x.fails[checkedMain] = errCheckPlayer })
 			synctest.Sleep(3 * time.Minute)
 			x.want(t, "the checks", "1m0s token", "1m1s tokens work", "1m1s homepage",
-				"1m1s "+checkedMain, "1m3s "+checkedTCL, "1m35s "+checkedTCL, "2m37s "+checkedTCL)
+				"1m1s "+checkedMain, "1m3s "+checkedTCL, "1m35s "+checkedMain, "2m37s "+checkedMain)
 			x.wantFailing(t, "", errCheckPlayer.Error())
 		},
 		// Nobody hears of signatures then, because nobody knows whether they can be solved.
