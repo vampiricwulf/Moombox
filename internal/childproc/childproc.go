@@ -35,8 +35,8 @@
 //     the old, so the launcher dying still takes everything with it too.
 //   - Anywhere else: nothing; the programs run as exec.Cmd runs them.
 //
-// The tie is best effort, like the sidecar's and the browsers': a program the
-// platform refuses to tie still runs, and the refusal is logged once.
+// The tie is best effort, like the browsers': a program the platform refuses
+// to tie still runs, and the refusal is logged once.
 //
 // It covers the program Moombox started, not what that program starts in
 // turn. An ffmpeg_path that is a wrapper script which execs FFmpeg keeps the

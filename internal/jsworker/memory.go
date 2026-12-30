@@ -18,10 +18,11 @@ const maxGoMemory = 512 << 20
 // maxMemory is how much memory the whole worker may have. Every engine has a limit, but
 // together they may have more than this: 512 MB for ejs, 128 to compile, and 128 for each
 // page and each of four loaded players. And an engine's count is not all that it takes.
-// Between two polls a script that counts its steps can have 367 MB in frames, or nearly
-// its limit in them beside what it has allocated (jsengine: frameRoom). And the allocator
-// still holds memory that a script has freed: an engine of 128 MB was seen to keep the
-// worker at 440 MB that way.
+// Between two polls a script that counts its steps can have 367 MB in frames and its limit
+// in allocations at the same time, on top of the frames that fitted at the last poll
+// (jsengine: frameRoom): one page alone was seen to bring the worker to 803 MB on Windows.
+// And the allocator still holds memory that a script has freed: an engine of 128 MB was
+// seen to keep the worker at 440 MB that way.
 //
 // Real scripts all at once (a page that runs BotGuard, a player prepared by the port and
 // one by ejs, and four loaded ones that solve) were seen to take 360 MB of RAM, and 441 MB

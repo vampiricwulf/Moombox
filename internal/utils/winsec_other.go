@@ -15,12 +15,11 @@ import (
 // already inside a directory keep their existing modes and rely on the
 // untraversable 0700 parent to block other local users.
 //
-// As on Windows it is for a folder that is Moombox's own and nothing else:
-// the sidecar cache under the user cache directory, and a browser profile
-// folder in the call that created it. It is never applied to a folder that
-// already existed and that Moombox did not make (owner ruling, 2026-11-19);
-// the cookie file and config.toml are written 0600, and a folder Moombox has
-// to create for either is created 0700.
+// As on Windows it is for a folder that is Moombox's own and nothing else: a
+// browser profile folder, in the call that created it. It is never applied to
+// a folder that Moombox did not make (owner ruling, 2026-11-19); the cookie
+// file and config.toml are written 0600, and a folder Moombox has to create
+// for either is created 0700.
 func ApplyUserOnlyDACL(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
