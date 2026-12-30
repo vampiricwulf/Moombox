@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -15,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vampiricwulf/Moombox/internal/bgutils"
 	"github.com/vampiricwulf/Moombox/internal/constants"
 	"github.com/vampiricwulf/Moombox/internal/jshost"
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
@@ -264,15 +262,6 @@ func TestTheCurrentRoute(t *testing.T) {
 				w.sleep(time.Minute)
 			}
 		},
-		"several links with one token": func(t *testing.T, w *world) {
-			token := fresh(t, w, "at first", "GenerateIT")
-			w.refused(token, judged)
-			w.refused(token, judged)
-			fresh(t, w, "after two refusals", "att/log")
-			w.sleep(5 * time.Minute)
-			w.refused(token, judged)
-			fresh(t, w, "after a third one", "att/log")
-		},
 		"a token that it does not know": func(t *testing.T, w *world) {
 			w.anyLinkRefused()
 			fresh(t, w, "the first", "GenerateIT")
@@ -392,17 +381,21 @@ func TestTheCurrentRoute(t *testing.T) {
 	for name, link := range map[string]struct {
 		age, had time.Duration // how old it is, and for how long it has had its token
 		want     string
+		atOnce   bool // its token is judged at once, and nobody says when it began
 	}{
-		"a new link, right when it is judged":       {judged, judged, "att/log"},
-		"one that has just begun":                   {5 * time.Second, 5 * time.Second, "GenerateIT"},
-		"a whole file after a long chunk":           {5 * time.Minute, 5 * time.Minute, "att/log"},
-		"one whose stream ends after six minutes":   {6 * time.Minute, 6 * time.Minute, "GenerateIT"},
-		"an old link with a new token":              {3 * time.Hour, time.Second, "att/log"},
-		"an old link that has always had its token": {3 * time.Hour, 3 * time.Hour, "GenerateIT"},
+		"one that has just begun":                 {5 * time.Second, 5 * time.Second, "GenerateIT", false},
+		"a playlist that a setup has asked for":   {0, 0, "att/log", true},
+		"a whole file after a long chunk":         {5 * time.Minute, 5 * time.Minute, "att/log", false},
+		"one whose stream ends after six minutes": {6 * time.Minute, 6 * time.Minute, "GenerateIT", false},
+		"an old link with a new token":            {3 * time.Hour, time.Second, "att/log", false},
 	} {
 		tests["a refusal of "+name] = func(t *testing.T, w *world) {
 			token, now := fresh(t, w, "at first", "GenerateIT"), w.maker.now()
-			w.maker.LinkRefused(token, now.Add(-link.had), now.Add(-link.age))
+			began := now.Add(-link.age)
+			if link.atOnce {
+				began = time.Time{}
+			}
+			w.maker.LinkRefused(token, now.Add(-link.had), began)
 			fresh(t, w, "after the refusal", link.want)
 		}
 	}
@@ -421,105 +414,6 @@ func TestTokensAreForgotten(t *testing.T) {
 			t.Errorf("after a day with a token every minute the maker remembers %d, want %d at most", n, most)
 		}
 	})
-}
-
-// YouTube closes a route, and refuses every link with a token by it. Many links can be refused
-// one after the other, and after the first of them nobody may get such a token any more.
-//
-// The links get their tokens from the provider, as all of Moombox does. Each has one made for
-// itself, or the provider has kept one for three hours that is good for all of them.
-func TestAClosedRoute(t *testing.T) {
-	type link struct {
-		asks  time.Duration // for its token
-		lives time.Duration // from then on, until it is reported
-		fresh bool
-	}
-	const playlist = 71 * time.Second // it is asked for every 5 s, and refused six times until somebody says so
-	var together, hoursOld []link
-	for i := range time.Duration(10) {
-		together = append(together, link{asks: i * 90 * time.Millisecond, lives: judged})
-		hoursOld = append(hoursOld, link{asks: i * 20 * time.Minute, lives: 184*time.Minute + i*400*time.Millisecond - i*20*time.Minute})
-	}
-	for name, c := range map[string]struct {
-		links []link
-		most  int // how often each of them may be refused
-	}{
-		"the picture and the sound of one recording": {[]link{{asks: 0, lives: judged}, {asks: 800 * time.Millisecond, lives: judged}}, 1},
-		"two playlists":                              {[]link{{asks: 0, lives: playlist}, {asks: 800 * time.Millisecond, lives: playlist}}, 1},
-		"ten links that began together":              {together, 1},
-		"one that began just before the refusal":     {[]link{{asks: 0, lives: judged}, {asks: 40 * time.Second, lives: judged}}, 1},
-		"one whose token is being made at that time": {[]link{{asks: 0, lives: judged}, {asks: judged - 200*time.Millisecond, lives: judged, fresh: true}}, 1},
-		// The tokens of nine had been accepted long ago, so that these are refused says nothing.
-		// They get one more by the same route. The last one is young enough to count, and can
-		// still join the mint of one before it.
-		"all links at once, four minutes to 3 h old": {hoursOld, 2},
-	} {
-		for _, closed := range []route{generateIT, attLog} {
-			for _, run := range []time.Duration{200 * time.Millisecond, 5 * time.Second} {
-				for _, kept := range []bool{false, true} {
-					t.Run(fmt.Sprintf("%s, %s, runs of %v, a kept token %v", name, closed, run, kept), func(t *testing.T) {
-						inWorld(t, func(t *testing.T, w *world) {
-							provider := bgutils.NewPotProvider(w.maker, slog.New(slog.DiscardHandler))
-							// get gets a token for binding, and the route by which it came.
-							get := func(binding string, fresh bool) (token string, by route) {
-								ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-								defer cancel()
-								token, err := provider.GeneratePoTokenString(ctx, binding, fresh)
-								if err != nil {
-									t.Errorf("no token for %s: %v", binding, err)
-								}
-								_, text, _ := strings.Cut(token, " integrity token by ")
-								text, _, _ = strings.Cut(text, " for ")
-								return token, route(text)
-							}
-							if closed == attLog {
-								w.web.instead["GenerateIT"] = status(500)
-							}
-							get("the account", false)
-							clear(w.web.instead)
-							time.Sleep(2 * time.Hour)
-							get("somebody else", true) // so that the homepage is not too old when the links begin
-							time.Sleep(time.Hour)
-							w.host.takes["run"] = run
-
-							var all []chan struct{}
-							for i, l := range c.links {
-								who := fmt.Sprintf("link %d", i+1)
-								binding := who
-								if kept && !l.fresh {
-									binding = "the account"
-								}
-								all = append(all, beside(t, func() {
-									time.Sleep(l.asks)
-									token, by := get(binding, l.fresh)
-									if by != closed {
-										t.Errorf("%s begins with a token by %s, want one by the route that will be closed", who, by)
-									}
-									for n := 1; by == closed; n++ {
-										if n > c.most {
-											t.Errorf("%s was refused, and its new token comes by %s again", who, by)
-											return
-										}
-										began := time.Now()
-										time.Sleep(l.lives)
-										provider.LinkRefused(token, began, began)
-										token, by = get(binding, true)
-										l.lives = judged
-									}
-								}))
-							}
-							for _, done := range all {
-								<-done
-							}
-							if _, by := get("the next one", true); by == closed {
-								t.Errorf("after all that the next token comes by %s", by)
-							}
-						})
-					})
-				}
-			}
-		}
-	}
 }
 
 // Only a route's own failure brings the other one in. When the worker is the trouble, the

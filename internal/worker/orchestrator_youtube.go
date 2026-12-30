@@ -1092,6 +1092,12 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 				attachProgress(result)
 				continue
 			}
+			// Not before YouTube's answer above: the stream could have ended, and no
+			// link would follow. Nor after the wait below, which is as long as a
+			// refusal counts (potoken.Maker.LinkRefused). And also when there are no
+			// checks left, or the next job gets the token of the last link.
+			o.reportRefusedLinks(jobCtx, result)
+
 			checks := consecutiveLiveChecks.Add(1)
 			if checks >= maxConsecutiveLiveChecks {
 				o.logger.Warn("YouTube reported live too many times with no segments, forcing end",
@@ -1142,9 +1148,6 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 				curCtx.AudioStartSeq = result.AudioDownloader.CurrentSeq()
 			}
 			stoppedVideoSeq, stoppedAudioSeq := curCtx.VideoStartSeq, curCtx.AudioStartSeq
-			// Not before YouTube's answer above: the stream could have ended, and no
-			// link would follow.
-			o.reportRefusedLinks(jobCtx, result)
 			if switchBack(freshInfo, stoppedVideoSeq, stoppedAudioSeq) {
 				// curCtx is the new part's now: the stopped part's context,
 				// and the forced start on it, are not read again.

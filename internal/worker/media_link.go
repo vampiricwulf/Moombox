@@ -21,22 +21,33 @@ type mediaLink struct {
 	// has. A new token can go on an old URL.
 	token      string
 	tokenSince time.Time
+	// judgedAtOnce says that YouTube looks at the token with the first request already. It
+	// does when a setup asks for its playlist or its manifest. In a download it does so once
+	// the link is about 45 s old.
+	judgedAtOnce bool
 }
 
 // linkHolder has the link of one download. A renewal replaces it as a whole, also while the
 // download asks for something (engine.DownloaderOptions.OnProactiveRefresh).
 type linkHolder struct {
-	mu   sync.Mutex
-	link mediaLink
+	mu    sync.Mutex
+	link  mediaLink
+	began time.Time // since when there has been the first URL
 }
 
-func holdLink(l mediaLink) *linkHolder { return &linkHolder{link: l} }
+// holdLink takes the link that a download is set up with.
+func holdLink(l mediaLink) *linkHolder { return &linkHolder{link: l, began: l.since} }
 
 func (h *linkHolder) get() mediaLink {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.link
 }
+
+// fromSetup reports whether the URL still comes from the response that the download was set up
+// with. Once another one has come in its place, the first must not come back: it ends hours
+// earlier.
+func (h *linkHolder) fromSetup() bool { return h.get().since.Equal(h.began) }
 
 // renew notes what a refresh hands the engine: a new link, or a new token for the one there
 // is. As with the engine, an empty URL or token leaves the present one. That token is new in

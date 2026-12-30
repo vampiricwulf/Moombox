@@ -77,7 +77,9 @@ func (m *Maker) remember(token string, r route) {
 //     Moombox was started.
 //   - The link is at least 30 s old. YouTube looks at the token when the link is about 45 s
 //     old, and from then on with every request. A younger link was refused for something
-//     else, and on an older one a new token is judged at once.
+//     else, and on an older one a new token is judged at once. So is the token of a playlist
+//     or a manifest that a setup asks for, however new that is, and there linkSince is the
+//     zero time, which was long ago.
 //   - The link has had it for 5 minutes at most. After that it had been accepted, and it is
 //     the link or the stream that has come to its end. A refused playlist is reported after
 //     71 to 76 s, and a whole file, whose next chunk is refused, after two minutes on a slow

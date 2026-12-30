@@ -29,6 +29,9 @@ type TokenMaker interface {
 	// LinkRefused says that YouTube has refused a link: the token that it carried,
 	// since when it had that, and linkSince, when the link itself began. What the
 	// last tokens were made from counts as used up, and goes as with Drop.
+	//
+	// linkSince is the zero time if YouTube judges the token of the link at once,
+	// however new that is: with a playlist or a manifest that a setup asks for.
 	LinkRefused(token string, since, linkSince time.Time)
 	Drop()             // the page and its integrity token go, nothing else
 	HoldsMinter() bool // whether the next token needs no new BotGuard run

@@ -411,7 +411,7 @@ func (m *Maker) Drop() {
 // next one. The current route changes if the refusal speaks against it.
 //
 // token is the one that the link carried, since when the link has had it, and linkSince when
-// the link itself began.
+// the link itself began: the zero time if YouTube judges its token at once.
 func (m *Maker) LinkRefused(token string, since, linkSince time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -430,9 +430,9 @@ func (m *Maker) HoldsMinter() bool { return m.held(0) != nil }
 // CanStart reports whether script workers can be started, as the host's CanStart does.
 func (m *Maker) CanStart() bool { return m.host.CanStart() }
 
-// age is how long ago t was, by the clock on the wall. A time that is yet to come counts as
-// long ago: somebody has set the clock back since, and nothing may wait until it has caught
-// up.
+// age is how long ago t was, by the clock on the wall. The zero time counts as long ago. So
+// does a time that is yet to come: somebody has set the clock back since, and nothing may
+// wait until it has caught up.
 func (m *Maker) age(t time.Time) time.Duration {
 	if age := m.now().Sub(t); age >= 0 {
 		return age

@@ -455,7 +455,7 @@ func DownloadManifestlessDash(
 		// DashStreamInfo copy was mutated with the resolved one.
 		if videoInfo.PlayerURL != "" && solver != nil {
 			result.VideoDownloader.OnCipherFailure = func() string {
-				if !refusedVideo() || result.VideoLink.get().url != videoStream.BaseURL {
+				if !refusedVideo() || !result.VideoLink.fromSetup() {
 					return "" // solving the setup's URL again would bring back a link that was renewed
 				}
 				fresh, err := resolveFormatURLByItag(ctx, videoInfo.Formats, videoItagChosen, solver, videoInfo.PlayerURL, job.Logger)
@@ -528,7 +528,7 @@ func DownloadManifestlessDash(
 		})
 		if videoInfo.PlayerURL != "" && solver != nil {
 			result.AudioDownloader.OnCipherFailure = func() string {
-				if !refusedAudio() || result.AudioLink.get().url != audioStream.BaseURL {
+				if !refusedAudio() || !result.AudioLink.fromSetup() {
 					return "" // solving the setup's URL again would bring back a link that was renewed
 				}
 				fresh, err := resolveFormatURLByItag(ctx, videoInfo.Formats, audioItagChosen, solver, videoInfo.PlayerURL, job.Logger)

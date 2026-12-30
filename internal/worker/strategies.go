@@ -383,7 +383,11 @@ func reportRefusedLink(job *JobContext, link mediaLink, potProvider gvsTokenMint
 	}
 	job.Logger.Warn("[POT] YouTube refused a link — no token made before now is handed out again",
 		append(about, "tokenAge", now.Sub(link.tokenSince).Round(time.Second).String())...)
-	potProvider.LinkRefused(link.token, link.tokenSince, link.since)
+	began := link.since
+	if link.judgedAtOnce {
+		began = time.Time{}
+	}
+	potProvider.LinkRefused(link.token, link.tokenSince, began)
 	return true
 }
 
@@ -493,6 +497,10 @@ func minterUsable(m gvsTokenMinter) bool {
 // does not decrypt sig/n — parsing leaves Format.URL raw — so
 // resolveFormatURLByItag still runs cipher resolution afterward exactly as
 // before, just against fresh formats instead of stale ones.
+//
+// Once a renewal has replaced the setup's URL, the cached formats are no fallback
+// any more (linkHolder.fromSetup): what they give ends hours before the current
+// URL, or has ended already. The current URL stays then, with the new token.
 //
 // The whole call (mint + re-fetch + resolve) is bounded by a per-job
 // timeout derived from ctx — see credentialRefreshTimeoutFor. The mint runs
@@ -624,7 +632,7 @@ func refreshGvsCredentials(
 		if job.YT != nil {
 			fresh, err := refreshVideoInfo(job.YT, refreshCtx, job.Job.VideoID)
 			if err != nil {
-				job.Logger.Warn("[POT] credential refresh: player response re-fetch failed; resolving against cached formats",
+				job.Logger.Warn("[POT] credential refresh: player response re-fetch failed; only the setup's formats are left",
 					"jobID", job.Job.ID, "tag", tag, "err", err)
 			} else if fresh != nil {
 				formats = fresh.Formats
@@ -646,7 +654,10 @@ func refreshGvsCredentials(
 			// guards against arming on that (I4 fix).
 			job.Interruption.observe(fresh)
 		}
-		if formatBecameWholeFile(formats, itag) {
+		if waitInfo == videoInfo && !link.fromSetup() {
+			job.Logger.Warn("[POT] credential refresh: the setup's formats are older than the current URL — keeping it",
+				"jobID", job.Job.ID, "tag", tag, "itag", itag)
+		} else if formatBecameWholeFile(formats, itag) {
 			// The itag that was segmented (OTF/live, no contentLength) at
 			// strategy setup has since resolved to a complete-file format —
 			// YouTube finished VOD processing mid-job, which happens exactly
