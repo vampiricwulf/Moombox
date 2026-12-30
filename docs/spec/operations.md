@@ -1029,6 +1029,7 @@ On an ordinary day there is nothing above Debug about it, but for the Info line 
 | `[YouTubeHelper] the program file belongs to another release, so Moombox has to be restarted` | Info | An update has replaced the file (platform-services.md § After an Update). |
 | `[POT] YouTube's homepage loaded`, `[POT] YouTube's homepage could not be read` | Debug | `took`, and why not |
 | `[POT] new integrity token` | Debug | `route`, `lifetime`, the age of the homepage data (`dataAge`), and how long the page, BotGuard and the exchange took |
+| `[POT] the route to new tokens has changed` | Info | From `was` to `now` (platform-services.md § The Two Routes to an Integrity Token). `why` says that YouTube has refused a link with a token by the old one, or why that gives no tokens any more. |
 | `[POT] the page that was held is of no use any more`, `[POT] starting over on a new page` | Debug | `err` says why. The first is ordinary: the worker had left. |
 | `[PotProvider] mint failed` | Warn | A token could not be made. |
 | `[POT] YouTube refused a link …`, `[POT] a link has come to its end …` | Warn, Info | In the log of the job, with the link's age (platform-services.md § After a Refused Link) |

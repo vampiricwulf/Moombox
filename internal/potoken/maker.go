@@ -368,11 +368,15 @@ func (m *Maker) newMinter(ctx context.Context, from *source) (mt *minter, err er
 		"exchange", time.Since(began).Round(time.Millisecond))
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	was := m.route
 	if from.noRoute != nil { // the current route gave none, and this one did
 		m.route = r
 	}
-	return &minter{page, integrityToken, r, m.now(), life, from.gen, run}, nil
+	now := m.route
+	mt = &minter{page, integrityToken, r, m.now(), life, from.gen, run}
+	m.mu.Unlock()
+	m.tellRoute(was, now, from.noRoute)
+	return mt, nil
 }
 
 // openPage opens a page when that of the minter is closed. Two at once would take 60 MB
@@ -415,12 +419,23 @@ func (m *Maker) Drop() {
 // the link itself began: the zero time if YouTube judges its token at once.
 func (m *Maker) LinkRefused(token string, since, linkSince time.Time) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.gen++
 	m.letGo()
 	m.usedUp = true
+	was := m.route
 	if m.speaksAgainstRoute(token, since, linkSince) {
-		m.route = m.route.other()
+		m.route = was.other()
+	}
+	now := m.route
+	m.mu.Unlock()
+	m.tellRoute(was, now, "YouTube refused a link that had a token by it")
+}
+
+// tellRoute puts a change of the current route into the log. When links are refused or no
+// token can be made, that is the first question. why is what spoke against the old one.
+func (m *Maker) tellRoute(was, now route, why any) {
+	if was != now {
+		m.logger.Info("[POT] the route to new tokens has changed", "was", was, "now", now, "why", why)
 	}
 }
 
