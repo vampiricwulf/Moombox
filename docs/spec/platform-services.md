@@ -1688,7 +1688,7 @@ The first three come once for a player. The first two are held back while the ot
 
 - **Cache size**: 150 entries.
 - **Eviction**: The oldest entry is removed when full (insertion order, not LRU).
-- **Good for one body**: An entry holds the SHA-256 of the player body it was read from and is used only while the player cache had that body last (`StsCache.cached`). Otherwise it is read again. A script can be replaced by another Moombox with the same folder, or while a fetch still waits to hear that the old one is current; the entry has no expiry, and a stale timestamp ends in 403s.
+- **Good for one body**: An entry has no expiry, and a stale timestamp ends in 403s. So it goes when the player gets another body (`Players.bodyChanged`), whoever has fetched that, and after a refused link. A timestamp that is just being read from the older body is not kept either (`StsCache.InvalidateKey`).
 - **Shared fetch**: Callers asking for the same uncached player share one fetch (`runInflight`), which runs detached from all of them. A caller whose context ends leaves with its own error; the others still get the answer. Run on the first caller's context, a cancelled first caller handed its cancellation to every waiter, and their player requests went out with no STS.
 
 ---
@@ -1851,7 +1851,7 @@ The epoch also holds across the live→replay flip inside ONE live/upcoming run 
 | Service | Cache Type | TTL | Size Limit | Eviction Strategy | Key |
 |---------|-----------|-----|-----------|-------------------|-----|
 | YouTube Visitor Data | Memory (single value) | 6 h (`visitorDataTTL`) | 1 entry | Overwritten once it has run out; the 403 hooks of a capture clear it (`invalidate403Caches`) | N/A |
-| YouTube STS | Memory map | None; good for one body of the player | 150 entries | Oldest by insertion order | player ID and family |
+| YouTube STS | Memory map | None; goes with the player's script, and after a refused link | 150 entries | Oldest by insertion order | player ID and family |
 | Twitch Emotes | Memory LRU + TTL | 24 h (`emoteCacheTTL`, `internal/twitch/emotes.go`); 5 min (`globalEmoteRetryFloor`) while a provider's last fetch failed | 200 channels | Oldest by insertion order | lowercased channelLogin |
 | Twitch global emote sets | Memory, one entry per provider | 24 h (`emoteCacheTTL`); a failed fetch is retried after 5 min (`globalEmoteRetryFloor`, `internal/twitch/emotes_global.go`) | 3 (BTTV, FFZ, 7TV) | Never; a failed refresh keeps the old set | provider |
 | Player scripts | Disk files, with the learned signature patterns beside them | 24 h (`playerCacheTTL`), revalidated by conditional GET on every fetch | Unbounded | File age check on read; sweep at the start and every 24 h | player ID and family |

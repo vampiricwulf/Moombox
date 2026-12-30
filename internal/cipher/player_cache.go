@@ -613,14 +613,6 @@ func (pc *PlayerCache) swapLastBody(before string, body PlayerBody) bool {
 	return still
 }
 
-// isLastBody reports whether the player under key had the body with this digest
-// here last.
-func (pc *PlayerCache) isLastBody(key, sum string) bool {
-	pc.lastMu.Lock()
-	defer pc.lastMu.Unlock()
-	return sum != "" && pc.lastBody[key] == sum
-}
-
 // playerFetchFailed is the error for a player GET that failed on the way. It
 // names no address, and the client's own limit of 30s does not look like the end
 // of the caller's time in it. But it is a net.Error (httpx.Plain): by that the
