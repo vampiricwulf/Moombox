@@ -473,8 +473,11 @@ func run(configPath string, logLevelOverride string, useTUI bool) bool {
 		}
 		upd.CleanupOldBinary()
 	}
-	// What else an older version has left on the disk goes at the same moment: until now it
-	// could have come back. It is there without an updater, too, as in Docker.
+	// What else an older version has left on the disk goes at the same moment. It is there
+	// without an updater, too, as in Docker. On Windows the older version can still come
+	// back: the launcher rolls back a release that crashes in its first two minutes
+	// (postUpdateFailureWindow). So the stamp goes first (removeUnpackedNode): without it
+	// that version unpacks its files again, whatever a crash has left of them.
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {

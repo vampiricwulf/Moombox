@@ -185,8 +185,8 @@ func shareInstanceLock(cmd *exec.Cmd) {
 // holdInheritedInstanceLock is the child's half of shareInstanceLock: it
 // keeps the descriptor the launcher passed for the rest of this process's
 // life, and marks it close-on-exec first, so nothing the child starts — the
-// sidecar, the browser, an FFmpeg — inherits the lock and holds it past the
-// child. Called at the top of the child, before anything is started. The
+// script worker, the browser, an FFmpeg — inherits the lock and holds it past
+// the child. Called at the top of the child, before anything is started. The
 // variable is dropped from the environment for the same reason; a descriptor
 // that is not a regular file (the variable set by hand, nothing passed) is
 // left alone, since it may be one the runtime opened.

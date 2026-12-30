@@ -13,7 +13,8 @@ import (
 )
 
 // TestGojaRunsInTestsOnly: the program runs scripts in the script worker and nowhere else
-// (owner ruling SW-2). Only goja's parser may be used in it, which is a package of its own.
+// (owner ruling RV-13, as amended). Only goja's parser may be used in it, which is a package
+// of its own.
 //
 // Mutant: this package, or goja itself, imported by a file of the program.
 func TestGojaRunsInTestsOnly(t *testing.T) {

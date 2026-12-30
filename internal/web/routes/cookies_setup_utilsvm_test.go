@@ -17,8 +17,8 @@ import (
 // `if (false && probe.lastError)`; a Contains on "lastRefresh" that survived
 // `lastRefresh: null`. Each was written to fix the previous one.
 //
-// goja is already a direct dependency (it runs BotGuard and the cipher solver),
-// and the copy helpers in utils.js are pure functions over plain objects. So
+// goja is already a direct dependency (its parser reads YouTube's player), and
+// the copy helpers in utils.js are pure functions over plain objects. So
 // they can simply be RUN, against the very asset the binary serves. A mutation
 // that changes what the user reads now fails on what the user reads.
 //

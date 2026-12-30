@@ -401,7 +401,7 @@ func TestRefreshResolvesTheFreshNEachTime(t *testing.T) {
 		err    error
 	}{
 		{"the exception sentinel", sentinelOf, nil},
-		{"a solver error", nil, errors.New("sidecar restarting")},
+		{"a solver error", nil, errors.New("the script worker died")},
 	} {
 		for _, path := range []string{"segmented", "whole-file"} {
 			t.Run(path+"/"+first.name, func(t *testing.T) {
