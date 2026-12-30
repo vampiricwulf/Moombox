@@ -70,6 +70,7 @@ type Maker struct {
 	loading   chan struct{} // closed when the load under way is over; nil if there is none
 	loadBegan time.Time     // the last load
 	loadErr   error         // what the last load failed with; nil if it went well
+	pause     time.Duration // until the next load while there is no data, 0 before one has failed; see loaded
 	captcha   time.Time     // when a load was last answered with one, or with a rate limit
 }
 

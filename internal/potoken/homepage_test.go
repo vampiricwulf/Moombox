@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -425,23 +427,6 @@ func TestAMintThatFailsWithOldData(t *testing.T) {
 // behind the same address.
 func TestHowOftenTheHomepageIsLoaded(t *testing.T) {
 	eachInWorld(t, map[string]func(t *testing.T, w *world){
-		"without any data": func(t *testing.T, w *world) {
-			w.web.instead["homepage"] = status(500)
-			start := time.Now()
-			for time.Since(start) < time.Minute {
-				w.wantNoToken(t, "a mint", false)
-				time.Sleep(time.Second)
-			}
-			if n := w.web.count("homepage"); n != 6 {
-				t.Errorf("%d requests in a minute, want six", n)
-			}
-			if n := len(w.host.did); n != 2*6 { // between the requests it is known without a page
-				t.Errorf("the host was asked for %q, want to open and to close a page for each request", w.host.did)
-			}
-			clear(w.web.instead)
-			time.Sleep(10 * time.Second)
-			w.wantToken(t, "when YouTube answers again", "video", false)
-		},
 		"with data that can serve": func(t *testing.T, w *world) {
 			w.wantToken(t, "the first mint", "video", false)
 			w.sleep(3 * time.Hour)
@@ -470,6 +455,63 @@ func TestHowOftenTheHomepageIsLoaded(t *testing.T) {
 			w.wantPause(t, 10*time.Minute, func() { w.maker.PlayerURL(t.Context()) })
 		},
 	})
+}
+
+// Without any data there is no token, and a stream that begins waits for one. So the next try
+// comes after ten seconds. But if YouTube has answered and it was of no use, it will answer the
+// same the next time, and each request is one more from this address. An outage of the network
+// says nothing of that kind: a token has to come soon after it.
+func TestTheTriesWithoutAnyData(t *testing.T) {
+	for name, c := range map[string]struct {
+		set    func(web *fakeWeb)
+		want   []int // the seconds at which the homepage is asked for
+		outage bool  // which a job sees by the last error
+	}{
+		"a page that is of no use": {func(web *fakeWeb) { web.instead["homepage"] = text("<html>") },
+			[]int{0, 10, 30, 70, 150, 310, 630, 1230, 1830}, false},
+		"the page, but no connection for the script": {func(web *fakeWeb) { web.broken["interpreter"] = httpxtest.BrokenConnection() },
+			[]int{0, 10, 30, 70}, true},
+		"no answer in time": {func(web *fakeWeb) { web.instead["homepage"] = never(false) },
+			[]int{0, 10, 20, 30}, true},
+		"an outage after two answers": {func(web *fakeWeb) {
+			web.instead["homepage"] = status(500)
+			time.AfterFunc(15*time.Second, func() {
+				web.mu.Lock()
+				defer web.mu.Unlock()
+				web.broken["homepage"] = httpxtest.BrokenConnection()
+			})
+		}, []int{0, 10, 30, 50, 70}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inWorld(t, func(t *testing.T, w *world) {
+				c.set(w.web)
+				var got []int
+				var err error
+				start := time.Now()
+				for time.Since(start) < time.Duration(c.want[len(c.want)-1]+5)*time.Second {
+					before, at := w.web.count("homepage"), time.Since(start)
+					err = w.wantNoToken(t, "a mint", false)
+					if w.web.count("homepage") > before {
+						got = append(got, int(at/time.Second))
+					}
+					time.Sleep(time.Until(start.Add(time.Since(start).Truncate(time.Second) + time.Second)))
+				}
+				if !slices.Equal(got, c.want) {
+					t.Errorf("the homepage is asked for after %v s, want %v", got, c.want)
+				}
+				if _, outage := errors.AsType[net.Error](err); outage != c.outage {
+					t.Errorf("a job takes the last error for an outage: %v, want %v: %v", outage, c.outage, err)
+				}
+				if n := len(w.host.did); n != 2*len(got) { // between the requests it is known without a page
+					t.Errorf("the host was asked for %q, want to open and to close a page for each request", w.host.did)
+				}
+				clear(w.web.instead)
+				clear(w.web.broken)
+				time.Sleep(10 * time.Minute)
+				w.wantToken(t, "when all is well", "video", false)
+			})
+		})
+	}
 }
 
 // wantPause checks that the homepage, which was just refused, is not asked for again before
