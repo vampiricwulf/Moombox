@@ -1137,7 +1137,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 **Test Workflow**
 
 - What a session costs: the tests in `tools/session-report/` run the whole tool with a stand-in for Moombox, its helper and FFmpeg. On Windows `TestAReaderFromOutside` does to one what a virus scanner does, and `TestAProgramThatTakesAsMuch` shows that memory which a process asks for is not taken for that.
-- A 403 on demand: `TestForced403IsThe300thServedSegment`, `TestACaptureAtTheEdgeGoesOnAfterForced403` and `TestACaptureThatCatchesUpGetsANewLinkAfterForced403` (`internal/engine/forced403_test.go`), which need the tag as well.
+- A 403 on demand: `TestForced403IsThe300thServedSegment` (`internal/engine/forced403_test.go`), which needs the tag as well.
 
 **Release job steps**
 
