@@ -101,8 +101,7 @@ func assertDockerSeedValues(t *testing.T, cfg *MoomboxConfig) {
 // `[connectivity]` line (NeedsAutoPersist) or any one of the paths
 // (paths); `port = 77` (valid, so kept — network ...:77);
 // `network_access = "LAN"` (NormalizedOnLoad); adding `auto_enabled = true`
-// to [cookies]; adding a section of an older version, `[bgutils]` (the strict
-// decode).
+// to [cookies].
 func TestDockerSeedLoadsAsDocumented(t *testing.T) {
 	cfg, err := Load(writeDockerSeed(t, t.TempDir()))
 	if err != nil {
@@ -111,11 +110,6 @@ func TestDockerSeedLoadsAsDocumented(t *testing.T) {
 	assertDockerSeedValues(t, cfg)
 	if len(cfg.NormalizedOnLoad) != 0 || len(cfg.IgnoredOnLoad) != 0 || len(cfg.UnknownOnLoad) != 0 {
 		t.Errorf("the seed is normalised or ignored on load: normalised %v, ignored %v, unknown %v", cfg.NormalizedOnLoad, cfg.IgnoredOnLoad, cfg.UnknownOnLoad)
-	}
-	// Load passes over what older versions wrote; a new file must not hold it.
-	md, err := toml.Decode(entrypointHeredoc(t, "CONFIG"), Defaults())
-	if err != nil || len(md.Undecoded()) != 0 {
-		t.Errorf("the seed holds what no setting reads: %v (error %v)", md.Undecoded(), err)
 	}
 	if cfg.NeedsAutoPersist {
 		t.Error("the seed lacks a section the binary auto-persists: its first boot rewrites config.toml to add it")

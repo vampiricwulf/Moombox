@@ -174,8 +174,9 @@ Two locations are outside that folder:
 
 - YouTube player scripts that Moombox has prepared are kept in your user cache
   folder: `%LOCALAPPDATA%\Moombox\players` on Windows,
-  `~/.cache/Moombox/players` on Linux (or under `$XDG_CACHE_HOME`). They take a
-  few MB, and those unused for 7 days are deleted.
+  `~/.cache/Moombox/players` on Linux (or under `$XDG_CACHE_HOME`). They take
+  about 10 MB for each player version, so some tens of MB, and those unused for
+  7 days are deleted.
 - The single-instance lock lives in `%LOCALAPPDATA%\moombox` on Windows and
   `~/.local/share/moombox` on Linux. See
   [One instance per user](../reference/cli.md#one-instance-per-user).

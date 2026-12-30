@@ -2,12 +2,8 @@ package worker
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
-	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -26,11 +22,11 @@ import (
 // depends on what the maker holds already: without YouTube's homepage it is that one, and with
 // it, for two hours, it is the exchange for an integrity token, for which there are two routes.
 // An answer that is a refusal is no outage.
+//
+// Which failures are a broken connection is TestPlain's question, in package httpx. This one
+// is whether the maker hands that on, from each of its requests.
 func TestWhichFailedMintIsAnOutage(t *testing.T) {
 	type answers = func(r *http.Request) (*http.Response, error)
-	fails := func(err error) answers {
-		return func(*http.Request) (*http.Response, error) { return nil, err }
-	}
 	says := func(status int, body io.Reader) answers {
 		return func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: status, Body: io.NopCloser(body)}, nil
@@ -40,14 +36,10 @@ func TestWhichFailedMintIsAnOutage(t *testing.T) {
 		answers answers
 		want    probeReport
 	}{
-		"the name is not known":              {fails(httpxtest.NoSuchName()), reportFailure},
-		"the connection breaks":              {fails(httpxtest.BrokenConnection()), reportFailure},
-		"nobody listens, as Windows says it": {fails(&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("No connection could be made because the target machine actively refused it.")}), reportFailure},
-		"the answer breaks off":              {says(http.StatusOK, iotest.ErrReader(io.ErrUnexpectedEOF)), reportFailure},
-		"another certificate":                {fails(&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}), reportFailure},
-		"no answer at all":                   {func(r *http.Request) (*http.Response, error) { <-r.Context().Done(); return nil, r.Context().Err() }, reportFailure},
-		"too many requests":                  {says(http.StatusTooManyRequests, http.NoBody), reportNone},
-		"an answer without a token":          {says(http.StatusOK, strings.NewReader("[]")), reportNone},
+		"the connection breaks": {func(*http.Request) (*http.Response, error) { return nil, httpxtest.BrokenConnection() }, reportFailure},
+		"the answer breaks off": {says(http.StatusOK, iotest.ErrReader(io.ErrUnexpectedEOF)), reportFailure},
+		"no answer at all":      {func(r *http.Request) (*http.Response, error) { <-r.Context().Done(); return nil, r.Context().Err() }, reportFailure},
+		"too many requests":     {says(http.StatusTooManyRequests, http.NoBody), reportNone},
 	} {
 		for _, held := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, homepage held %t", name, held), func(t *testing.T) {

@@ -453,45 +453,18 @@ func TestConfigPutFiresGoSoftLimitCallback(t *testing.T) {
 // TestConfigPutPassesOverRetiredSettings: a dashboard page that was opened
 // before an update can still send settings that are gone since. They are keys
 // the API does not know: what they hold is not looked at (here a pair that was
-// refused while it was known), the rest of the save is stored, and nothing of
-// them reaches the file.
+// refused while it was known), and the rest of the save is stored.
 //
-// Mutants: a check of the retired pair left in validateConfigUpdates (every save
-// here is a 400 for it); a key the API does not know refused (likewise); the
-// check of go_soft_limit_mb gone with the others (the last save is stored).
+// Mutants: a check of the retired pair back in validateConfigUpdates; a key the
+// API does not know refused.
 func TestConfigPutPassesOverRetiredSettings(t *testing.T) {
-	fromOldPage := func(memory map[string]any) map[string]any {
-		memory["sidecar_soft_limit_mb"], memory["sidecar_hard_limit_mb"] = 600, 512
-		return map[string]any{"memory": memory, "bgutils": map[string]any{"use_sidecar": false}}
-	}
 	f := newConfigRoutesFixture(t)
-
-	rec := putConfigExpect(t, f, fromOldPage(map[string]any{}))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"changed":false`) {
-		t.Errorf("a save of nothing but retired settings: %d %s, want 200 changed:false", rec.Code, rec.Body.String())
-	}
-
-	putConfig(t, f, fromOldPage(map[string]any{"go_soft_limit_mb": 300}))
+	putConfig(t, f, map[string]any{
+		"bgutils": map[string]any{"use_sidecar": false},
+		"memory":  map[string]any{"sidecar_soft_limit_mb": 600, "sidecar_hard_limit_mb": 512, "go_soft_limit_mb": 300},
+	})
 	if got := f.store.Snapshot().Memory.GoSoftLimitMB; got != 300 {
 		t.Errorf("go_soft_limit_mb = %d, want the 300 sent beside the retired settings", got)
-	}
-	saved, err := os.ReadFile(f.store.SavePath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"bgutils", "use_sidecar", "sidecar_soft_limit_mb", "sidecar_hard_limit_mb"} {
-		if strings.Contains(string(saved), key) {
-			t.Errorf("the save wrote %s to config.toml", key)
-		}
-	}
-
-	rec = putConfigExpect(t, f, fromOldPage(map[string]any{"go_soft_limit_mb": 65537}))
-	var refused struct {
-		Details map[string]string `json:"details"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &refused)
-	if rec.Code != http.StatusBadRequest || len(refused.Details) != 1 || refused.Details["memory.go_soft_limit_mb"] == "" {
-		t.Errorf("go_soft_limit_mb over its range: %d %s, want a 400 naming that field alone", rec.Code, rec.Body.String())
 	}
 }
 

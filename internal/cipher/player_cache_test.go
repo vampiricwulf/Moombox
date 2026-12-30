@@ -53,6 +53,16 @@ func TestAPlayerIsFetchedOnceForAll(t *testing.T) {
 	wantQuestions(t, yt, question{url: mainURL})
 }
 
+// linesAbove counts the lines above Debug.
+type linesAbove struct {
+	testLogger
+	n int
+}
+
+func (l *linesAbove) Info(string, ...any)  { l.n++ }
+func (l *linesAbove) Warn(string, ...any)  { l.n++ }
+func (l *linesAbove) Error(string, ...any) { l.n++ }
+
 // The raw players are below the folder that the cache is given. Where that is none, or one
 // that nobody can use, they are in the system's temporary folder, because Moombox has to
 // start all the same.
@@ -67,7 +77,7 @@ func TestWhereTheRawPlayersAre(t *testing.T) {
 	given := filepath.Join(t.TempDir(), "Moombox", "players")
 	type folder struct {
 		name, dir, want string
-		above           int32 // lines above Debug
+		above           int // lines above Debug
 	}
 	folders := []folder{
 		{"a folder", given, given, 0},
@@ -83,13 +93,13 @@ func TestWhereTheRawPlayersAre(t *testing.T) {
 	}
 	for _, c := range folders {
 		t.Run(c.name, func(t *testing.T) {
-			log := &storeLog{}
+			log := &linesAbove{}
 			pc, err := NewPlayerCache(c.dir, log)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := log.above.Load(); got != c.above {
-				t.Errorf("%d lines above Debug, want %d", got, c.above)
+			if log.n != c.above {
+				t.Errorf("%d lines above Debug, want %d", log.n, c.above)
 			}
 			if want := c.want != c.dir; pc.inTemp != want {
 				t.Errorf("it says that the temporary folder is in use: %v, want %v", pc.inTemp, want)

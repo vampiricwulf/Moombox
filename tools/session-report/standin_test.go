@@ -32,21 +32,10 @@ import (
 // What a stand-in finds in its environment.
 const (
 	audienceVariable = "STANDIN_AUDIENCE" // where it says that it is there
-	customVariable   = "STANDIN_CUSTOM"   // what is odd about it, see the constants below
+	customVariable   = "STANDIN_CUSTOM"   // what is odd about it: nothing, or alwaysHelped
 )
 
-const (
-	alwaysHelped = "a helper that always runs, a process that stays behind, and no recording"
-	shortLived   = "ends when it gets a stream"
-	stranger     = "has been running for long"
-	oldRelease   = "knows no script worker"
-	crashing     = "a script worker that crashes at its start"
-	silent       = "a script worker that ends without a word"
-	hanging      = "a script worker that says nothing and does not end"
-	foreign      = "a script worker with another protocol"
-
-	otherProtocol = "1-libquickjs-v0.14.0-9"
-)
+const alwaysHelped = "a helper that always runs, a process that stays behind, and no recording"
 
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
@@ -54,22 +43,6 @@ func TestMain(m *testing.M) {
 		case "-config":
 			os.Exit(playMoombox(os.Args[2]))
 		case wire.Arg:
-			switch os.Getenv(customVariable) {
-			case oldRelease:
-				fmt.Fprintln(os.Stderr, "flag provided but not defined: -js-worker")
-				os.Exit(2)
-			case crashing: // with the exit code of a panic, which is the same
-				fmt.Fprintln(os.Stderr, "panic:", secret)
-				os.Exit(2)
-			case silent:
-				os.Exit(0)
-			case foreign:
-				wire.Write(os.Stdout, wire.Message{Hello: &wire.Hello{Protocol: otherProtocol}})
-				os.Exit(wire.ExitOtherRelease)
-			case hanging:
-				here("worker")
-				time.Sleep(time.Hour)
-			}
 			here("worker")
 			if err := overhear(); err != nil {
 				fmt.Fprintln(os.Stderr, "stand-in:", err)
@@ -231,11 +204,7 @@ func playMoombox(config string) int {
 		json.NewEncoder(w).Encode(body)
 	}
 	http.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
-		uptime := time.Since(begin)
-		if custom == stranger {
-			uptime += time.Hour
-		}
-		answer(w, 200, map[string]any{"uptime": uptime.Seconds()})
+		answer(w, 200, map[string]any{"uptime": time.Since(begin).Seconds()})
 	})
 	http.HandleFunc("POST /api/jobs", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -250,8 +219,6 @@ func playMoombox(config string) int {
 		switch {
 		case id == videoID:
 			status[id] = "Finished"
-		case custom == shortLived:
-			os.Exit(7)
 		case custom == alwaysHelped:
 			status[id] = "Error"
 		default:

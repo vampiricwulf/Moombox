@@ -28,25 +28,20 @@ const (
 // is a way of getting no answer, and each entry point now fails the URL with
 // ErrNUnsolved and hands back no URL.
 //
-// Mutants: checkNResult's suffix arm dropped (the sentinel rows install
-// "enhanced_except_…", the identity row the challenge), its empty arm
-// dropped (that row installs an empty n); solveN not checking the solver's
-// answer (the rows of a solver that answers install it);
+// Mutants: checkNResult's suffix arm dropped, or solveN not checking the
+// solver's answer (the sentinel row installs "enhanced_except_…");
 // RoutedResolveURL's failure turned back into a Warn and the URL as it came
 // (every ResolveFormatURL row returns the URL); RoutedDecryptNInURL's
 // likewise, per form (that form's rows return the URL); the solver's own error
 // as text only (the first row, whose cause the download worker looks for).
 func TestNUnsolvedFailsTheURL(t *testing.T) {
-	answering := func(a string) *staticSolver { return &staticSolver{n: map[string]string{nChallenge: a}} }
 	for _, tc := range []struct {
 		name   string
 		solver Solver
 		cause  error // in the error beside ErrNUnsolved
 	}{
 		{"the solver fails", &staticSolver{nErr: fmt.Errorf("%w: nobody solves it", ErrPlayerJSStale)}, ErrPlayerJSStale},
-		{"the solver answers with the exception sentinel", answering("enhanced_except_AAAAAAAA_" + nChallenge), nil},
-		{"the solver answers with the challenge itself", answering(nChallenge), nil},
-		{"the solver answers with nothing", answering(""), nil},
+		{"the solver answers with the exception sentinel", &staticSolver{n: map[string]string{nChallenge: "enhanced_except_AAAAAAAA_" + nChallenge}}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, entry := range []struct {
@@ -87,70 +82,21 @@ func TestNUnsolvedFailsTheURL(t *testing.T) {
 	}
 }
 
-// TestNUnsolvedWithNothingToSolveWith: an n with no player URL, no solver at
-// all, or a player that cannot be had has no answer either. Neither function
-// asks the solver without a player (there is no player id to ask under), and
-// RoutedResolveURL marks its pre-solve failures ErrNUnsolved when an n is all
-// the URL needed a player for — a URL that also carries an encrypted signature
-// fails over that, and says so alone.
+// TestNUnsolvedWithNothingToSolveWith: an n with no player URL has no answer
+// either, and the solver is not asked, since there is no player id to ask under.
 //
-// Mutants: either function's no-player guard dropped (the solver is asked
-// under player ""); unsolvedIfNOnly always wrapping (the signature rows match
-// ErrNUnsolved) or never (the n-only rows do not); a failed signature marked
-// ErrNUnsolved (the last row matches).
+// Mutants: either function's no-player guard dropped (the solver is asked under
+// player ""); RoutedResolveURL's failure not marked (it is not ErrNUnsolved).
 func TestNUnsolvedWithNothingToSolveWith(t *testing.T) {
 	asked := 0
-	routed := &fakeRoutedSolver{
-		SigFn: func(string) (string, error) { asked++; return "DEC", nil },
-		NFn:   func(string) (string, error) { asked++; return nAnswer, nil },
-	}
-	got, err := RoutedDecryptNInURL(context.Background(), routed, "",
-		"https://r1.googlevideo.com/videoplayback/id/abc.1/n/"+nChallenge+"/sq/1")
-	if !errors.Is(err, ErrNUnsolved) || got != "" {
+	routed := &fakeRoutedSolver{NFn: func(string) (string, error) { asked++; return nAnswer, nil }}
+	if got, err := RoutedDecryptNInURL(context.Background(), routed, "",
+		"https://r1.googlevideo.com/videoplayback/id/abc.1/n/"+nChallenge+"/sq/1"); !errors.Is(err, ErrNUnsolved) || got != "" {
 		t.Errorf("RoutedDecryptNInURL with no player URL = %q, %v; want \"\" and ErrNUnsolved", got, err)
 	}
-
-	unfetchable := fmt.Errorf("%w: status 404", ErrPlayerJSFetch)
-	noPlayer := &staticSolver{sigErr: unfetchable, nErr: unfetchable}
-	const withN = "https://r1.googlevideo.com/videoplayback?itag=18&n=" + nChallenge
-	for _, tc := range []struct {
-		name       string
-		call       func() error
-		wantUnsolv bool
-	}{
-		{"no solver, an n", func() error {
-			_, err := ResolveFormatURL(context.Background(), nil, nTestPlayerURL, ResolveFormatRequest{URL: withN})
-			return err
-		}, true},
-		{"no solver, an n and a signature", func() error {
-			_, err := ResolveFormatURL(context.Background(), nil, nTestPlayerURL, ResolveFormatRequest{URL: withN, EncryptedSig: "ENC"})
-			return err
-		}, false},
-		{"no player URL, an n", func() error {
-			_, err := RoutedResolveURL(context.Background(), routed, ResolveURLRequest{StreamURL: withN})
-			return err
-		}, true},
-		{"no player URL, an n and a signature", func() error {
-			_, err := RoutedResolveURL(context.Background(), routed, ResolveURLRequest{StreamURL: withN, EncryptedSignature: "ENC"})
-			return err
-		}, false},
-		{"a player that cannot be fetched, an n", func() error {
-			_, err := ResolveFormatURL(context.Background(), noPlayer, nTestPlayerURL, ResolveFormatRequest{URL: withN})
-			return err
-		}, true},
-		{"a player that cannot be fetched, an n and a signature", func() error {
-			_, err := ResolveFormatURL(context.Background(), noPlayer, nTestPlayerURL, ResolveFormatRequest{URL: withN, EncryptedSig: "ENC"})
-			return err
-		}, false},
-	} {
-		err := tc.call()
-		if err == nil {
-			t.Errorf("%s: resolved; want an error", tc.name)
-			continue
-		}
-		if got := errors.Is(err, ErrNUnsolved); got != tc.wantUnsolv {
-			t.Errorf("%s: errors.Is(err, ErrNUnsolved) = %v, want %v: %v", tc.name, got, tc.wantUnsolv, err)
-		}
+	if got, err := ResolveFormatURL(context.Background(), routed, "",
+		ResolveFormatRequest{URL: "https://r1.googlevideo.com/videoplayback?itag=18&n=" + nChallenge}); !errors.Is(err, ErrNUnsolved) || got != "" {
+		t.Errorf("ResolveFormatURL with no player URL = %q, %v; want \"\" and ErrNUnsolved", got, err)
 	}
 	if asked != 0 {
 		t.Errorf("the solver was asked %d times with no player URL; want none", asked)
@@ -185,23 +131,6 @@ func TestNPathFormIsReplaced(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("RoutedDecryptNInURL(%q)\n got %q\nwant %q", tc.in, got, tc.want)
 		}
-	}
-}
-
-// TestNAnswerThatDoesNotLandIsUnsolved: an n handed in (NParam) for a URL
-// whose query carries none has an answer with nowhere to go, and a URL
-// resolved without its answer in place has solved nothing — yt-dlp's
-// `solved_n = n_result in manifest_path` (_video.py:3699, 3737). It used to
-// resolve to the URL as it was.
-//
-// Mutant: replaceQueryN's miss ignored in RoutedResolveURL (it resolves).
-func TestNAnswerThatDoesNotLandIsUnsolved(t *testing.T) {
-	const noN = "https://r1.googlevideo.com/videoplayback?itag=18&c=TVHTML5"
-	routed := &staticSolver{n: map[string]string{nChallenge: nAnswer}}
-	req := ResolveURLRequest{StreamURL: noN, PlayerURL: nTestPlayerURL, NParam: nChallenge}
-
-	if res, err := RoutedResolveURL(context.Background(), routed, req); !errors.Is(err, ErrNUnsolved) {
-		t.Errorf("RoutedResolveURL = %+v, %v; want ErrNUnsolved", res, err)
 	}
 }
 

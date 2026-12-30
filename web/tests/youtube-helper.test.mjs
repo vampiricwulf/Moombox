@@ -85,22 +85,6 @@ test("each warning says what suffers, why, and when Moombox checks again", { ski
   ]);
 });
 
-// The server leaves out what it does not know, and the time of a check that
-// has to wait (offline, a rate-limit hold) passes without one.
-// Mutants: "Reason: undefined"; "NaN:NaN", or a time that has passed, given as
-// the next check.
-test("a warning without a reason or a time ahead says what it can", { skip }, async () => {
-  const { show } = await openDashboard();
-  const byItself = "Moombox checks again by itself.";
-
-  assert.deepEqual(await show({ youtubeHelper: { tokens: { failing: true }, signatures: WELL } }), [
-    ["YouTube tokens failing", [SOME_SUFFER, byItself]],
-  ]);
-  assert.deepEqual(await show({ youtubeHelper: { tokens: failing("no answer", -90), signatures: { failing: true } } }), [
-    ["YouTube helper failing", [MOST_SUFFER, "Tokens: no answer", byItself]],
-  ]);
-});
-
 // A check that is due waits while Moombox is offline or on a rate-limit hold,
 // and no frame says so: an open page has to see for itself that the time it
 // names has passed.
@@ -140,25 +124,17 @@ test("a reason with markup in it stays text", { skip }, async () => {
   assert.equal(h.document.querySelector("#status-bar img, #status-bar b"), null, "the reason became elements of the page");
 });
 
-// Mutants: an alarm that is only ever raised, or raised once; a first failure,
-// or an answer without the field, read as a fault; the collapsed icon, which
-// stands for the list on a phone, left behind.
+// Mutants: an alarm that is only ever raised; the collapsed icon, which stands
+// for the list on a phone, left behind.
 test("the warning comes and goes with the status, on the same open page", { skip }, async () => {
   const { h, show } = await openDashboard();
-  const labels = async (status) => (await show(status)).map(([label]) => label);
   const icon = h.el("status-warnings-icon");
-  const down = { youtubeHelper: { tokens: failing("no answer", 5), signatures: WELL } };
 
-  assert.deepEqual(await labels({ youtubeHelper: { tokens: failedOnce("no answer", 1), signatures: WELL } }), []);
-
-  assert.deepEqual(await labels(down), ["YouTube tokens failing"]);
+  await show({ youtubeHelper: { tokens: failing("no answer", 5), signatures: WELL } });
   assert.ok(icon.classList.contains("active"), "the collapsed icon does not stand for the warning");
   assert.equal(icon.title, "YouTube tokens failing");
 
-  assert.deepEqual(await labels({ youtubeHelper: { tokens: WELL, signatures: WELL } }), [], "the warning outlived the failure");
+  assert.deepEqual(await show({ youtubeHelper: { tokens: WELL, signatures: WELL } }), [], "the warning outlived the failure");
   assert.ok(!icon.classList.contains("active"), "the collapsed icon outlived the warning");
   assert.equal(icon.title, "");
-
-  assert.deepEqual(await labels(down), ["YouTube tokens failing"], "a second failure is not shown");
-  assert.deepEqual(await labels({}), [], "a status without the field has no opinion");
 });

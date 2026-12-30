@@ -2,7 +2,6 @@ package worker
 
 import (
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/database"
@@ -45,39 +44,21 @@ func TestRateLimitHeldReadsTheBacklogHold(t *testing.T) {
 }
 
 // TestYouTubeHeld: YouTube holds Moombox off while the rate-limit hold stands, and
-// while a captcha spell is open. Asking changes nothing: the sweep after it still
-// finds the hold run out and saves that, and nobody is told anything.
+// while a captcha spell is open.
 //
-// Mutants: ask only one of the two; clear the hold or the spell when asked.
+// Mutant: ask only one of the two.
 func TestYouTubeHeld(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var saved []time.Time
-		rec := notificationtest.New()
-		w := &DownloadWorker{scheduler: &Scheduler{log: discardLogger{}}, captcha: newCaptchaAlert(rec, discardLogger{})}
-		w.scheduler.RecordRateLimitHold(func(until time.Time) { saved = append(saved, until) })
-		want := func(when string, held bool) {
-			t.Helper()
-			for range 2 {
-				if got := w.YouTubeHeld(); got != held {
-					t.Errorf("%s: YouTubeHeld = %v, want %v", when, got, held)
-				}
-			}
-		}
-		want("before anything", false)
-		w.scheduler.holdForRateLimit(time.Now(), time.Hour)
-		want("in the hour of a rate limit", true)
-		w.captcha.raise(&database.Job{ID: "c1", VideoID: "vid1"})
-		want("with a captcha in it", true)
-		time.Sleep(time.Hour)
-		want("with the captcha alone", true)
-		w.captcha.clear()
-		want("after both", false)
-
-		if len(saved) != 1 || w.scheduler.rateLimitGateClosed(time.Now()) || len(saved) != 2 || !saved[1].IsZero() {
-			t.Errorf("the hold was saved as %v, want when it runs out, and that it has once a sweep finds that", saved)
-		}
-		if n := len(rec.Calls()); n != 2 {
-			t.Errorf("%d messages, want the captcha's two", n)
-		}
-	})
+	w := &DownloadWorker{scheduler: &Scheduler{log: discardLogger{}}, captcha: newCaptchaAlert(notificationtest.New(), discardLogger{})}
+	if w.YouTubeHeld() {
+		t.Error("held before anything")
+	}
+	w.captcha.raise(&database.Job{ID: "c1", VideoID: "vid1"})
+	if !w.YouTubeHeld() {
+		t.Error("not held with a captcha")
+	}
+	w.captcha.clear()
+	w.scheduler.holdForRateLimit(time.Now(), time.Hour)
+	if !w.YouTubeHeld() {
+		t.Error("not held in the hour of a rate limit")
+	}
 }

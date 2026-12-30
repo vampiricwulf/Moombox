@@ -158,10 +158,8 @@ func (l *lineLogger) Warn(msg string, args ...any)  { l.add(msg, args...) }
 func (l *lineLogger) Error(msg string, args ...any) { l.add(msg, args...) }
 
 // Visitor data names a session, and its first 20 characters are the whole visitor ID. So
-// what the log says of the homepage's is that it came, and how long it is.
-//
-// Mutants: a prefix of it logged; the line gone.
-func TestInitLogsTheLengthOfTheVisitorDataOnly(t *testing.T) {
+// the log gets nothing of it, not even its beginning.
+func TestInitLogsNothingOfTheVisitorData(t *testing.T) {
 	const visitor = "CgtWaXNpdG9yRGF0YSiAgICAgICAgAEyCgoCVVMSBBoAIDQ%3D"
 	stubHomepage(t, map[string]string{"a": `"visitorData":"` + visitor + `",`})
 	jar, _ := loadAccountJar(t, accountCookies("a"))
@@ -174,14 +172,9 @@ func TestInitLogsTheLengthOfTheVisitorDataOnly(t *testing.T) {
 
 	logs.mu.Lock()
 	defer logs.mu.Unlock()
-	said := false
 	for _, line := range logs.lines {
 		if strings.Contains(line, visitor[:8]) {
 			t.Errorf("a line holds the visitor data or its beginning: %s", line)
 		}
-		said = said || strings.Contains(line, "Visitor data") && strings.Contains(line, fmt.Sprint(len(visitor)))
-	}
-	if !said {
-		t.Errorf("no line says that visitor data of length %d came: %q", len(visitor), logs.lines)
 	}
 }

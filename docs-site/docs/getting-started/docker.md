@@ -69,6 +69,14 @@ container.
 The `networks:` block is a security measure, explained under
 [Network access in a container](#network-access-in-a-container).
 
+### Memory
+
+The compose file sets no memory limit. If you limit the memory, give the
+container at least 512 MB: with less, several downloads at once can use it up,
+and the system then ends the
+[YouTube helper](../guide/youtube.md#po-tokens-and-the-youtube-helper) or
+Moombox itself.
+
 ### Running with `docker run`
 
 ```bash
@@ -165,7 +173,7 @@ container):
 | `/data/staging/` | Downloads in progress. |
 | `/data/cookies.txt` | Your cookie file. |
 | `/data/browser-profile/` | Optional Firefox profile to import cookies from. |
-| `/data/.cache/Moombox/players/` | YouTube player scripts that Moombox has prepared (a few MB), so that a recreated container finds them again. Those unused for 7 days are deleted. |
+| `/data/.cache/Moombox/players/` | YouTube player scripts that Moombox has prepared, so that a recreated container finds them again. About 10 MB for each player version, so some tens of MB. Those unused for 7 days are deleted. |
 
 To keep finished downloads on a bigger disk, add a second mount over the
 output directory:

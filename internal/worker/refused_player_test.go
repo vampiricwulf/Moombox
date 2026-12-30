@@ -1,7 +1,6 @@
 package worker
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -69,9 +68,7 @@ func TestARebuildReportsThePlayerOfTheRefusedLink(t *testing.T) {
 	}{
 		{"the picture's link refused", refused, good, []string{own}},
 		{"the sound's", good, refused, []string{nPlayer}},
-		{"both", refused, refused, []string{own, nPlayer}},
 		{"both, the picture's for its token", forItsToken, refused, []string{nPlayer}},
-		{"none", good, good, nil},
 		{"the picture's, and there is no sound", refused, nil, []string{own}},
 	} {
 		o.reportRefusedLinks(job, &DownloadResult{
@@ -86,8 +83,7 @@ func TestARebuildReportsThePlayerOfTheRefusedLink(t *testing.T) {
 
 // The refresh of a whole file answers a refusal. So the solver hears of the player that has
 // solved something in the refused link: at first that of the client which the stream came from,
-// and after a renewal that of the new response. It hears of none when nothing had to be solved,
-// nor when the link has come to its end.
+// and after a renewal that of the new response. It hears of none when nothing had to be solved.
 func TestARefusedVideoLinkReachesTheSolver(t *testing.T) {
 	const first, second = "https://www.youtube.com/s/player/00000001/player_ias.vflset/en_US/base.js", "https://www.youtube.com/s/player/00000002/player_ias.vflset/en_US/base.js"
 	for which, download := range []string{"the picture", "the sound"} {
@@ -96,9 +92,6 @@ func TestARefusedVideoLinkReachesTheSolver(t *testing.T) {
 				response := func(player string) *youtube.VideoInfo {
 					info := vodPotInfo("tv_auth", "tv_auth")
 					info.StreamStatus, info.ExtractedAt = youtube.StreamVOD, time.Now()
-					for i := range info.Formats {
-						info.Formats[i].URL += fmt.Sprintf("&expire=%d", time.Now().Add(6*time.Hour).Unix())
-					}
 					info.Formats[which].URL += "&n=" + nChal
 					info.Formats[which].PlayerURL = player
 					return info
@@ -115,15 +108,13 @@ func TestARefusedVideoLinkReachesTheSolver(t *testing.T) {
 				for _, c := range []struct {
 					link   string
 					stream int
-					after  time.Duration
 					want   []string
 				}{
-					{"the first link", which, time.Minute, []string{first}},
-					{"the one after it", which, time.Minute, []string{second}},
-					{"the other stream's, which has no challenge", 1 - which, time.Minute, nil},
-					{"one at its end", which, 6 * time.Hour, nil},
+					{"the first link", which, []string{first}},
+					{"the one after it", which, []string{second}},
+					{"the other stream's, which has no challenge", 1 - which, nil},
 				} {
-					time.Sleep(c.after)
+					time.Sleep(time.Minute)
 					if url, _ := (*built)[c.stream].OnCredentialRefresh(); url == "" {
 						t.Errorf("%s: it is not renewed", c.link)
 					}

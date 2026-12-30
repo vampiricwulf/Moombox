@@ -32,7 +32,7 @@ func TestConnectivityIsSeededBeforeRun(t *testing.T) {
 }
 
 // TestHelperWarningIsSeededBeforeRun: the same for the warning that YouTube tokens or
-// signatures fail, and TestSetHelperWarningSeedsTheBarBeforeRun.
+// signatures fail, and TestHelperWarningMsgReachesTheBar.
 func TestHelperWarningIsSeededBeforeRun(t *testing.T) {
 	wantSeededBeforeRun(t, "s.youtubeChecks.watch", "OnChange", "Status", "SetHelperWarning")
 }

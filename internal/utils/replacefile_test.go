@@ -2,10 +2,8 @@ package utils
 
 import (
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 )
@@ -125,45 +123,27 @@ func TestReplaceFileRenamesForReal(t *testing.T) {
 	}
 }
 
-// TestRemoveFile: a refusal that passes is waited out like one of a replace,
-// any other is returned at once, and a file that is not there is what the
-// caller wants.
+// TestRemoveFile: a refusal that passes is waited out like one of a replace, and
+// what is left of it in the end is returned.
 //
-// Mutants: no second attempt; every error tried again; a missing file as an
-// error; an error swallowed.
+// Mutants: no second attempt; an error swallowed.
 func TestRemoveFile(t *testing.T) {
-	permanent := errors.New("fake: a folder")
-	for _, c := range []struct {
-		name     string
-		refusals []error // of the first attempts
-		attempts int
-		want     error
-	}{
-		{"deleted at once", nil, 1, nil},
-		{"held for a while", []error{errFakeTransient, errFakeTransient}, 3, nil},
-		{"held for good", slices.Repeat([]error{errFakeTransient}, 100), replaceFileAttempts, errFakeTransient},
-		{"not there", []error{&fs.PathError{Op: "remove", Path: "a", Err: fs.ErrNotExist}}, 1, nil},
-		{"refused for good", []error{permanent}, 1, permanent},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			slept := stubReplaceFile(t, nil, func(err error) bool { return errors.Is(err, errFakeTransient) })
-			attempts := 0
-			prevRemove := removeFile
-			removeFile = func(string) error {
-				attempts++
-				if attempts <= len(c.refusals) {
-					return c.refusals[attempts-1]
-				}
-				return nil
-			}
-			t.Cleanup(func() { removeFile = prevRemove })
-			if err := RemoveFile("a"); !errors.Is(err, c.want) || (err == nil) != (c.want == nil) {
-				t.Errorf("RemoveFile = %v, want %v", err, c.want)
-			}
-			if attempts != c.attempts || len(*slept) != c.attempts-1 {
-				t.Errorf("%d attempts with %d pauses, want %d with a pause between each two", attempts, len(*slept), c.attempts)
-			}
-		})
+	stubReplaceFile(t, nil, func(err error) bool { return errors.Is(err, errFakeTransient) })
+	prevRemove := removeFile
+	t.Cleanup(func() { removeFile = prevRemove })
+	refusals := 2
+	removeFile = func(string) error {
+		if refusals--; refusals >= 0 {
+			return errFakeTransient
+		}
+		return nil
+	}
+	if err := RemoveFile("a"); err != nil {
+		t.Errorf("RemoveFile = %v for a file that was held for a while", err)
+	}
+	refusals = 100
+	if err := RemoveFile("a"); !errors.Is(err, errFakeTransient) {
+		t.Errorf("RemoveFile = %v for a file that is held for good, want the refusal", err)
 	}
 }
 

@@ -186,6 +186,9 @@ own and no settings. As rough figures:
   230 MB for some seconds, and longer on a small board.
 - When the helper ends, all of its memory goes with it.
 
+If you limit the memory of a container, give it
+[at least 512 MB](../getting-started/docker.md#memory).
+
 The two `sidecar_…` keys of older versions are gone; see
 [Retired keys](index.md#retired-keys).
 

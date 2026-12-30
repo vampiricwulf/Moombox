@@ -2025,10 +2025,10 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 - `TestDirectURLResolvesWithoutAPlayer`
 - n-parameter: `TestNThatDoesNotDecodeIsUnsolved`
-- n-parameter: `TestNUnsolvedFailsTheURL`, `TestNUnsolvedWithNothingToSolveWith`, `TestNAnswerThatDoesNotLandIsUnsolved`, `internal/cipher/n_unsolved_test.go`; an answer that is none: `TestAnAnswerThatIsNone`, `internal/jsworker/players_test.go`
+- n-parameter: `TestNUnsolvedFailsTheURL`, `TestNUnsolvedWithNothingToSolveWith`, `internal/cipher/n_unsolved_test.go`; an answer that is none: `TestAnAnswerThatIsNone`, `internal/jsworker/players_test.go`
 - “Manifest and refreshed URLs that are not a parsed…”: `TestNPathFormIsReplaced`
 - “The whole-file VOD path and the manifest-free DASH path…”: `TestVodAndManifestFreeTreatAnUnsolvedNAsAResolveFailure`, `internal/worker/n_unsolved_test.go`
-- “A caller whose own context has ended is the…”: `TestACallerOutOfTimeGetsItsOwnError`, `internal/cipher/decrypt_test.go`; `TestAWaitingWorkerChangesNoPath`, `TestASetupOutOfTimeTriesNothingElse`, `internal/worker/challenge_free_test.go`
+- “A caller whose own context has ended is the…”: `TestACallerOutOfTimeGetsItsOwnError`, `internal/cipher/decrypt_test.go`
 - `TestDashAndHlsSetupFailOnAnUnsolvedN`
 - “A DASH manifest's `Initialization`, resolved against its representation's n-bearing…”: `TestDashInitializationURLGetsItsNSolved`
 - “The DASH 403 hook's re-solve, `resolveFreshDashURL`, hands the engine…”: `TestResolveFreshDashURLHandsBackOnlyASolvedURL`
@@ -2170,7 +2170,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 - Preparing a player: `TestEjsPortVectors`, `TestEjsVectors`, `TestEjsVectorsAreWellFormed`, `internal/jsworker/vectors_test.go`; `TestPortAndEjsAgree`, `internal/jsworker/players_test.go`; `TestEjsPortPinMatchesVendoredEjs`, `TestPreprocessPlayerRoutes`, `TestPreprocessPlayerFindsNoBuilder`, `TestPreprocessPlayerSolversMustAgree`, `TestPreprocessPlayerRefusesWhatWouldTakeTooMuch`, `internal/cipher/extractor_test.go`
 - The four ways: `TestTheOrder`, `TestABadChallengeOnAGoodPlayer`, `TestAPlayerThatEndsWorkers`, `TestSignaturesAndNAreKeptApart`, `TestMorePlayersThanTheWorkerHasRoomFor`, `TestNoSecretsInErrors`, `internal/cipher/worker_solver_test.go`
 - What is prepared stays on disk: `TestTheCompiledStore`, `TestTwoVersionsShareTheFolder`, `TestSweep`, `internal/cipher/compiled_store_test.go`
-- Is it still the current script: `TestTheDailyQuestion`, `TestAFailureAsksWhetherTheScriptHasChanged`, `TestNothingOfAnOldScriptIsUsed`, `TestTheFilesSeeANewScript`, `TestANewMainScriptPutsTheTvScriptInDoubt`, `internal/cipher/worker_solver_test.go`; `TestARefusedLinkKeepsThePlayer`, `TestAScriptUnderTheWrongDate`, `TestNobodyWaitsLongForYouTubesWord`, `internal/cipher/second_opinion_test.go`
+- Is it still the current script: `TestTheDailyQuestion`, `TestAFailureAsksWhetherTheScriptHasChanged`, `TestTheFilesSeeANewScript`, `TestANewMainScriptPutsTheTvScriptInDoubt`, `internal/cipher/worker_solver_test.go`; `TestARefusedLinkKeepsThePlayer`, `TestAScriptUnderTheWrongDate`, `TestNobodyWaitsLongForYouTubesWord`, `internal/cipher/second_opinion_test.go`
 - The second opinion: `TestTheSecondOpinion`, `TestADisagreement`, `TestNoSecondOpinion`, `TestAnAgreementIsAboutOneKind`, `internal/cipher/second_opinion_test.go`
 - Learned patterns: `TestAPatternIsLearnedOncePerLength`, `TestAPatternThatCannotBeLearned`, `TestAPatternOfAnOldScript`, `internal/cipher/worker_solver_patterns_test.go`
 - Can the challenges be solved, and what the operator hears: `TestWhenChallengesCanBeSolved`, `TestWhatTheOperatorSees`, `internal/cipher/worker_solver_test.go`
