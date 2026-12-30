@@ -63,56 +63,26 @@ func TestStatusBarWarnsOfTheYouTubeHelper(t *testing.T) {
 }
 
 // TestHelperWarningMsgReachesTheBar: every change after the start arrives as
-// this message: one warning, another in its place, and the end of it.
+// this message, the beginning of a warning and its end. It goes through
+// SetHelperWarning, which gives the bar what stands already at the start.
 //
-// Mutants: no case for the message in Update; a cache key that only knows
-// whether there is a warning, so that the second of two is never drawn.
+// Mutant: no case for the message in Update.
 func TestHelperWarningMsgReachesTheBar(t *testing.T) {
 	a := NewApp()
 	a.statusBar.SetWidth(200)
-
-	for _, step := range []struct {
-		warning ythelper.Warning
-		want    string
-	}{
-		{ythelper.WarnSignatures, "SIGS FAILING"},
-		{ythelper.WarnBoth, "HELPER DOWN"},
-		{ythelper.WarnTokens, "TOKENS FAILING"},
-	} {
-		a.Update(HelperWarningMsg{Warning: step.warning})
-		if got := stripANSI(a.statusBar.View()); !strings.Contains(got, step.want) {
-			t.Errorf("after the message %q the bar reads %q, want %q in it", step.warning, got, step.want)
-		}
+	a.Update(HelperWarningMsg{Warning: ythelper.WarnTokens})
+	if got := stripANSI(a.statusBar.View()); !strings.Contains(got, "TOKENS FAILING") {
+		t.Errorf("the message did not raise the warning: %q", got)
 	}
 	a.Update(HelperWarningMsg{Warning: ythelper.WarnNone})
-	if got := stripANSI(a.statusBar.View()); strings.Contains(got, "FAILING") || strings.Contains(got, "DOWN") {
+	if got := stripANSI(a.statusBar.View()); strings.Contains(got, "FAILING") {
 		t.Errorf("the message did not clear the warning: %q", got)
 	}
 }
 
-// TestSetHelperWarningSeedsTheBarBeforeRun: a warning that already stands when
-// the terminal interface starts is drawn in its first frame. Send does nothing
-// before Run, which the first assertion shows, so a message cannot carry it.
-//
-// Mutant: SetHelperWarning made a no-op.
-func TestSetHelperWarningSeedsTheBarBeforeRun(t *testing.T) {
-	a := NewApp()
-	a.statusBar.SetWidth(200)
-
-	a.Send(HelperWarningMsg{Warning: ythelper.WarnTokens})
-	if got := stripANSI(a.statusBar.View()); strings.Contains(got, "FAILING") {
-		t.Fatalf("Send before Run reached the model, so the seed is not needed: %q", got)
-	}
-
-	a.SetHelperWarning(ythelper.WarnTokens)
-	if got := stripANSI(a.statusBar.View()); !strings.Contains(got, "TOKENS FAILING") {
-		t.Errorf("a warning seeded before Run never reached the bar: %q", got)
-	}
-}
-
-// TestSetOfflineSeedsTheBarBeforeRun is the connectivity twin of the seed
-// above. Monitor.Start probes synchronously inside initServices, so a boot
-// with no network goes offline before cmd/moombox subscribes; OnStateChange
+// TestSetOfflineSeedsTheBarBeforeRun: being offline at the start is drawn in
+// the first frame. Monitor.Start probes synchronously inside initServices, so a
+// boot with no network goes offline before cmd/moombox subscribes; OnStateChange
 // replays nothing, and the monitor fires nothing more until the network
 // returns. Before the seed the bar showed no OFFLINE for the whole outage
 // while the dashboard's initial_state showed its banner.

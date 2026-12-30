@@ -47,9 +47,6 @@ acquisition = "profile"
 auto_check_updates = false
 `
 
-// membersOf is what a watcher sees. The tests let it see less.
-var membersOf = (*family).members
-
 // start starts the program. The caller has to stop it.
 func start(ctx context.Context, s *stage) (*moombox, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -98,7 +95,7 @@ func start(ctx context.Context, s *stage) (*moombox, error) {
 		<-m.ended
 		return nil, err
 	}
-	m.watcher = watch(cmd.Process.Pid, func() ([]member, error) { return membersOf(m.family) })
+	m.watcher = watch(cmd.Process.Pid, m.family.members)
 	return m, nil
 }
 

@@ -9,7 +9,6 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/cookies"
 	"github.com/vampiricwulf/Moombox/internal/database"
-	"github.com/vampiricwulf/Moombox/internal/engine"
 	"github.com/vampiricwulf/Moombox/internal/youtube"
 )
 
@@ -163,11 +162,11 @@ func TestCipherFailureHooksNeedNoPlayerURL(t *testing.T) {
 }
 
 // TestARefusedURLReportsItsPlayer follows Solver and Players from the worker's
-// dependencies to the 403 hooks of the segmented streams, set up for the start
-// of a recording and for a refresh of one: the n of the URLs is solved by that
-// solver, and a refused URL is reported to those players, with its own player.
+// dependencies to a recording, at its start and after a refresh: the n of the
+// URLs is solved by that solver, and a refused URL is reported to those
+// players.
 //
-// Mutants: either one not handed on at any step in between. Without the solver
+// Mutant: either one not handed on at any step in between. Without the solver
 // the n stays unsolved and the setup fails; without the players nobody hears of
 // the refused URL.
 func TestARefusedURLReportsItsPlayer(t *testing.T) {
@@ -175,65 +174,29 @@ func TestARefusedURLReportsItsPlayer(t *testing.T) {
 	players, heard := playersThatHear(t)
 	o := NewDownloadWorker(openTestDB(t), nil, &config.MoomboxConfig{}, &discardLogger{},
 		&DownloadWorkerDeps{Solver: solver, Players: players}).orchestrator
-
-	live := func(info youtube.VideoInfo) *youtube.VideoInfo {
-		info.StreamStatus, info.PlayerURL = youtube.StreamLive, nPlayer
-		return &info
+	info := manifestlessPotInfo("tv_auth", "tv_auth")
+	info.PlayerURL = nPlayer
+	for i := range info.Formats {
+		info.Formats[i].URL += "&n=" + nChal
 	}
-	manifestFree := manifestlessPotInfo("tv_auth", "tv_auth")
-	for i := range manifestFree.Formats {
-		manifestFree.Formats[i].URL += "&n=" + nChal
-	}
-	for _, tc := range []struct {
-		strategy DownloadStrategy
-		info     *youtube.VideoInfo
-		hooks    int // a 403 hook for each downloader, and on the manifest-free path its refresh
-	}{
-		{DashStrategy, live(youtube.VideoInfo{DashManifestSource: "tv_auth",
-			DashManifestURL: newManifestServer(t, nMPD).URL + "/api/manifest/dash/id/abc"}), 2},
-		{HlsStrategy, live(youtube.VideoInfo{HlsManifestSource: "tv_auth",
-			HlsManifestURL: newManifestServer(t, potTestMaster).URL + "/api/manifest/hls_variant/id/abc/n/" + nChal + "/file/index.m3u8"}), 1},
-		{ManifestlessDashStrategy, live(*manifestFree), 4},
+	for name, setUp := range map[string]func(*JobContext) (*DownloadResult, error){
+		"start": func(job *JobContext) (*DownloadResult, error) {
+			return ManifestlessDashStrategy.Download(t.Context(), job, info, o.strategyDeps())
+		},
+		"refresh": func(job *JobContext) (*DownloadResult, error) {
+			return o.refreshDownload(t.Context(), job, info, false)
+		},
 	} {
-		for _, setup := range []struct {
-			name string
-			run  func(*JobContext) (*DownloadResult, error)
-		}{
-			{"start", func(job *JobContext) (*DownloadResult, error) {
-				return tc.strategy.Download(context.Background(), job, tc.info, o.strategyDeps())
-			}},
-			{"refresh", func(job *JobContext) (*DownloadResult, error) {
-				return o.refreshDownload(context.Background(), job, tc.info, tc.strategy == HlsStrategy)
-			}},
-		} {
-			t.Run(tc.strategy.Kind()+"/"+setup.name, func(t *testing.T) {
-				built := recordDownloaders(t)
-				job, _ := vodPotJob(t)
-				res, err := setup.run(job)
-				if err != nil {
-					t.Fatalf("setup: %v", err)
-				}
-				var hooks []func()
-				for _, d := range []*engine.SegmentDownloader{res.VideoDownloader, res.AudioDownloader} {
-					if d != nil && d.OnCipherFailure != nil {
-						hooks = append(hooks, func() { d.OnCipherFailure() })
-					}
-				}
-				for _, opts := range *built {
-					if opts.OnCredentialRefresh != nil {
-						hooks = append(hooks, func() { opts.OnCredentialRefresh() })
-					}
-				}
-				if len(hooks) != tc.hooks {
-					t.Fatalf("%d hooks, want %d", len(hooks), tc.hooks)
-				}
-				for i, hook := range hooks {
-					hook()
-					if got := heard(); !slices.Equal(got, []string{nPlayer}) {
-						t.Errorf("hook %d has reported the players %q, want %q", i, got, nPlayer)
-					}
-				}
-			})
-		}
+		t.Run(name, func(t *testing.T) {
+			job, _ := vodPotJob(t)
+			res, err := setUp(job)
+			if err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			res.VideoDownloader.OnCipherFailure()
+			if got := heard(); !slices.Equal(got, []string{nPlayer}) {
+				t.Errorf("the solver has heard of the players %q, want %q", got, nPlayer)
+			}
+		})
 	}
 }

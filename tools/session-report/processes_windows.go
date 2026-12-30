@@ -141,17 +141,14 @@ type memoryCounters struct {
 	sharedCommit                                             uint64
 }
 
-// countersSize is how much of the counters is asked for. The tests ask for as much as an
-// older Windows has.
-var countersSize = uint32(unsafe.Sizeof(memoryCounters{}))
-
 // memoryIn returns how much memory a process has for itself, and how much it has asked for.
 func memoryIn(process windows.Handle) (memory, committed int64, err error) {
-	counters := memoryCounters{size: countersSize}
-	if ok, _, err := getProcessMemoryInfo.Call(uintptr(process), uintptr(unsafe.Pointer(&counters)), uintptr(countersSize)); ok == 0 {
+	const size = unsafe.Sizeof(memoryCounters{})
+	counters := memoryCounters{size: uint32(size)}
+	if ok, _, err := getProcessMemoryInfo.Call(uintptr(process), uintptr(unsafe.Pointer(&counters)), size); ok == 0 {
 		return 0, 0, fmt.Errorf("GetProcessMemoryInfo: %w", err)
 	}
-	if counters.size < uint32(unsafe.Sizeof(counters)) { // it has only filled in what it knows
+	if counters.size < uint32(size) { // it has only filled in what it knows
 		return 0, 0, errors.New("this Windows does not tell a private working set")
 	}
 	return int64(counters.privateWorkingSet), int64(counters.private), nil

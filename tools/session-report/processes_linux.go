@@ -71,8 +71,8 @@ func (f *family) members() (members []member, failed error) {
 	return members, failed
 }
 
-// read returns what a file about a process says. The tests let it say something else.
-var read = func(id int, file string) ([]byte, error) {
+// read returns what a file about a process says.
+func read(id int, file string) ([]byte, error) {
 	text, err := os.ReadFile(fmt.Sprintf("/proc/%d/%s", id, file))
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ESRCH) {
 		err = errEnded
@@ -87,9 +87,8 @@ func (f *family) foreign(id int) bool {
 	return id != f.program && (err == nil && user != os.Geteuid() || errors.Is(err, fs.ErrNotExist))
 }
 
-// owner returns whose process it is, which Linux tells also of one that it hides. The
-// tests let it say something else.
-var owner = func(id int) (int, error) {
+// owner returns whose process it is, which Linux tells also of one that it hides.
+func owner(id int) (int, error) {
 	info, err := os.Stat(fmt.Sprintf("/proc/%d", id))
 	if err != nil {
 		return 0, err

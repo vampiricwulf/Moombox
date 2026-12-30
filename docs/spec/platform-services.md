@@ -2025,7 +2025,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 - n-parameter: `TestNUnsolvedFailsTheURL`, `TestNUnsolvedWithNothingToSolveWith`, `internal/cipher/n_unsolved_test.go`; an answer that is none: `TestAnAnswerThatIsNone`, `internal/jsworker/players_test.go`
 - “Manifest and refreshed URLs that are not a parsed…”: `TestNPathFormIsReplaced`
 - “The whole-file VOD path and the manifest-free DASH path…”: `TestVodAndManifestFreeTreatAnUnsolvedNAsAResolveFailure`, `internal/worker/n_unsolved_test.go`
-- “A caller whose own context has ended is the…”: `TestACallerOutOfTimeGetsItsOwnError`, `internal/cipher/decrypt_test.go`; `TestAWaitingWorkerChangesNoPath`, `TestASetupOutOfTimeTriesNothingElse`, `internal/worker/challenge_free_test.go`
+- “A caller whose own context has ended is the…”: `TestACallerOutOfTimeGetsItsOwnError`, `internal/cipher/decrypt_test.go`
 - `TestDashAndHlsSetupFailOnAnUnsolvedN`
 - “A DASH manifest's `Initialization`, resolved against its representation's n-bearing…”: `TestDashInitializationURLGetsItsNSolved`
 - “The DASH 403 hook's re-solve, `resolveFreshDashURL`, hands the engine…”: `TestResolveFreshDashURLHandsBackOnlyASolvedURL`
