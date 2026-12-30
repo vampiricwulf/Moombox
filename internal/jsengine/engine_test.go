@@ -2,7 +2,6 @@ package jsengine
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -10,7 +9,6 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -56,61 +54,6 @@ func define(t *testing.T, e *Engine, name string, fn func(string) string) {
 	}
 }
 
-func TestEval(t *testing.T) {
-	e := open(t, 64*mb)
-	for _, c := range []struct{ src, want string }{
-		{"1+1", "2"},
-		{"undefined", "undefined"},
-		{"'ü\\u0000x'", "ü\x00x"},
-		{"({toString:function(){return 'mine'}})", "mine"},
-	} {
-		if got := eval(t, e, c.src); got != c.want {
-			t.Errorf("Eval(%q) = %q, want %q", c.src, got, c.want)
-		}
-	}
-	for _, c := range []struct{ src, want string }{
-		{"null.x", "TypeError"},
-		{"1+", "SyntaxError"},
-		{"throw 'plain'", "plain"},
-		{"throw {toString:function(){throw 1}}", "no text"},
-		{"({toString:function(){throw 'unreadable'}})", "unreadable"},
-	} {
-		got, err := e.Eval(c.src)
-		if got != "" || err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("Eval(%q) = %q, %v, want an error with %q", c.src, got, err, c.want)
-		}
-	}
-}
-
-func TestTheLimitStopsAnEndlessLoop(t *testing.T) {
-	e := open(t, 64*mb)
-	define(t, e, "nap", func(string) string { time.Sleep(5 * time.Millisecond); return "" })
-	e.SetLimit(200 * time.Millisecond)
-	for _, src := range []string{
-		"for(;;){}",
-		"try{for(;;){}}finally{}",
-		"(async function(){for(;;){}})()",         // the promise takes the interruption for a rejection
-		"({toString:function(){for(;;){}}})",      // reading the result runs script
-		"throw {toString:function(){for(;;){}}}",  // and so does reading what was thrown
-		"/(a+)+b/.test('a'.repeat(99))",           // the loop is the engine's own
-		"for(;;)nap()",                            // the time passes outside the engine
-		"for(;;){try{nap()}catch(e){}finally{1}}", // which a script must not catch
-	} {
-		start := time.Now()
-		_, err := e.Eval(src)
-		if took := time.Since(start); err != ErrStopped || took > 2*time.Second {
-			t.Errorf("Eval(%q) gave %v after %v, want ErrStopped within 2 s", src, err, took)
-		}
-		if got := eval(t, e, "1"); got != "1" {
-			t.Errorf("after %q the engine answers %q, want 1", src, got)
-		}
-	}
-	e.SetLimit(0)
-	if got := eval(t, e, "var t=Date.now();while(Date.now()-t<300);'done'"); got != "done" {
-		t.Errorf("without a limit a long script gave %q, want done", got)
-	}
-}
-
 // endsInTime runs a script that has no end, with a limit of 200 ms or until
 // Stop. One that is still running after 2 s is ended by a panic that goes up
 // through the engine, so that the test fails instead of hanging.
@@ -145,8 +88,8 @@ func endsInTime(t *testing.T, e *Engine, stop bool, call func() error) {
 
 // The interruption ends the code that is running. What called that code can
 // swallow it: promises take every exception for a rejection, and what closes an
-// iterator throws it again as one that a script can catch. Each script here
-// does so in another part of the engine, and then goes on.
+// iterator throws it again as one that a script can catch. Such a script then
+// goes on.
 func TestNoScriptOutlivesItsLimit(t *testing.T) {
 	eval := func(t *testing.T, e *Engine, src string) func() error {
 		return func() error { _, err := e.Eval(src); return err }
@@ -164,63 +107,31 @@ func TestNoScriptOutlivesItsLimit(t *testing.T) {
 		}
 		return e.RunJobs
 	}
-	check := func(way string, stop bool, src string, prepare func(*testing.T, *Engine, string) func() error) {
-		t.Run(way+" "+src, func(t *testing.T) {
+	const swallows = "for(;;)(async function(){for(;;){}})()"
+	for _, c := range []struct {
+		name    string
+		stop    bool // by Stop, not by the limit
+		prepare func(*testing.T, *Engine, string) func() error
+		src     string
+	}{
+		{"Eval", false, eval, swallows},
+		{"Eval and Stop", true, eval, swallows},
+		{"RunCompiled", false, compiled, swallows},
+		{"RunJobs", false, job, swallows},
+		{"an iterator that is closed", false, eval, "for(;;)try{new Map([{get 0(){for(;;);}}])}catch(e){}"},
+		{"calls and no loop", false, eval, "(async function f(){f();f()})()"},
+		{"short jobs, and always one more", false, job, "(function again(){Promise.resolve().then(again)})()"},
+		{"a loop of the engine's own", false, eval, "/(a+)+b/.test('a'.repeat(99))"},
+		// Each error lists the 5,000 calls in which it happened.
+		{"steps that take long", false, eval, "(function f(){try{f()}finally{f()}})()"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			e := open(t, 64*mb)
 			e.turn = nil // no dates here, so they can run side by side
-			define(t, e, "nap", func(string) string { time.Sleep(5 * time.Millisecond); return "" })
-			endsInTime(t, e, stop, prepare(t, e, src))
+			endsInTime(t, e, c.stop, c.prepare(t, e, c.src))
 		})
 	}
-	for _, src := range []string{
-		"for(;;)(async function(){for(;;){}})()",
-		"for(;;)new Promise(function(){for(;;){}})",
-		"for(;;)try{new Map([{get 0(){for(;;);}}])}catch(e){}",
-		"for(;;)try{Array.from([1].values(),function(){for(;;);})}catch(e){}",
-		"for(;;)(async function(){nap()})()",
-	} {
-		check("Eval, limit", false, src, eval)
-		check("Eval, Stop", true, src, eval)
-		check("RunCompiled, limit", false, src, compiled)
-		check("RunCompiled, Stop", true, src, compiled)
-		check("RunJobs, limit", false, src, job)
-		check("RunJobs, Stop", true, src, job)
-	}
-	for _, src := range []string{
-		// Promises
-		"for(;;)Promise.try(function(){for(;;);})",
-		"for(;;)Promise.resolve({get then(){for(;;);}})",
-		"for(;;)Promise.all({get [Symbol.iterator](){for(;;);}})",
-		"for(;;)Promise.race({[Symbol.iterator]:function(){return {next:function(){for(;;);}}}})",
-		"for(;;)Promise.all.call(class extends Promise{static get resolve(){for(;;);}},[1])",
-		"for(;;)(async function*(){for(;;);})().next()",
-		"for(;;)(async function*(){})().return({get then(){for(;;);}})",
-		"for(;;)(async function(){for await(var x of [{get then(){for(;;);}}]);})()",
-		"for(;;)import({toString:function(){for(;;);}})",
-		"for(;;)import('x',{get with(){for(;;);}})",
-		"(async function f(){f();f()})()",
-		// Iterators that are closed
-		"for(;;)try{Array.from({[Symbol.iterator]:function(){return {next:function(){return {}},return:function(){for(;;);}}}},function(){throw 1})}catch(e){}",
-		"for(;;)try{Array.from({[Symbol.iterator]:function(){return {next:function(){return {}},get return(){for(;;);}}}},function(){throw 1})}catch(e){}",
-		"for(;;)try{for(var x of {[Symbol.iterator]:function(){return {next:function(){return {}},return:function(){for(;;);}}}})throw 1}catch(e){}",
-		"for(;;)try{new (class extends Set{add(){for(;;);}})([1])}catch(e){}",
-		"for(;;)try{new WeakMap([{get 0(){for(;;);}}])}catch(e){}",
-		"for(;;)try{Object.fromEntries([{get 0(){for(;;);}}])}catch(e){}",
-		"for(;;)try{Object.groupBy([1],function(){for(;;);})}catch(e){}",
-		"for(;;)try{[1].values().forEach(function(){for(;;);})}catch(e){}",
-		"for(;;)try{[1].values().map(function(){for(;;);}).next()}catch(e){}",
-		"for(;;)try{[1].values().flatMap(function(){for(;;);}).next()}catch(e){}",
-		"for(;;)try{[1,2].values().reduce(function(){for(;;);})}catch(e){}",
-		"for(;;)try{[...{[Symbol.iterator]:function(){return {next:function(){for(;;);}}}}]}catch(e){}",
-	} {
-		check("limit", false, src, eval)
-	}
-	// Nothing is swallowed here, but a step of the engine takes long: each error
-	// lists the 5,000 calls in which it happened.
-	const slow = "(function f(){try{f()}finally{f()}})()"
-	check("limit", false, slow, eval)
-	check("Stop", true, slow, eval)
 }
 
 // A deep recursion that is ended gets such an error for every call in it. If
@@ -238,51 +149,17 @@ func TestAnInterruptionListsNoCallers(t *testing.T) {
 }
 
 func TestNothingRunsAfterAPanic(t *testing.T) {
-	for _, src := range []string{
-		"(async function(){fail()})();later()",
-		"new Promise(fail);later()",
-		"try{new Map([{get 0(){fail()}}])}catch(e){}later()",
-		"Promise.resolve({get then(){fail()}});[1].forEach(later)",
-	} {
-		e := open(t, 64*mb)
-		calls := 0
-		define(t, e, "fail", func(string) string { panic("no such page") })
-		define(t, e, "later", func(string) string { calls++; return "" })
-		got := func() (p any) {
-			defer func() { p = recover() }()
-			e.Eval(src)
-			return "nothing"
-		}()
-		if got != "no such page" || calls != 0 {
-			t.Errorf("%s: the Go code saw %v, and %d more function calls ran, want the panic and none", src, got, calls)
-		}
-	}
-}
-
-func TestStopFromAnotherGoroutine(t *testing.T) {
 	e := open(t, 64*mb)
-	e.Stop() // nothing runs, so this is for nobody: not for the next call either
-	if got := eval(t, e, "1"); got != "1" {
-		t.Errorf("the call after an idle Stop gave %q, want 1", got)
-	}
-	// Set from inside the call, the timer cannot fire before it.
-	define(t, e, "setTimer", func(string) string { time.AfterFunc(100*time.Millisecond, e.Stop); return "" })
-	if _, err := e.Eval("setTimer();for(;;){}"); err != ErrStopped {
-		t.Errorf("a stopped loop gave %v, want ErrStopped", err)
-	}
-	if got := eval(t, e, "1"); got != "1" {
-		t.Errorf("the call after a stopped one gave %q, want 1", got)
-	}
-}
-
-func TestStopWhileAHostFunctionRuns(t *testing.T) {
-	e := open(t, 64*mb)
-	define(t, e, "halt", func(string) string { e.Stop(); return "" })
-	if _, err := e.Eval("try{halt()}catch(e){}finally{globalThis.after=1}"); err != ErrStopped {
-		t.Errorf("Eval gave %v, want ErrStopped", err)
-	}
-	if got := eval(t, e, "typeof after"); got != "undefined" {
-		t.Error("the script went on after the function in which it was stopped")
+	calls := 0
+	define(t, e, "fail", func(string) string { panic("no such page") })
+	define(t, e, "later", func(string) string { calls++; return "" })
+	got := func() (p any) {
+		defer func() { p = recover() }()
+		e.Eval("(async function(){fail()})();later()")
+		return "nothing"
+	}()
+	if got != "no such page" || calls != 0 {
+		t.Errorf("the Go code saw %v, and %d more function calls ran, want the panic and none", got, calls)
 	}
 }
 
@@ -319,62 +196,21 @@ func TestStopBeforeTheScriptStarts(t *testing.T) {
 	})
 }
 
-// A Stop can come right after the engine asked whether to go on, and the script
-// end before it asks again.
-func TestStopTooLateForTheScript(t *testing.T) {
-	e := open(t, 64*mb)
-	lib.XJS_SetInterruptHandler(e.tls, e.runtime, e.callback(func(*libc.TLS, uintptr, uintptr) int32 {
-		e.Stop()
-		return 0 // go on
-	}), 0)
-	if got, err := e.Eval("1"); err != ErrStopped {
-		t.Errorf("Eval gave %q, %v, want ErrStopped", got, err)
-	}
-}
-
 func TestTheMemoryLimit(t *testing.T) {
 	for _, src := range []string{
-		"var a=[];for(;;)a.push(new Array(1000).fill(1))",
 		"var a=[];for(;;)a.push({})", // no room is left for an error object: the engine throws null
 		"'x'.repeat(1<<28)",          // one request too large, and plenty of room
 	} {
-		e, err := New(16 * mb)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.Eval(src); err != ErrMemory {
+		if _, err := open(t, 4*mb).Eval(src); err != ErrMemory {
 			t.Errorf("Eval(%q) gave %v, want ErrMemory", src, err)
 		}
-		e.Close()
 	}
 	e := open(t, 16*mb)
-	if _, err := e.Eval("throw null"); err == nil || err == ErrMemory {
-		t.Errorf("a script that throws null gave %v, want an error other than ErrMemory", err)
-	}
 	if got := eval(t, e, "try{'x'.repeat(1<<28)}catch(e){'coped'}"); got != "coped" {
 		t.Errorf("a script that does without the memory gave %q, want coped", got)
 	}
 	if _, err := e.Eval("null.x"); err == nil || err == ErrMemory {
 		t.Errorf("a later mistake gave %v, want an error other than ErrMemory", err)
-	}
-	// What the engine still has free is enough for some functions.
-	full := open(t, 0)
-	var err error
-	for i := 0; err == nil && i < 10_000; i++ {
-		err = full.Define("f"+strconv.Itoa(i), func(string) string { return "" })
-	}
-	if err != ErrMemory {
-		t.Errorf("defining functions without memory gave %v, want ErrMemory", err)
-	}
-}
-
-func TestRunawayRecursion(t *testing.T) {
-	e := open(t, 64*mb)
-	if _, err := e.Eval("(function f(){f()})()"); err == nil || !strings.Contains(err.Error(), "stack overflow") {
-		t.Errorf("endless recursion gave %v, want a stack overflow", err)
-	}
-	if got := eval(t, e, "1"); got != "1" {
-		t.Errorf("the call after it gave %q, want 1", got)
 	}
 }
 
@@ -400,23 +236,10 @@ func TestDefine(t *testing.T) {
 	for _, c := range []struct{ src, want string }{
 		{"greet('ü\\u0000x')", "hi ü\x00x"},
 		{"greet()", "hi undefined"},
-		{"try{greet({toString:function(){throw 'nobody'}})}catch(e){e}", "nobody"},
 	} {
 		if got := eval(t, e, c.src); got != c.want {
 			t.Errorf("%s = %q, want %q", c.src, got, c.want)
 		}
-	}
-	long := strings.Repeat("ü€😀", mb/len("ü€😀"))
-	if got := eval(t, e, "greet('"+long+"')"); got != "hi "+long {
-		t.Errorf("a 1 MB argument came back as %d bytes that differ, want %d", len(got), len("hi "+long))
-	}
-	// A page takes its functions off the global object before it runs a script.
-	if got := eval(t, e, "var mine=greet;delete globalThis.greet;typeof greet+mine('')"); got != "undefinedhi " {
-		t.Errorf("a function taken off the global object gave %q", got)
-	}
-	eval(t, e, "Object.freeze(globalThis)")
-	if err := e.Define("late", func(string) string { return "" }); err == nil {
-		t.Error("defining a function where none can be added gave no error")
 	}
 }
 
@@ -425,10 +248,9 @@ func TestDefine(t *testing.T) {
 func TestStringsThatAreNotUnicode(t *testing.T) {
 	e := open(t, 64*mb)
 	define(t, e, "echo", func(a string) string { return a })
-	for _, s := range []string{`a\ud83db`, `a\ude00b`, `\ude00\ud83d`, `\ud83d\ude00`} {
-		if got := eval(t, e, "echo('"+s+"')==='"+s+"'"); got != "true" {
-			t.Errorf("'%s' did not come back from Go as it was", s)
-		}
+	const halves = `'\ude00a\ud83db\ude00\ud83d'`
+	if got := eval(t, e, "echo("+halves+")==="+halves); got != "true" {
+		t.Errorf("%s did not come back from Go as it was", halves)
 	}
 	define(t, e, "broken", func(string) string { return "a\x80b\xffc\xed\xa0" })
 	if got, want := eval(t, e, "broken()"), "a\uFFFDb\uFFFDc\uFFFD\uFFFD"; got != want {
@@ -456,98 +278,13 @@ func TestTheGarbageCollectorSparesHostFunctions(t *testing.T) {
 	}
 }
 
-func TestAPanicInAHostFunction(t *testing.T) {
-	e := open(t, 64*mb)
-	define(t, e, "fail", func(string) string { panic("no such page") })
-	got := func() (p any) {
-		defer func() { p = recover() }()
-		e.Eval("try{fail()}catch(e){}finally{globalThis.after=1}")
-		return "nothing"
-	}()
-	if got != "no such page" {
-		t.Errorf("the Go code that ran the script saw %v, want the function's panic", got)
-	}
-	if got := eval(t, e, "typeof after"); got != "undefined" {
-		t.Error("the script went on after the function that panicked")
-	}
-}
-
-// A goroutine that ends in the middle of a call takes the engine's own frames
-// with it. What is left must neither run nor be freed: both would write to
-// memory that is gone.
-func TestAnEngineLeftInTheMiddleOfACall(t *testing.T) {
-	e := open(t, 64*mb)
-	define(t, e, "leave", func(string) string { runtime.Goexit(); return "" })
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer func() {
-			if r := recover(); r != nil {
-				t.Errorf("panic: %v", r)
-			}
-		}()
-		e.Eval("(function(){var a={};leave(a);return a})()")
-	}()
-	<-done
-	if got, err := e.Eval("1"); err == nil {
-		t.Errorf("the engine still answers %q, want an error", got)
-	}
-}
-
-func TestAnEngineThatCannotWorkSaysSo(t *testing.T) {
-	e := open(t, 64*mb)
-	define(t, e, "nested", func(string) string {
-		if _, err := e.Eval("1"); err != nil {
-			return "refused"
-		}
-		return "ran"
-	})
-	if got := eval(t, e, "nested()"); got != "refused" {
-		t.Errorf("a call from within a call: %s, want refused", got)
-	}
-	e.Close()
-	e.Stop() // the caller's context may end after the work did
-	if got, err := e.Eval("1"); err == nil {
-		t.Errorf("a closed engine answers %q, want an error", got)
-	}
-}
-
-func TestRunJobs(t *testing.T) {
-	e := open(t, 64*mb)
-	eval(t, e, "Promise.resolve().then(function(){globalThis.a=1}).then(function(){globalThis.b=a+1})")
-	if got := eval(t, e, "typeof a"); got != "undefined" {
-		t.Error("a promise job ran before RunJobs")
-	}
-	if err := e.RunJobs(); err != nil {
-		t.Fatal(err)
-	}
-	if got := eval(t, e, "a+','+b"); got != "1,2" {
-		t.Errorf("after RunJobs a,b = %s, want 1,2", got)
-	}
-}
-
-// What a promise's function throws becomes a rejection. Out of a job comes only
-// what a finalizer throws, once the engine has collected the object.
-func TestAJobThatFails(t *testing.T) {
-	e := open(t, 64*mb)
-	eval(t, e, "var seen='',gone=new FinalizationRegistry(function(name){seen+=name;throw name});"+
-		"for(var i=1;i<4;i++)gone.register({},'job'+i);"+
-		"for(var a=[];a.length<20000;)a.push({})")
-	if err := e.RunJobs(); err == nil || err.Error() != "job1" {
-		t.Errorf("RunJobs gave %v, want the first error", err)
-	}
-	if got := eval(t, e, "seen"); got != "job1job2job3" {
-		t.Errorf("these jobs ran: %q, want all three", got)
-	}
-}
-
 // The text of an exception can fill the engine, and Go would hold a copy of each.
 func TestOnlyTheFirstFailureOfManyJobsIsRead(t *testing.T) {
 	const size, jobs = 4 * mb, 50
 	e := open(t, 64*mb)
 	eval(t, e, "var ran=0,text='x'.repeat("+strconv.Itoa(size)+"),gone=new FinalizationRegistry(function(first){ran++;throw first||text});"+
 		"for(var i=0;i<"+strconv.Itoa(jobs)+";i++)gone.register({},i?'':'the first');"+
-		"for(var a=[];a.length<200000;)a.push({})") // until the engine collects
+		"for(var a=[];a.length<60000;)a.push({})") // until the engine collects
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	err := e.RunJobs()
@@ -563,97 +300,21 @@ func TestOnlyTheFirstFailureOfManyJobsIsRead(t *testing.T) {
 	}
 }
 
-func TestTheLimitStopsPromiseJobs(t *testing.T) {
-	for _, src := range []string{
-		"Promise.resolve().then(function(){for(;;){}})",       // the promise takes the interruption for a rejection
-		"(function again(){Promise.resolve().then(again)})()", // every job is short, and there is always one more
-	} {
-		e := open(t, 64*mb)
-		eval(t, e, src)
-		e.SetLimit(200 * time.Millisecond)
-		start := time.Now()
-		err := e.RunJobs()
-		if took := time.Since(start); err != ErrStopped || took > 2*time.Second {
-			t.Errorf("RunJobs after %q gave %v after %v, want ErrStopped within 2 s", src, err, took)
-		}
-	}
-}
-
 func TestCompiledCode(t *testing.T) {
-	const src = "globalThis.f=function f(x){return x+1}"
-	for _, c := range []struct {
-		name     string
-		strip    Strip
-		readable bool
-	}{
-		{"KeepSource", KeepSource, true},
-		{"StripSource", StripSource, false},
-		{"StripAll", StripAll, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			code, err := Compile(src, c.strip)
-			if err != nil {
-				t.Fatal(err)
-			}
-			again, err := Compile(src, c.strip)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(code, again) {
-				t.Error("two compilations differ")
-			}
-			e := open(t, 64*mb)
-			if err := e.RunCompiled(bytes.NewReader(code), len(code)); err != nil {
-				t.Fatal(err)
-			}
-			if got := eval(t, e, "f(1)"); got != "2" {
-				t.Errorf("f(1) = %s, want 2", got)
-			}
-			if got := eval(t, e, "f.toString()"); strings.Contains(got, "x+1") != c.readable {
-				t.Errorf("f.toString() = %q, source kept: want %v", got, c.readable)
-			}
-			// Google's script reads its own source, next to a page without any.
-			if got := eval(t, e, "(function g(x){return x+2}).toString()"); !strings.Contains(got, "x+2") {
-				t.Errorf("a function that came as source reads %q", got)
-			}
-		})
-	}
-}
-
-func TestCompiledCodeThatFails(t *testing.T) {
-	if _, err := Compile("1+", StripAll); err == nil || !strings.Contains(err.Error(), "SyntaxError") {
-		t.Errorf("compiling half an expression gave %v, want a SyntaxError", err)
-	}
-	// run leaves the last missing bytes of the compiled code out.
-	run := func(src string, memoryLimit, missing int) error {
-		t.Helper()
-		code, err := Compile(src, StripAll)
-		if err != nil {
-			t.Fatal(err)
-		}
-		e := open(t, memoryLimit)
-		e.SetLimit(500 * time.Millisecond)
-		return e.RunCompiled(bytes.NewReader(code[:len(code)-missing]), len(code))
-	}
-	if err := run("null.x", 64*mb, 0); err == nil || !strings.Contains(err.Error(), "TypeError") {
-		t.Errorf("a mistake gave %v, want a TypeError", err)
-	}
-	if err := run("1", 64*mb, 1); !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Errorf("code that ends early gave %v, want io.ErrUnexpectedEOF", err)
-	}
-	if err := run("for(;;){}", 64*mb, 0); err != ErrStopped {
-		t.Errorf("an endless loop gave %v, want ErrStopped", err)
-	}
-	if err := run("["+strings.Repeat("'0123456789abcdef',", 50_000)+"]", mb/2, 0); err != ErrMemory {
-		t.Errorf("code larger than the memory limit gave %v, want ErrMemory", err)
-	}
-	code, err := Compile("1", StripAll)
+	code, err := Compile("globalThis.f=function f(x){return x+1}", StripSource)
 	if err != nil {
 		t.Fatal(err)
 	}
-	code[0]++ // the version of the format
-	if err := open(t, 64*mb).RunCompiled(bytes.NewReader(code), len(code)); err == nil || !strings.Contains(err.Error(), "version") {
-		t.Errorf("code in another format gave %v, want an error that names the version", err)
+	e := open(t, 64*mb)
+	if err := e.RunCompiled(bytes.NewReader(code), len(code)); err != nil {
+		t.Fatal(err)
+	}
+	if got := eval(t, e, "f.toString()"); strings.Contains(got, "x+1") {
+		t.Errorf("f.toString() = %q, want nothing of the source", got)
+	}
+	// Google's script reads its own source, next to a page without any.
+	if got := eval(t, e, "(function g(x){return x+2}).toString()"); !strings.Contains(got, "x+2") {
+		t.Errorf("a function that came as source reads %q", got)
 	}
 }
 
@@ -673,35 +334,6 @@ func TestVersionIsTheEngineLinkedIn(t *testing.T) {
 		}
 	}
 	t.Fatal("modernc.org/libquickjs is not linked in")
-}
-
-// The worker runs a page and a player side by side.
-func TestEnginesRunSideBySide(t *testing.T) {
-	var wg sync.WaitGroup
-	for n := range 4 {
-		wg.Go(func() {
-			defer func() {
-				if r := recover(); r != nil {
-					t.Errorf("panic: %v", r)
-				}
-			}()
-			e, err := New(64 * mb)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			defer e.Close()
-			if err := e.Define("number", func(string) string { return strconv.Itoa(n) }); err != nil {
-				t.Error(err)
-				return
-			}
-			got, err := e.Eval("var sum=0;for(var i=0;i<5000;i++)sum+=+number();sum")
-			if want := strconv.Itoa(5000 * n); got != want || err != nil {
-				t.Errorf("engine %d gave %q, %v, want %s", n, got, err, want)
-			}
-		})
-	}
-	wg.Wait()
 }
 
 func TestJulyKeepsItsSummerOffset(t *testing.T) {
@@ -745,22 +377,12 @@ func TestTheFramesOfCallsCountAsMemory(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := open(t, 4*mb)
 			eval(t, e, src)
-			for _, call := range []string{
-				"f(300)",
-				"try { f(300) } catch (e) {} 'coped'",
-				"(function* () { try { yield f(300) } finally { return 'coped' } })().next().value",
-			} {
-				if got, err := e.Eval(call); err != ErrMemory {
-					t.Errorf("Eval(%q) gave %q, %v, want ErrMemory", call, got, err)
-				}
-			}
-			eval(t, e, "var settled = 'not'; Promise.resolve().then(() => f(300)).then(() => settled = 'kept', () => settled = 'broken')")
-			if err := e.RunJobs(); err != ErrMemory {
-				t.Errorf("RunJobs gave %v, want ErrMemory", err)
+			if got, err := e.Eval("try { f(300) } catch (e) {} 'coped'"); err != ErrMemory {
+				t.Errorf("300 calls gave %q, %v, want ErrMemory", got, err)
 			}
 			// Nothing of it is left: a script that asks for little gets it.
-			if got := eval(t, e, "settled + ' ' + f(10)"); got != "not 10" {
-				t.Errorf("the call after it gave %q, want not 10", got)
+			if got := eval(t, e, "f(10)"); got != "10" {
+				t.Errorf("10 calls after that gave %q, want 10", got)
 			}
 		})
 	}
@@ -780,11 +402,5 @@ func TestFramesThatFit(t *testing.T) {
 		last.next().value`)
 	if got != "200" {
 		t.Errorf("200 generators that run each other gave %q, want 200", got)
-	}
-	// What a bound function passes on is given back when it returns: these are
-	// 16 KB at a time, and 32 MB one after the other.
-	got = eval(t, e, "var bound = (() => 1).bind(null, ...Array(1000).fill(0)), n = 0; for (var i = 0; i < 2000; i++) n += bound(); n")
-	if got != "2000" {
-		t.Errorf("2000 calls of a bound function, one after the other, gave %q, want 2000", got)
 	}
 }

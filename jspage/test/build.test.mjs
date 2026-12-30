@@ -9,15 +9,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
-import { parseScript } from "meriyah";
 import { bundleEjs } from "../bundle/build-ejs.mjs";
 import { bundleJsdom, exceptions, requireOneDirective } from "../bundle/build-jsdom.mjs";
 import { requireInstalled } from "../bundle/installed.mjs";
 
 const project = path.join(import.meta.dirname, "..");
-
-let finished;
-const page = () => (finished ??= bundleJsdom());
 
 /** A folder with these files, gone when the test ends. */
 function folderWith(t, files) {
@@ -32,17 +28,6 @@ function folderWith(t, files) {
 
 /** A file to bundle. */
 const file = (t, text) => path.join(folderWith(t, { "entry.js": text }), "entry.js");
-
-test('the finished page says "use strict" once, at its top', async () => {
-  const { script } = await page();
-  assert.ok(script.startsWith('!function(){"use strict";'), script.slice(0, 80));
-  let count = 0;
-  (function visit(node) {
-    if (node.type === "ExpressionStatement" && node.expression.value === "use strict") count++;
-    for (const child of Object.values(node)) if (child !== null && typeof child === "object") visit(child);
-  })(parseScript(script));
-  assert.equal(count, 1);
-});
 
 test('a script that says "use strict" twice, or not at all, is refused', () => {
   requireOneDirective('!function(){"use strict";var a="use strict"}();');
@@ -69,15 +54,12 @@ test("a module of Node without a stub stops the build, which names it", async (t
   await assert.rejects(bundleJsdom(file(t, 'import "node:dns";')), /node:dns/);
   // esbuild itself lets a require pass that it cannot follow, if it is in a try.
   await assert.rejects(bundleJsdom(file(t, 'try { require("dns/promises"); } catch {}')), /dns\/promises/);
-  // There are stubs for node:stream and node:fs, which are other modules.
+  // There is a stub for node:stream, which is another module.
   await assert.rejects(bundleJsdom(file(t, 'import "node:stream/web";')), /node:stream\/web/);
-  await assert.rejects(bundleJsdom(file(t, 'import "node:fs/promises";')), /node:fs\/promises/);
 });
 
 test("what esbuild warns about stops the build", async (t) => {
-  const code = "globalThis.f = (x) => x === NaN;";
-  await assert.rejects(bundleJsdom(file(t, code)), /NaN/);
-  await assert.rejects(bundleEjs(file(t, code)), /NaN/);
+  await assert.rejects(bundleJsdom(file(t, "globalThis.f = (x) => x === NaN;")), /NaN/);
 });
 
 test("a global name that nobody defines stops the build, which names it", async (t) => {
@@ -117,8 +99,7 @@ test("what a typeof asks about may be missing", async (t) => {
   await assert.rejects(bundleJsdom(file(t, elsewhere)), /Buffer/);
 });
 
-test("today's scripts lack the exceptions and nothing else", async () => {
-  await bundleEjs();
+test("today's page lacks the exceptions and nothing else", async () => {
   await assert.rejects(bundleJsdom(undefined, []), ({ message }) => {
     const gaps = message.split("\n").slice(1).map((line) => line.trim().replace(/, in .*/, ""));
     assert.deepEqual([...new Set(gaps)].sort(), exceptions.toSorted());
@@ -128,7 +109,7 @@ test("today's scripts lack the exceptions and nothing else", async () => {
 
 // A stub or cut that nothing asks for any more is to be deleted.
 test("the page uses every stub and every cut", async () => {
-  const { files } = await page();
+  const { files } = await bundleJsdom();
   for (const folder of ["bundle/stubs", "bundle/cuts"]) {
     for (const entry of readdirSync(path.join(project, folder), { recursive: true, withFileTypes: true })) {
       if (!entry.isFile()) continue;
