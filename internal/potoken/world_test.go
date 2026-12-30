@@ -176,16 +176,21 @@ func wantHarmless(t *testing.T, text string) {
 	}
 }
 
-// fakeLog keeps the lines at Debug. Any other is an error, unless a test expects it.
+// fakeLog fails the test when there is a secret or an address in a line, and when a line is
+// above Debug, unless the test expects it.
 type fakeLog struct {
 	t *testing.T
 
 	mu     sync.Mutex
-	lines  []string
 	errors int // how many lines at Error the test still expects
 }
 
-func (l *fakeLog) Debug(msg string, args ...any) { l.add(msg, args) }
+func (l *fakeLog) Debug(msg string, args ...any) {
+	for _, arg := range args {
+		msg += fmt.Sprintf(" %+v", arg)
+	}
+	wantHarmless(l.t, msg)
+}
 
 func (l *fakeLog) Info(msg string, args ...any) { l.tooLoud(msg, args) }
 func (l *fakeLog) Warn(msg string, args ...any) { l.tooLoud(msg, args) }
@@ -204,30 +209,6 @@ func (l *fakeLog) tooLoud(msg string, args []any) {
 	l.t.Errorf("a line above Debug: %s %v", msg, args)
 }
 
-func (l *fakeLog) add(msg string, args []any) {
-	line := msg
-	for i, arg := range args {
-		if i%2 == 0 {
-			line += fmt.Sprintf(" %v=", arg)
-		} else {
-			line += fmt.Sprintf("%+v", arg)
-		}
-	}
-	wantHarmless(l.t, line)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.lines = append(l.lines, line)
-}
-
-// has reports whether there is a line with all of these in it.
-func (l *fakeLog) has(parts ...string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.ContainsFunc(l.lines, func(line string) bool {
-		return !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(line, part) })
-	})
-}
-
 // fakeHost is the host of the script worker. What it does for the maker is noted with the
 // page: "run 2.1" is for BotGuard on the first page of the second worker.
 type fakeHost struct {
@@ -239,7 +220,6 @@ type fakeHost struct {
 	gone   chan struct{} // closed when this worker ends
 	opened int           // how many pages this worker has opened
 	pages  map[jshost.PageID]*fakePage
-	began  map[string]time.Time // when BotGuard's run on a page began, by its name
 	did    []string
 	takes  map[string]time.Duration // how long "open", "run" and "token" take
 	fails  map[string]error         // what goes wrong, by its note
@@ -265,7 +245,12 @@ type fakeAnswer struct {
 
 const answerMark = "SECRET answer "
 
-var errWorkerGone = fmt.Errorf("%w: exit status 2", jshost.ErrGone)
+var (
+	errWorkerGone = fmt.Errorf("%w: exit status 2", jshost.ErrGone)
+	errNoStart    = fmt.Errorf("%w: exit status 1", jshost.ErrUnavailable)
+	errNoFunction = wire.NewError(wire.KindScript, "no token function")
+	errTooLong    = wire.NewError(wire.KindTime, "asking BotGuard did not finish")
+)
 
 func newFakeHost(t *testing.T) *fakeHost {
 	return &fakeHost{
@@ -273,7 +258,6 @@ func newFakeHost(t *testing.T) *fakeHost {
 		worker: 1,
 		gone:   make(chan struct{}),
 		pages:  map[jshost.PageID]*fakePage{},
-		began:  map[string]time.Time{},
 		takes:  map[string]time.Duration{"open": 100 * time.Millisecond, "run": 200 * time.Millisecond, "token": 10 * time.Millisecond},
 		fails:  map[string]error{},
 	}
@@ -343,7 +327,7 @@ func (h *fakeHost) awaitStart(ctx context.Context) error {
 		case <-time.After(time.Until(since.Add(time.Minute))):
 		}
 	}
-	return fmt.Errorf("%w: exit status 1", jshost.ErrUnavailable)
+	return errNoStart
 }
 
 // work notes what the worker does on a page, and lets the time pass that it takes.
@@ -417,9 +401,6 @@ func (h *fakeHost) BotGuard(ctx context.Context, p jshost.PageID, in wire.BotGua
 		return "", wire.NewError(wire.KindRequest, "BotGuard has already run on this page")
 	}
 	page.ran, page.in, page.interpreter = true, in, string(interpreter)
-	h.mu.Lock()
-	h.began[pageName(p)] = time.Now()
-	h.mu.Unlock()
 	number := in.Program[strings.LastIndex(in.Program, " ")+1:]
 	if err := h.work(ctx, "run", p, " homepage "+number); err != nil {
 		return "", err

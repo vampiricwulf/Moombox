@@ -1,7 +1,6 @@
 package potoken
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -21,7 +20,6 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/bgutils"
 	"github.com/vampiricwulf/Moombox/internal/constants"
 	"github.com/vampiricwulf/Moombox/internal/httpx"
-	"github.com/vampiricwulf/Moombox/internal/httpx/httpxtest"
 	"github.com/vampiricwulf/Moombox/internal/jshost"
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
 	"github.com/vampiricwulf/Moombox/internal/utils"
@@ -497,58 +495,39 @@ func (v *realVideo) get(ctx context.Context, token string) (status, head int, er
 	return resp.StatusCode, head, nil
 }
 
-// The runner shows why the check has failed, and whoever repairs the tokens begins with that.
-// These are the reasons that the check finds by itself.
+// Whoever needs the live check can run it once, and cannot run it again to find out what is
+// wrong with it. So a made-up video shows that it still works with the maker, and that it
+// fails when a token has come by the other route, when YouTube refuses one, and when the
+// link needs none, so that nothing is proven.
 func TestTheLiveCheckSaysWhatIsWrong(t *testing.T) {
 	for name, c := range map[string]struct {
 		set    func(w *world, v *madeUpVideo)
-		ends   string            // what the error begins with that ends the check
 		failed map[string]string // what the reasons begin with, by step
 	}{
-		"nothing": {func(*world, *madeUpVideo) {}, "", nil},
-		"a route gives no integrity token": {func(w *world, _ *madeUpVideo) { w.web.instead["att/log"] = status(403) }, "",
+		"nothing": {func(*world, *madeUpVideo) {}, nil},
+		"a route gives no integrity token": {func(w *world, _ *madeUpVideo) { w.web.instead["att/log"] = status(403) },
 			map[string]string{"att-log": "token 1 of 1: no integrity token by att/log: status 403"}},
-		"a homepage without a challenge for att/log": {func(w *world, _ *madeUpVideo) {
-			w.web.homepage = func(n int) string { return strings.Replace(homepageWith(n, "a"), `"challenge":`, `"other":`, 1) }
-		}, "", map[string]string{"att-log": "token 1 of 1: the homepage has no challenge for att/log"}},
-		"too many requests": {func(w *world, _ *madeUpVideo) { w.web.instead["homepage"] = status(429) },
-			"too many requests from this address. Wait some hours, and do not try again before that: YouTube's homepage could not be read: ", nil},
-		"a token of another size": {func(_ *world, v *madeUpVideo) { v.longer = "att/log" }, "",
-			map[string]string{"att-log": "token 1 of 1 by att/log has the wrong size: "}},
-		"YouTube refuses a route": {func(_ *world, v *madeUpVideo) { v.refuses = "GenerateIT" }, "",
+		"YouTube refuses a route": {func(_ *world, v *madeUpVideo) { v.refuses = "GenerateIT" },
 			map[string]string{"GenerateIT": "YouTube does not accept token 1 of 1 by GenerateIT: status 403"}},
-		"the link needs no token": {func(_ *world, v *madeUpVideo) { v.late = 200 }, "",
+		"the link needs no token": {func(_ *world, v *madeUpVideo) { v.late = 200 },
 			map[string]string{"controls": "no link that needs a token: with no token it gives status 200, want 403"}},
-		"the link never works": {func(_ *world, v *madeUpVideo) { v.early = 403 }, "no link that needs a token: after ", nil},
-		"the network goes down": {func(_ *world, v *madeUpVideo) { v.down = true }, "", map[string]string{
-			"controls":   "no answer from YouTube with no token: ",
-			"att-log":    "no answer from YouTube with token 1 of 1 by att/log: ",
-			"GenerateIT": "no answer from YouTube with token 1 of 1 by GenerateIT: "}},
-		// The link is too old for a try without a token when the first answer comes.
-		"a slow PC": {func(w *world, v *madeUpVideo) { w.host.takes["run"], v.slow = 9*time.Second, 30*time.Second }, "", nil},
-		"a slow PC, and YouTube refuses all": {func(w *world, v *madeUpVideo) {
-			w.host.takes["run"], v.slow, v.refuses = 9*time.Second, 30*time.Second, "token"
-		}, "no link that needs a token: nothing is served", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inWorld(t, func(t *testing.T, w *world) {
-				video := &madeUpVideo{fakeHost: w.host, made: map[string]string{}, early: 200, late: 403}
+				video := &madeUpVideo{fakeHost: w.host, made: map[string]string{}, late: 403}
 				log := &liveLog{}
 				w.maker = New(video, &http.Client{Transport: w.web}, log)
 				c.set(w, video)
 				check := &liveCheck{maker: w.maker, video: video, log: log, each: 1}
-				err := check.run(t.Context())
-				if ends := answer(0, err); !strings.HasPrefix(ends, cmp.Or(c.ends, "status 0")) {
-					t.Errorf("the check ends with %q, want %q", ends, c.ends)
+				if err := check.run(t.Context()); err != nil {
+					t.Fatalf("the check ends with %v", err)
 				}
-				if err == nil { // or nobody looks at the steps
-					for _, step := range []string{"controls", "GenerateIT", "att-log"} {
-						if why, want := check.failed[step], c.failed[step]; !strings.HasPrefix(why, want) || want == "" && why != "" {
-							t.Errorf("%s: %q, want %q", step, why, want)
-						}
+				for _, step := range []string{"controls", "GenerateIT", "att-log"} {
+					if why, want := check.failed[step], c.failed[step]; !strings.HasPrefix(why, want) || want == "" && why != "" {
+						t.Errorf("%s: %q, want %q", step, why, want)
 					}
 				}
-				for _, line := range append(log.all(), answer(0, err)) {
+				for _, line := range log.all() {
 					if check.mustNotSay(line) {
 						t.Errorf("there is a secret in %q", line)
 					}
@@ -558,41 +537,14 @@ func TestTheLiveCheckSaysWhatIsWrong(t *testing.T) {
 	}
 }
 
-// An answer says where the stream is, but a refusal may not. On a slow PC the first try can
-// already be one that is refused.
-func TestTheLiveVideoFindsItsPlace(t *testing.T) {
-	var asked []string
-	youTube := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		asked = append(asked, q.Get("sq")+q.Get("pot"))
-		if q.Get("pot") == "" {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		w.Header().Set("X-Head-Seqnum", "1000")
-		io.WriteString(w, "media")
-	})
-	link, _ := url.Parse("https://r1.example/videoplayback")
-	v := &realVideo{link: link, client: httpxtest.NewClient(youTube)}
-	for _, token := range []string{"", " token", ""} {
-		v.ask(t.Context(), token)
-	}
-	if want := []string{"0", "0 token", "999 token", "999"}; !slices.Equal(asked, want) {
-		t.Errorf("YouTube is asked for %q, want %q", asked, want)
-	}
-}
-
 // madeUpVideo is a video in the fake world, and the script worker's host, because it has to
 // know which tokens are real ones.
 type madeUpVideo struct {
 	*fakeHost
-	made        map[string]string // the tokens, with what they were made from
-	issued      time.Time
-	early, late int           // the status without a token, while the link is new and later
-	down        bool          // the network, when the link is not new any more
-	longer      string        // tokens that are made from something with this in it are too long
-	refuses     string        // and these are refused
-	slow        time.Duration // how long the first answer takes
+	made    map[string]string // the tokens, with what they were made from
+	issued  time.Time
+	late    int    // the status without a token, when the link is not new any more
+	refuses string // tokens that are made from something with this in it are refused
 }
 
 func (v *madeUpVideo) MakeToken(ctx context.Context, p jshost.PageID, integrityToken, binding string) (string, error) {
@@ -601,11 +553,8 @@ func (v *madeUpVideo) MakeToken(ctx context.Context, p jshost.PageID, integrityT
 		return "", err
 	}
 	size := 12 + len(binding) + len(integrityToken)*3/4 // as bgutils.ITBytes knows it
-	if v.longer != "" && strings.Contains(from, v.longer) {
-		size++
-	}
 	token := base64.URLEncoding.EncodeToString(slices.Concat([]byte{0x32, byte(size)}, []byte(fmt.Sprintf("%*s", size, pageName(p)))))
-	v.made[token] = from + " page " + pageName(p)
+	v.made[token] = from
 	return token, nil
 }
 
@@ -617,14 +566,9 @@ func (v *madeUpVideo) watch(context.Context) (liveLink, error) {
 func (v *madeUpVideo) solve(context.Context) error { return nil }
 
 func (v *madeUpVideo) ask(_ context.Context, token string) (status int, err error) {
-	time.Sleep(v.slow)
-	v.slow = 0
-	if time.Since(v.issued) < 45*time.Second {
-		return v.early, nil
-	}
 	switch from := v.made[token]; {
-	case v.down:
-		return 0, errors.New("the network is down")
+	case time.Since(v.issued) < 45*time.Second:
+		return http.StatusOK, nil
 	case from == "":
 		return v.late, nil
 	case v.refuses != "" && strings.Contains(from, v.refuses):

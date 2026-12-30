@@ -2122,7 +2122,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 **BotGuard / PO Token**
 
 - How a token is made: `TestAToken`, `TestManyBindings`, `TestAHeldPageIsNoAttempt`, `TestFreshTokens`, `internal/potoken/maker_test.go`
-- YouTube's homepage: `TestHomepageData`, `TestAFailedLoad`, `TestHowOftenTheHomepageIsLoaded`, `TestAHomepageThatMayBeToBlame`, `internal/potoken/homepage_test.go`; what is sent: `TestIdentity`, `TestTheClient`, `internal/potoken/routes_test.go`
+- YouTube's homepage: `TestHomepageData`, `TestAFailedLoad`, `TestHowOftenTheHomepageIsLoaded`, `TestAHomepageThatMayBeToBlame`, `internal/potoken/homepage_test.go`; what is sent: `TestIdentity`, `TestWhatAttLogGets`, `internal/potoken/routes_test.go`
 - Reading a challenge: `TestTextOnAPageStaysAsItIs`, `TestOnlyTheFirstChallengeCounts`, `TestAPageWithAHostileDescription`, `internal/botguard/page_test.go`
 - The two routes: `TestRoutes`, `TestTheCurrentRoute`, `TestTheTimeOfTheFirstRoute`, `TestTokensAreForgotten`, `internal/potoken/routes_test.go`
 - Who reports a refused link: `TestTheHooksOfACaptureReportItsLink`, `TestAManifestFreeCaptureReportsTheLinkThatItHas`, `TestARebuildAfterARefusalGetsANewToken`, `TestTheLastLinkBeforeTheLoopGivesUpIsReported`, `TestARefusedSetupReportsItsLink`, `TestARefusedVideoLinkIsReported`, `TestTheLastRefusalOfAVideoIsReported`, and not at its end: `TestRefusedForAge`, `internal/worker/refused_link_test.go`
@@ -2130,7 +2130,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 - What a report does to the finished tokens: `TestNoFinishedTokenStays`, `internal/bgutils/pot_invalidate_test.go`
 - `bypassCache`: `TestABypassMintNeverJoinsAnOrdinaryOne`, `TestAnOrdinaryMintJoinsABypassOneInFlight`, `internal/bgutils/pot_bypass_inflight_test.go`
 - The leader's trouble: `TestALeadersCancellationIsNotTheWaitersAnswer`, `internal/bgutils/pot_leader_cancel_test.go`; `TestAMintTimeoutIsTheWaitersAnswer`, `internal/bgutils/pot_leader_deadline_test.go`; `TestAWaiterWithTheTimeOutlivesALeaderWithout`, `internal/bgutils/pot_worker_outage_test.go`
-- No secret gets into the log: `TestTheLogKeepsSecrets`, `internal/potoken/maker_test.go`; `TestTheProviderLogsNoTokenAndNoBinding`, `internal/bgutils/pot_mint_log_test.go`
+- No secret gets into the log: every test of the token maker looks for one (`fakeLog`, `internal/potoken/world_test.go`); `TestTheProviderLogsNoTokenAndNoBinding`, `internal/bgutils/pot_mint_log_test.go`
 
 **GVS (Segment-URL) PO Tokens**
 
