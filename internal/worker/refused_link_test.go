@@ -270,6 +270,7 @@ func TestATokenThatWaitedForAnAdIsAskedForAgain(t *testing.T) {
 		{"nothing was refused", web, web, false, nil, "token-for-vodpot-1", "token-for-vodpot-1", []string{"mint vodpot"}, 0},
 		{"a link was refused, and only the picture carries a token", web, tv, true, nil, "token-for-vodpot-2", "", again, 0},
 		{"only the sound carries one", tv, web, true, nil, "", "token-for-vodpot-2", again, 0},
+		{"neither does", tv, tv, true, nil, "", "", []string{"link refused of another job"}, 0},
 		{"no new one comes in time", web, web, true, hangs, "token-for-vodpot-1", "token-for-vodpot-1", again, credentialRefreshTimeout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
