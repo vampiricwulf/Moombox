@@ -360,7 +360,13 @@ func TestNoHomepageAtAll(t *testing.T) {
 		"no challenge on it": {func(web *fakeWeb) { web.instead["homepage"] = text("<html>SECRET") }, "ytcfg"},
 		"too large":          {func(web *fakeWeb) { web.instead["homepage"] = text(homepageWith(1, "a") + strings.Repeat(" ", 4<<20)) }, "larger than 4 MB"},
 		"no script":          {func(web *fakeWeb) { web.instead["interpreter"] = status(404) }, "script did not come: status 404"},
-		"a script too large": {func(web *fakeWeb) { web.instead["interpreter"] = text(strings.Repeat(" ", 20<<20+1)) }, "larger than 20 MB"},
+		"a script too large": {func(web *fakeWeb) {
+			web.instead["interpreter"] = func(w http.ResponseWriter, _ *http.Request) {
+				if n, _ := io.WriteString(w, strings.Repeat(" ", 40<<20)); n == 40<<20 {
+					web.t.Error("a script of 40 MB is read to its end")
+				}
+			}
+		}, "larger than 20 MB"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inWorld(t, func(t *testing.T, w *world) {
@@ -394,6 +400,13 @@ func TestAMintThatFailsWithOldData(t *testing.T) {
 			w.web.noRoute(text("[]"))
 			if err := w.wantNoToken(t, "without a homepage", true); !strings.HasPrefix(err.Error(), captcha+"no integrity token by GenerateIT: ") {
 				t.Errorf("the error is %q, want the homepage and the route in it", err)
+			}
+			clear(w.web.instead)
+			w.sleep(time.Hour)
+			w.wantToken(t, "when YouTube answers again", "video", true)
+			w.web.noRoute(text("[]"))
+			if err := w.wantNoToken(t, "without a route", true); strings.Contains(err.Error(), "homepage") {
+				t.Errorf("the error is %q, but the homepage has been read since", err)
 			}
 		},
 		"no worker can be started": func(t *testing.T, w *world) {
@@ -611,5 +624,10 @@ func TestAPanicInALoad(t *testing.T) {
 		w.web.panics = ""
 		time.Sleep(10 * time.Second)
 		w.wantToken(t, "the next load", "video", false)
+
+		// It can come with every load, when YouTube has changed the page. The last data serves then.
+		w.log.errors, w.web.panics = 1, "homepage"
+		w.sleep(3 * time.Hour)
+		w.wantToken(t, "with the last homepage", "video", true)
 	})
 }

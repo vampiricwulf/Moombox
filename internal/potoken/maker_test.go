@@ -50,6 +50,7 @@ func TestManyBindings(t *testing.T) {
 		for i := range 10 {
 			all = append(all, beside(t, func() { w.wantToken(t, "at once", fmt.Sprintf("video%d", i), false) }))
 		}
+		w.maker.HoldsMinter() // the race detector sees whether it looks without the lock
 		for _, done := range all {
 			<-done
 		}
