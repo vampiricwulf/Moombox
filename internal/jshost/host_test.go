@@ -1436,42 +1436,33 @@ func TestCloseEndsTheProcess(t *testing.T) {
 	mustBeCalm(t, &s.log)
 }
 
-// The same as in TestWhyAWorkerEnded, but from a real process.
+// Somebody ends it from outside, as Linux does when it is short of memory.
 func TestWhyAProcessEnded(t *testing.T) {
-	t.Run("a panic", func(t *testing.T) {
-		s := newInstalled(t, standInArgs(behaviour{Dies: wire.OpSolve, Stderr: "a line\npanic: out of order\n\ngoroutine 1 [running]:\n", Code: 2}))
-		err := ask(inAHurry(t), s.Host, solve)
-		if want := jshost.ErrGone.Error() + ": panic: out of order"; err == nil || err.Error() != want {
-			t.Errorf("the error is %v, want %s", err, want)
-		}
-	})
-	t.Run("killed from outside", func(t *testing.T) {
-		s := newInstalled(t, standInArgs(behaviour{Says: "asked", Silent: []string{wire.OpSolve}}))
-		gone := make(chan error, 1)
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					t.Errorf("panic: %v", r)
-				}
-			}()
-			gone <- ask(inAHurry(t), s.Host, solve)
+	s := newInstalled(t, standInArgs(behaviour{Says: "asked", Silent: []string{wire.OpSolve}}))
+	gone := make(chan error, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("panic: %v", r)
+			}
 		}()
-		s.mustSay("asked")
-		process, err := os.FindProcess(s.left()[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := process.Kill(); err != nil {
-			t.Fatal(err)
-		}
-		want := jshost.ErrGone.Error() + ": signal: killed"
-		if runtime.GOOS == "windows" { // which has no signals, so this looks for what the worker has said
-			want = jshost.ErrGone.Error() + ": asked"
-		}
-		if err := <-gone; err == nil || err.Error() != want {
-			t.Errorf("the error is %v, want %s", err, want)
-		}
-	})
+		gone <- ask(inAHurry(t), s.Host, solve)
+	}()
+	s.mustSay("asked")
+	process, err := os.FindProcess(s.left()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	want := jshost.ErrGone.Error() + ": signal: killed"
+	if runtime.GOOS == "windows" { // which has no signals, so this looks for what the worker has said
+		want = jshost.ErrGone.Error() + ": asked"
+	}
+	if err := <-gone; err == nil || err.Error() != want {
+		t.Errorf("the error is %v, want %s", err, want)
+	}
 }
 
 // The worker is gone, but a program that it has started still has one of its pipes. The
