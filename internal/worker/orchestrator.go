@@ -962,6 +962,7 @@ func (o *DownloadOrchestrator) runVodDownloadWithRefresh(ctx context.Context, jo
 	for attempt := 1; ; attempt++ {
 		preVideo, preAudio := downloaderSeq(result.VideoDownloader), downloaderSeq(result.AudioDownloader)
 		if err := o.runDownloaders(ctx, result); err != nil {
+			o.reportRefusedLinks(jobCtx, result)
 			return result, err
 		}
 		if jobCtx.Job.Platform != "youtube" || ctx.Err() != nil {
@@ -972,6 +973,7 @@ func (o *DownloadOrchestrator) runVodDownloadWithRefresh(ctx context.Context, jo
 		if !behindHead {
 			return result, nil
 		}
+		o.reportRefusedLinks(jobCtx, result)
 		freshInfo, err := jobCtx.YT.GetVideoInfo(ctx, jobCtx.Job.VideoID)
 		if err != nil || freshInfo == nil {
 			o.logger.Warn("VOD refresh: re-extraction failed; keeping incomplete result", "err", err, "jobID", jobCtx.Job.ID)

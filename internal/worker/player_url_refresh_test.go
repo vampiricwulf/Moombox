@@ -60,7 +60,7 @@ func TestRefreshGvsCredentialsAdoptsTheFreshPlayerURL(t *testing.T) {
 				Formats: []youtube.Format{{Itag: 140, URL: "https://setup.invalid/videoplayback?id=1&n=abc123", Source: "web_creator"}},
 			}
 
-			baseURL, _ := refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, nil, nil, "vd-123", "test")
+			baseURL, _ := refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, &linkHolder{}, nil, "vd-123", "test")
 
 			if baseURL != tc.wantURL {
 				t.Errorf("baseURL = %q, want %q", baseURL, tc.wantURL)

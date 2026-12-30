@@ -457,8 +457,8 @@ use that only if nothing was recorded (see [Jobs](jobs.md#error)). A backlog VOD
 does not fail at once when the helper cannot be started: it goes back to
 `Queued` and is [retried up to three times](jobs.md#backlog-retries).
 
-If the helper cannot be started at all, a download first waits up to a minute
-for it. The job's log says which path it took and why.
+If the helper cannot be started at all, a download first waits for it, for a
+minute or a little more. The job's log says which path it took and why.
 
 What you can do about a warning that stays is in
 [Troubleshooting](../help/troubleshooting.md#youtube-tokens-or-signatures-are-failing).

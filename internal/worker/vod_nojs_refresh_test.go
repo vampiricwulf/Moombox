@@ -54,7 +54,7 @@ func TestNoJSVodStreamRefreshesOnANoJSCopy(t *testing.T) {
 
 	job, _ := reextractJob(t)
 	job.Logger = discardLogger{} // two downloaders log at once
-	info := &youtube.VideoInfo{PlayerURL: nPlayer, StreamStatus: youtube.StreamVOD,
+	info := &youtube.VideoInfo{PlayerURL: nPlayer, StreamStatus: youtube.StreamVOD, ExtractedAt: time.Now().Add(-6 * time.Hour),
 		Formats: relabel(srv.formats(1), "visionos", youtube.AuthLevelVisionOS, false)}
 	res, err := DownloadVod(context.Background(), job, info, failingSigSolver{}, &bgutils.PotProvider{}, func() bool { return true })
 	if err != nil {

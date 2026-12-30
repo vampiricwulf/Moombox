@@ -273,7 +273,7 @@ func TestVodURLRefreshSeedsTheSetupGuess(t *testing.T) {
 	setup := &youtube.VideoInfo{StreamStatus: youtube.StreamVOD, PlayerURL: player,
 		GvsBinding: "vd-A", GvsBindingKind: youtube.BindingVisitorData, GvsBindingGuessed: true}
 	served := youtube.Format{Itag: 137, URL: old, ContentLength: "1000", Source: "web_creator"}
-	refresh := vodURLRefresh(context.Background(), job, setup, served, old, stubCipherSolver{}, minter, "VOD video")
+	refresh := vodURLRefresh(context.Background(), job, setup, served, heldURL(old), stubCipherSolver{}, minter, "VOD video")
 	if gotURL, gotToken := refresh(); gotURL != freshURL || gotToken != "tok-vd-B" {
 		t.Errorf("refresh = (%q, %q), want the fresh URL with tok-vd-B — the setup's guess seeds the state", gotURL, gotToken)
 	}

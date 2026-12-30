@@ -91,6 +91,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 	// answer into a value no CDN accepts. So a path n no solver answers fails
 	// the setup at Step 4, after the token mint and the manifest fetch, where
 	// yt-dlp skips the manifest before either; the job ends the same way.
+	player := "" // that solved something in the manifest's URL, or in those of the streams
 	resolved, err := cipher.RoutedResolveURL(ctx, solver, cipher.ResolveURLRequest{
 		StreamURL: dashURL,
 		PlayerURL: videoInfo.DashPlayerURL(),
@@ -103,7 +104,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		// while the n was being solved.
 		return nil, fmt.Errorf("DASH: resolve the manifest URL: %w", err)
 	case resolved.URL != dashURL:
-		dashURL = resolved.URL
+		dashURL, player = resolved.URL, videoInfo.DashPlayerURL()
 		job.Logger.Debug("[Cipher] decrypted DASH manifest URL")
 	}
 
@@ -171,13 +172,18 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		}
 	}
 
+	// The manifest and every segment are the same link to YouTube.
+	link := mediaLink{url: dashURL, since: madeAt(videoInfo), player: player, token: dashPoToken, tokenSince: linkNow()}
+
 	// Step 3: Fetch and parse DASH manifest
 	manifestData, status, err := fetchURL(ctx, dashURL)
 	if err != nil {
 		return nil, fmt.Errorf("fetch DASH manifest: %w", err)
 	}
 	if status == http.StatusForbidden {
-		reportRefusedLink(job, []string{videoInfo.DashPlayerURL()}, players, potProvider, "the DASH manifest (HTTP 403)")
+		refused := link
+		refused.judgedAtOnce, refused.guessed = true, guessedPot
+		reportRefusedLink(job, refused, players, potProvider, "the DASH manifest (HTTP 403)")
 	}
 	// A manifest refused (403) the token minted under a guessed binding was
 	// refused for that token, most likely: it is bound to an identity the
@@ -263,6 +269,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		}
 		if decrypted != streams[i].BaseURL {
 			streams[i].BaseURL = decrypted
+			link.player = videoInfo.DashPlayerURL()
 			decryptCount++
 		}
 	}
@@ -385,6 +392,8 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 	if videoStream != nil {
 		result.HasVideo = true
 		result.VideoPath = filepath.Join(job.StagingDir, "video_stream")
+		link.url = videoStream.BaseURL
+		result.VideoLink = holdLink(link)
 		result.VideoDownloader = newSegmentDownloader(engine.DownloaderOptions{
 			BaseURL:                  videoStream.BaseURL,
 			OutputFile:               result.VideoPath,
@@ -417,7 +426,9 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		if solver != nil {
 			origURL := originalBaseURLs[videoStream.Itag]
 			result.VideoDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, videoInfo.DashPlayerURL(), players, potProvider, "DASH video")
+				if !invalidate403Caches(job, result.VideoLink.refused(result.VideoDownloader), players, potProvider, "DASH video") {
+					return "" // the rebuild gets another link: an n solved in this one helps nobody
+				}
 				if videoInfo.DashPlayerURL() == "" {
 					return ""
 				}
@@ -430,6 +441,8 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		result.HasAudio = true
 		result.AudioItag = audioStream.Itag
 		result.AudioPath = filepath.Join(job.StagingDir, "audio_stream")
+		link.url = audioStream.BaseURL
+		result.AudioLink = holdLink(link)
 		result.AudioDownloader = newSegmentDownloader(engine.DownloaderOptions{
 			BaseURL:                  audioStream.BaseURL,
 			OutputFile:               result.AudioPath,
@@ -455,7 +468,9 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		if solver != nil {
 			origURL := originalBaseURLs[audioStream.Itag]
 			result.AudioDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, videoInfo.DashPlayerURL(), players, potProvider, "DASH audio")
+				if !invalidate403Caches(job, result.AudioLink.refused(result.AudioDownloader), players, potProvider, "DASH audio") {
+					return ""
+				}
 				if videoInfo.DashPlayerURL() == "" {
 					return ""
 				}

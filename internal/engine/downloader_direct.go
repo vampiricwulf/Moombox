@@ -257,6 +257,7 @@ const directRefreshAttempts = 2
 // refreshCredentials — this path fetches one chunk at a time, and
 // directRefreshAttempts bounds it per chunk.
 func (d *SegmentDownloader) refreshDirectURL(status int) error {
+	d.lastRefused.Store(false) // OnCredentialRefresh hears of it, whatever it brings
 	freshURL, freshToken := d.opts.OnCredentialRefresh()
 	if freshURL == "" && freshToken == "" {
 		return errors.New("the URL refresh returned nothing")
@@ -573,6 +574,7 @@ func (d *SegmentDownloader) streamDirectOnce(parent context.Context) (int, bool,
 		return 0, true, idleFetchError(ctx, idle, fmt.Errorf("download: %w", redact.MediaError(err)))
 	}
 	reportSuccess("engine/fetch")
+	d.noteAnswer(resp.StatusCode, nil)
 	resp.Body = &idleBody{rc: resp.Body, timer: idleTimer, idle: idle}
 	defer resp.Body.Close()
 	status := resp.StatusCode

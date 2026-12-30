@@ -94,13 +94,29 @@ func (w *world) wantNoPageLeft(t *testing.T) {
 }
 
 // wantToken makes a token.
-func (w *world) wantToken(t *testing.T, when, binding string, fresh bool) {
+func (w *world) wantToken(t *testing.T, when, binding string, fresh bool) (token string) {
 	t.Helper()
 	token, err := w.maker.Mint(t.Context(), binding, fresh)
 	if err != nil || !strings.HasPrefix(token, "SECRET token for "+binding+" ") {
 		t.Errorf("%s: Mint gives %q, %v, want a token for %s", when, token, err, binding)
 	}
+	return token
 }
+
+// judged is how old a link is when YouTube looks at its token, as far as we know. From then
+// on it looks at every request.
+const judged = 45 * time.Second
+
+// refused tells the maker of a refused link that is so old. It has had its token from the
+// beginning.
+func (w *world) refused(token string, age time.Duration) {
+	began := w.maker.now().Add(-age)
+	w.maker.LinkRefused(token, began, began)
+}
+
+// anyLinkRefused tells the maker of a refused link with a token that it does not know, for
+// the tests in which it does not matter which one it was.
+func (w *world) anyLinkRefused() { w.refused("SECRET token from before the start", judged) }
 
 // wantNoToken asks for a token that cannot be made, and returns the error.
 func (w *world) wantNoToken(t *testing.T, when string, fresh bool) error {

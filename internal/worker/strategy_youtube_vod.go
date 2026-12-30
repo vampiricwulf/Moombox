@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/bgutils"
 	"github.com/vampiricwulf/Moombox/internal/cipher"
@@ -192,8 +193,8 @@ func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	// those ride bare — see youtube.GvsTokenRequired — until a refusal long
 	// before a URL's expiry says otherwise (the whole-file refresh's token
 	// fallback, refreshVodURL).
-	// Video and audio can come from different clients, so the token is
-	// minted at most once and passed per stream, only where that stream's
+	// Video and audio can come from different clients, so one token is
+	// minted for both and passed per stream, only where that stream's
 	// own Source requires it. Bound the same way as the DASH mint (see
 	// strategy_youtube_dash.go's mint block for the binding rationale).
 	//
@@ -440,6 +441,8 @@ func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	// the post-cipher-resolution URLs; these (not the raw Format.URL) are
 	// what the engine fetches.
 	if result.HasVideo && result.VideoPath != "" && videoResolved != "" {
+		result.VideoLink = holdLink(mediaLink{url: videoResolved, since: madeAt(videoInfo),
+			player: solvedBy(result.VideoFormat, videoInfo.PlayerURL), token: videoPoToken, tokenSince: linkNow()})
 		result.VideoDownloader = newSegmentDownloader(engine.DownloaderOptions{
 			BaseURL:             videoResolved,
 			OutputFile:          result.VideoPath,
@@ -450,12 +453,14 @@ func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 			SegmentWorkers:      job.Config.SegmentWorkers,
 			PoToken:             videoPoToken,
 			IsOnline:            isOnline,
-			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.VideoFormat, videoResolved, solver, vodRefreshMinter(potProvider), "VOD video"),
+			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.VideoFormat, result.VideoLink, solver, vodRefreshMinter(potProvider), "VOD video"),
 			Logger:              newScopedLogger(job.Logger, "jobID", job.Job.ID, "stream", "video"),
 		})
 	}
 
 	if result.HasAudio && result.AudioPath != "" && audioResolved != "" {
+		result.AudioLink = holdLink(mediaLink{url: audioResolved, since: madeAt(videoInfo),
+			player: solvedBy(result.AudioFormat, videoInfo.PlayerURL), token: audioPoToken, tokenSince: linkNow()})
 		result.AudioDownloader = newSegmentDownloader(engine.DownloaderOptions{
 			BaseURL:             audioResolved,
 			OutputFile:          result.AudioPath,
@@ -466,7 +471,7 @@ func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 			SegmentWorkers:      job.Config.SegmentWorkers,
 			PoToken:             audioPoToken,
 			IsOnline:            isOnline,
-			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.AudioFormat, audioResolved, solver, vodRefreshMinter(potProvider), "VOD audio"),
+			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.AudioFormat, result.AudioLink, solver, vodRefreshMinter(potProvider), "VOD audio"),
 			Logger:              newScopedLogger(job.Logger, "jobID", job.Job.ID, "stream", "audio"),
 		})
 	}
@@ -476,8 +481,32 @@ func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	// the missing_pot re-extract's — or it is refused with a 403 like every
 	// URL of that response (waitForPlayback).
 	at, source := latestPlayback(result.VideoFormat, result.AudioFormat)
+	ad := playbackWaitLeft(videoInfo, at, time.Now()) > 0
 	if err := waitForPlayback(ctx, job, videoInfo, at, source, "VOD"); err != nil {
 		return nil, fmt.Errorf("VOD: waiting out the pre-roll ad: %w", err)
+	}
+
+	// The token has waited for the ad too. If YouTube has refused a link in that
+	// time, of whatever job, this token may be refused for the same reason, and
+	// the provider does not hold it any more (bgutils.PotProvider.LinkRefused): a
+	// new one takes its place. Otherwise the provider gives the same one again.
+	// Without a new one in time the old one has to do.
+	if ad && vodPoToken != "" {
+		mintCtx, cancel := context.WithTimeout(ctx, credentialRefreshTimeoutFor(job.Config))
+		tok, err := mintGvsPoToken(mintCtx, potProvider, st.mint.binding)
+		cancel()
+		if err == nil && tok != "" && tok != vodPoToken {
+			job.Logger.Info("[POT] a new GVS token after the pre-roll ad — the one from before it is outdated",
+				"jobID", job.Job.ID, "tokenLength", len(tok), "itBytes", itBytesAttr(tok, st.mint.binding))
+			if videoNeedsPot && result.VideoDownloader != nil {
+				result.VideoDownloader.SetPoToken(tok)
+				result.VideoLink.renew(mediaLink{token: tok, tokenSince: linkNow()})
+			}
+			if audioNeedsPot && result.AudioDownloader != nil {
+				result.AudioDownloader.SetPoToken(tok)
+				result.AudioLink.renew(mediaLink{token: tok, tokenSince: linkNow()})
+			}
+		}
 	}
 
 	return result, nil

@@ -20,8 +20,7 @@ import (
 //
 // Mutants: URLExpiry left out of either downloader's options (its row);
 // liveURLRenewal arming a post-live run (the post-live row); the renewal
-// built on refreshGvsCredentials, or renewGvsCredentials invalidating
-// whatever recovering says (the visitor data is gone after the renewal);
+// reporting a refused link (the visitor data is gone after the renewal);
 // either downloader's renewal resolving the other stream's itag (its itag=).
 func TestManifestlessLiveDownloadersRenewBeforeExpiry(t *testing.T) {
 	orig := refreshVideoInfo

@@ -131,6 +131,7 @@ func (t *mismatchTally) ipBlockShape() bool {
 // (a TV answer for a broadcast states isLiveContent, and reads VOD).
 func (p *PlayerAPI) finishExtraction(ctx context.Context, info *VideoInfo, wp *WatchPageResult, videoID string, tally *mismatchTally, wpParsed *VideoInfo) (*VideoInfo, error) {
 	if info != nil {
+		info.ExtractedAt = p.playbackNow()
 		info.FormatDiag.DRMSkipped, info.FormatDiag.CollapsedRenditions = extractionStateFrom(ctx).poolCounts()
 		// The whole extraction's language_map, the response that yielded info
 		// filling in whatever no earlier response stated.

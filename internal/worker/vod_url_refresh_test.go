@@ -343,7 +343,7 @@ func TestVodMissingPotStreamRefreshesItsURL(t *testing.T) {
 	job, _ := reextractJob(t)
 	job.Logger = discardLogger{} // two downloaders log at once
 	info := &youtube.VideoInfo{PlayerURL: "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js", StreamStatus: youtube.StreamVOD,
-		Formats: relabel(srv.formats(1), "web_creator", youtube.AuthLevelWebCreator)}
+		ExtractedAt: time.Now().Add(-6 * time.Hour), Formats: relabel(srv.formats(1), "web_creator", youtube.AuthLevelWebCreator)}
 	res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, &bgutils.PotProvider{}, func() bool { return true })
 	if err != nil {
 		t.Fatal(err)

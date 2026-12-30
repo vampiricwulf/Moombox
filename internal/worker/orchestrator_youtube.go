@@ -716,7 +716,7 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 			// which is why the old link has nothing more, nor at one segment that
 			// stays refused, where the link is good.
 			if isQualityLost && !qualityChanged {
-				o.renewRefusedLink(jobCtx, result)
+				o.reportRefusedLinks(jobCtx, result)
 			}
 
 			// Re-fetch manifest FIRST to determine if quality actually changed.
@@ -1091,6 +1091,12 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 				attachProgress(result)
 				continue
 			}
+			// Not before YouTube's answer above: the stream could have ended, and no
+			// link would follow. Nor after the wait below, which is as long as a
+			// refusal counts (potoken.Maker.LinkRefused). And also when there are no
+			// checks left, or the next job gets the token of the last link.
+			o.reportRefusedLinks(jobCtx, result)
+
 			checks := consecutiveLiveChecks.Add(1)
 			if checks >= maxConsecutiveLiveChecks {
 				o.logger.Warn("YouTube reported live too many times with no segments, forcing end",
@@ -1141,9 +1147,6 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 				curCtx.AudioStartSeq = result.AudioDownloader.CurrentSeq()
 			}
 			stoppedVideoSeq, stoppedAudioSeq := curCtx.VideoStartSeq, curCtx.AudioStartSeq
-			// Not before YouTube's answer above: the stream could have ended, and no
-			// link would follow.
-			o.renewRefusedLink(jobCtx, result)
 			if switchBack(freshInfo, stoppedVideoSeq, stoppedAudioSeq) {
 				// curCtx is the new part's now: the stopped part's context,
 				// and the forced start on it, are not read again.
@@ -1497,28 +1500,27 @@ func qualityChangeQuiet(waiting bool, sinceLastSeg time.Duration) time.Duration 
 	return sinceLastSeg
 }
 
-// renewRefusedLink goes before a rebuild. When the downloads that stopped holds
-// ended on a refusal (engine.SegmentDownloader.StoppedOnRefusal), the rebuild
-// renews a refused link: the token maker and the link's player hear of that
-// first, and the finished tokens go (reportRefusedLink), so that the setup has a
-// new one made.
+// reportRefusedLinks reports the links on which the downloads of a run have stopped
+// (engine.SegmentDownloader.StoppedOnRefusal), each by reportRefusedLink. It goes
+// before whatever asks for a token next: a rebuild, which the finished token would
+// get refused again, or in the end the next job.
 //
-// The 403 hooks report most refusals themselves (invalidate403Caches), and then
-// the maker hears of the link twice, which costs one more BotGuard run at most.
-// But they are for segments, so they miss an HLS playlist that is refused. They
-// fire once for a download, so they miss a second refusal. And the engine leaves
-// them alone when the answer to a DASH segment names the token, because they
-// drop what was learned from the player as well, which is not at fault then.
-func (o *DownloadOrchestrator) renewRefusedLink(jobCtx *JobContext, stopped *DownloadResult) {
-	var playerURLs []string
-	if d := stopped.VideoDownloader; d != nil && d.StoppedOnRefusal() {
-		playerURLs = append(playerURLs, stopped.VideoPlayerURL)
-	}
-	if d := stopped.AudioDownloader; d != nil && d.StoppedOnRefusal() {
-		playerURLs = append(playerURLs, stopped.AudioPlayerURL)
-	}
-	if len(playerURLs) > 0 {
-		reportRefusedLink(jobCtx, playerURLs, o.players, o.potProvider, "the link of a live capture")
+// Most refusals of a capture are reported on the way. OnCipherFailure does it once
+// for a download, and OnCredentialRefresh of a manifest-free one each time, every
+// 5 s at most. Then the maker hears of the link twice, which costs one more BotGuard
+// run at most. What they miss is an HLS playlist that is refused, because they are
+// for segments, a second refusal of a DASH or HLS capture, and an answer to a DASH
+// segment that names the token: the engine leaves OnCipherFailure alone then,
+// because that has the player hear of the link as well, which is not at fault.
+func (o *DownloadOrchestrator) reportRefusedLinks(jobCtx *JobContext, stopped *DownloadResult) {
+	for _, s := range []struct {
+		d    *engine.SegmentDownloader
+		link *linkHolder // nil on Twitch
+		what string
+	}{{stopped.VideoDownloader, stopped.VideoLink, "video, at the end of a run"}, {stopped.AudioDownloader, stopped.AudioLink, "audio, at the end of a run"}} {
+		if s.d != nil && s.link != nil && s.d.StoppedOnRefusal() {
+			reportRefusedLink(jobCtx, s.link.refused(s.d), o.players, o.potProvider, s.what)
+		}
 	}
 }
 

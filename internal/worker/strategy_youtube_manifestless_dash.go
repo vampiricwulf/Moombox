@@ -408,6 +408,14 @@ func DownloadManifestlessDash(
 		// OnCipherFailure site. Both closures share this one local so
 		// neither can observe a later mutation of the videoStream pointer.
 		videoItagChosen := videoStream.Itag
+		result.VideoLink = holdLink(mediaLink{url: videoStream.BaseURL, since: madeAt(videoInfo),
+			player: solvedBy(formatByItag(videoInfo.Formats, videoItagChosen), videoInfo.PlayerURL), token: videoPot, tokenSince: linkNow()})
+		refusedVideo := func() bool {
+			return invalidate403Caches(job, result.VideoLink.refused(result.VideoDownloader), players, potProvider, "manifestless DASH video")
+		}
+		renewVideo := func() (string, string) {
+			return refreshGvsCredentials(ctx, job, videoInfo, videoItagChosen, solver, result.VideoLink, potProvider, bindingValue, "manifestless DASH video")
+		}
 		result.VideoDownloader = newSegmentDownloader(engine.DownloaderOptions{
 			BaseURL:             videoStream.BaseURL,
 			OutputFile:          result.VideoPath,
@@ -427,14 +435,13 @@ func DownloadManifestlessDash(
 			IsOnline:            isOnline,
 			Logger:              newScopedLogger(job.Logger, "jobID", job.Job.ID, "stream", "video"),
 			OnCredentialRefresh: func() (string, string) {
-				return refreshGvsCredentials(ctx, job, videoInfo, videoItagChosen, solver, players, potProvider, bindingValue, "manifestless DASH video")
+				refusedVideo()
+				return renewVideo()
 			},
 			// Renewed before its URL expires while the stream is live
 			// (liveURLRenewal, audit G48).
-			URLExpiry: liveURLRenewal(videoInfo),
-			OnProactiveRefresh: func() (string, string) {
-				return renewGvsCredentials(ctx, job, videoInfo, videoItagChosen, solver, players, potProvider, bindingValue, "manifestless DASH video (renewal before expiry)", false)
-			},
+			URLExpiry:          liveURLRenewal(videoInfo),
+			OnProactiveRefresh: renewVideo,
 			CheckStreamStatus: func(ctx context.Context) (bool, error) {
 				info, err := job.YT.ProbeVideoStatus(ctx, job.Job.VideoID)
 				return observeYouTubeStatusProbe(job, info, err)
@@ -448,7 +455,9 @@ func DownloadManifestlessDash(
 		// the DashStreamInfo copy was mutated with the resolved one.
 		if videoInfo.PlayerURL != "" && solver != nil {
 			result.VideoDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, result.VideoPlayerURL, players, potProvider, "manifestless DASH video")
+				if !refusedVideo() || !result.VideoLink.fromSetup() {
+					return "" // solving the setup's URL again would bring back a link that was renewed
+				}
 				fresh, err := resolveFormatURLByItag(ctx, videoInfo.Formats, videoItagChosen, solver, videoInfo.PlayerURL)
 				if err != nil {
 					job.Logger.Warn("manifestless DASH video: fresh URL re-resolve failed", "jobID", job.Job.ID, "err", err)
@@ -479,6 +488,14 @@ func DownloadManifestlessDash(
 		// DownloaderOptions literal) so OnCredentialRefresh and the later
 		// OnCipherFailure share one immutable snapshot of the chosen itag.
 		audioItagChosen := audioStream.Itag
+		result.AudioLink = holdLink(mediaLink{url: audioStream.BaseURL, since: madeAt(videoInfo),
+			player: solvedBy(formatByItag(videoInfo.Formats, audioItagChosen), videoInfo.PlayerURL), token: audioPot, tokenSince: linkNow()})
+		refusedAudio := func() bool {
+			return invalidate403Caches(job, result.AudioLink.refused(result.AudioDownloader), players, potProvider, "manifestless DASH audio")
+		}
+		renewAudio := func() (string, string) {
+			return refreshGvsCredentials(ctx, job, videoInfo, audioItagChosen, solver, result.AudioLink, potProvider, bindingValue, "manifestless DASH audio")
+		}
 		result.AudioDownloader = newSegmentDownloader(engine.DownloaderOptions{
 			BaseURL:             audioStream.BaseURL,
 			OutputFile:          result.AudioPath,
@@ -498,14 +515,13 @@ func DownloadManifestlessDash(
 			IsOnline:            isOnline,
 			Logger:              newScopedLogger(job.Logger, "jobID", job.Job.ID, "stream", "audio"),
 			OnCredentialRefresh: func() (string, string) {
-				return refreshGvsCredentials(ctx, job, videoInfo, audioItagChosen, solver, players, potProvider, bindingValue, "manifestless DASH audio")
+				refusedAudio()
+				return renewAudio()
 			},
 			// Renewed before its URL expires while the stream is live
 			// (liveURLRenewal, audit G48).
-			URLExpiry: liveURLRenewal(videoInfo),
-			OnProactiveRefresh: func() (string, string) {
-				return renewGvsCredentials(ctx, job, videoInfo, audioItagChosen, solver, players, potProvider, bindingValue, "manifestless DASH audio (renewal before expiry)", false)
-			},
+			URLExpiry:          liveURLRenewal(videoInfo),
+			OnProactiveRefresh: renewAudio,
 			CheckStreamStatus: func(ctx context.Context) (bool, error) {
 				info, err := job.YT.ProbeVideoStatus(ctx, job.Job.VideoID)
 				return observeYouTubeStatusProbe(job, info, err)
@@ -513,7 +529,9 @@ func DownloadManifestlessDash(
 		})
 		if videoInfo.PlayerURL != "" && solver != nil {
 			result.AudioDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, result.AudioPlayerURL, players, potProvider, "manifestless DASH audio")
+				if !refusedAudio() || !result.AudioLink.fromSetup() {
+					return "" // solving the setup's URL again would bring back a link that was renewed
+				}
 				fresh, err := resolveFormatURLByItag(ctx, videoInfo.Formats, audioItagChosen, solver, videoInfo.PlayerURL)
 				if err != nil {
 					job.Logger.Warn("manifestless DASH audio: fresh URL re-resolve failed", "jobID", job.Job.ID, "err", err)

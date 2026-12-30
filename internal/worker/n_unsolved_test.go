@@ -438,7 +438,7 @@ func TestRefreshResolvesTheFreshNEachTime(t *testing.T) {
 				if path == "segmented" {
 					info := &youtube.VideoInfo{PlayerURL: nPlayer, Formats: []youtube.Format{{Itag: 137, URL: current, Source: "tv_auth"}}}
 					refresh = func() string {
-						u, _ := refreshGvsCredentials(context.Background(), job, info, 137, routed, nil, nil, "vd", "test")
+						u, _ := refreshGvsCredentials(context.Background(), job, info, 137, routed, &linkHolder{}, nil, "vd", "test")
 						return u
 					}
 				} else {

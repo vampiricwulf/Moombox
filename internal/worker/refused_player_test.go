@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/bgutils"
 	"github.com/vampiricwulf/Moombox/internal/cipher"
@@ -90,12 +91,12 @@ func TestARefusedLinkKeepsTheRawPlayer(t *testing.T) {
 	})
 	maker := &recordingMaker{}
 	pot := bgutils.NewPotProvider(maker, discardLogger{})
-	askForAnotherVideo(t, pot)
 	job, _ := vodPotJob(t)
 	job.YT = youtube.NewService(cookies.NewCookieJar(), discardLogger{})
 	job.YT.SetVisitorData("visitor")
 
-	invalidate403Caches(job, playerURL, players, pot, "test")
+	now := time.Now()
+	invalidate403Caches(job, mediaLink{since: now, player: playerURL, token: "of the link", tokenSince: now}, players, pot, "test")
 
 	if raw, err := os.ReadFile(kept + ".js"); string(raw) != script {
 		t.Errorf("the raw script is %q, %v, want it as it was", raw, err)
@@ -114,20 +115,17 @@ func TestARefusedLinkKeepsTheRawPlayer(t *testing.T) {
 	if got := job.YT.GetVisitorData(); got != "" {
 		t.Errorf("the visitor data is %q, want none", got)
 	}
-	askForAnotherVideo(t, pot)
-	told := maker.told()
-	if n := len(told) - len(slices.DeleteFunc(slices.Clone(told), func(s string) bool { return s == "mint another-video" })); n != 2 || !slices.Contains(told, "link refused") {
-		t.Errorf("the token maker was told %q, want it to hear of the link and to make the other video's token again", told)
+	if told, want := maker.told(), []string{"link refused of the link"}; !slices.Equal(told, want) {
+		t.Errorf("the token maker was told %q, want %q", told, want)
 	}
 }
 
 // A rebuild reports the player of the link that was refused, and no other. The picture and
 // the sound of a capture can come from two clients, whose players are not the same.
 //
-// Mutants: the player of the extraction taken for a link that came from another client; both
-// reported when one was refused; the picture's reported for the sound.
+// Mutants: both reported when one was refused; the picture's link reported for the sound.
 func TestARebuildReportsThePlayerOfTheRefusedLink(t *testing.T) {
-	const own = "https://www.youtube.com/s/player/0fd1ce12/player_ias_tcl.vflset/en_US/base.js" // of the client that a link came from
+	const own = "https://www.youtube.com/s/player/0fd1ce12/player_ias_tcl.vflset/en_US/base.js" // of the client that the picture comes from
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
 	defer srv.Close()
 	download := func() *engine.SegmentDownloader {
@@ -139,52 +137,27 @@ func TestARebuildReportsThePlayerOfTheRefusedLink(t *testing.T) {
 	if err := refused.Start(t.Context()); err == nil || !refused.StoppedOnRefusal() {
 		t.Fatalf("Start = %v, StoppedOnRefusal = %v; want a run that stopped on a refusal", err, refused.StoppedOnRefusal())
 	}
-	manifestFree := manifestlessPotInfo("tv_auth", "tv_auth")
-	manifestFree.PlayerURL = nPlayer
-	manifestFree.Formats[0].PlayerURL = own
-	dash, hls := newManifestServer(t, potTestMPD).URL+"/manifest", newManifestServer(t, potTestMaster).URL+"/master"
-
-	for _, c := range []struct {
+	job, _ := vodPotJob(t)
+	players, heard := playersThatHear(t)
+	o := &DownloadOrchestrator{logger: discardLogger{}, players: players}
+	for _, end := range []struct {
 		name         string
-		info         *youtube.VideoInfo
-		hls          bool
-		video, sound string
+		video, sound *engine.SegmentDownloader
+		want         []string
 	}{
-		{"HLS", &youtube.VideoInfo{PlayerURL: nPlayer, HlsManifestURL: hls, HlsManifestSource: "tv_auth", HlsManifestPlayerURL: own}, true, own, own},
-		{"HLS from the extraction's client", &youtube.VideoInfo{PlayerURL: nPlayer, HlsManifestURL: hls, HlsManifestSource: "tv_auth"}, true, nPlayer, nPlayer},
-		{"DASH", &youtube.VideoInfo{PlayerURL: nPlayer, DashManifestURL: dash, DashManifestSource: "tv_auth", DashManifestPlayerURL: own}, false, own, own},
-		{"no manifest", manifestFree, false, own, nPlayer},
+		{"the picture's link refused", refused, good, []string{own}},
+		{"the sound's", good, refused, []string{nPlayer}},
+		{"both", refused, refused, []string{own, nPlayer}},
+		{"none", good, good, nil},
+		{"the picture's, and there is no sound", refused, nil, []string{own}},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			w, _ := testWorkerSetup(t)
-			o := w.orchestrator
-			job, _ := vodPotJob(t)
-			players, heard := playersThatHear(t)
-			o.solver, o.players = stubCipherSolver{}, players
-			c.info.StreamStatus = youtube.StreamLive
-			res, err := o.refreshDownload(t.Context(), job, c.info, c.hls)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, end := range []struct {
-				name         string
-				video, sound *engine.SegmentDownloader
-				want         []string
-			}{
-				{"the picture's link refused", refused, good, []string{c.video}},
-				{"the sound's", good, refused, []string{c.sound}},
-				{"both", refused, refused, []string{c.video, c.sound}},
-				{"none", good, good, nil},
-				{"the picture's, and there is no sound", refused, nil, []string{c.video}},
-			} {
-				stopped := *res
-				stopped.VideoDownloader, stopped.AudioDownloader = end.video, end.sound
-				o.renewRefusedLink(job, &stopped)
-				if got := heard(); !slices.Equal(got, end.want) {
-					t.Errorf("%s: the solver has heard of %q, want %q", end.name, got, end.want)
-				}
-			}
+		o.reportRefusedLinks(job, &DownloadResult{
+			VideoDownloader: end.video, VideoLink: holdLink(mediaLink{since: time.Now(), player: own}),
+			AudioDownloader: end.sound, AudioLink: holdLink(mediaLink{since: time.Now(), player: nPlayer}),
 		})
+		if got := heard(); !slices.Equal(got, end.want) {
+			t.Errorf("%s: the solver has heard of %q, want %q", end.name, got, end.want)
+		}
 	}
 }
 
@@ -217,12 +190,13 @@ func TestARefusedSetupReportsItsPlayer(t *testing.T) {
 			setup := DownloadDash
 			if c.setup == "HLS" {
 				setup = DownloadHls
-				info.HlsManifestURL, info.HlsManifestSource, info.HlsManifestPlayerURL = srv.URL+"/m", "tv_auth", own
+				info.HlsManifestURL, info.HlsManifestSource, info.HlsManifestPlayerURL = srv.URL+"/n/"+nChal+"/m", "tv_auth", own
 			} else {
-				info.DashManifestURL, info.DashManifestSource, info.DashManifestPlayerURL = srv.URL+"/m", "tv_auth", own
+				info.DashManifestURL, info.DashManifestSource, info.DashManifestPlayerURL = srv.URL+"/m?n="+nChal, "tv_auth", own
 			}
 			pot := bgutils.NewPotProvider(&recordingMaker{}, discardLogger{})
-			if res, err := setup(t.Context(), job, info, nil, players, pot, nil); err == nil {
+			solver, _ := nSolver(solvedAs, nil)
+			if res, err := setup(t.Context(), job, info, solver, players, pot, nil); err == nil {
 				t.Fatalf("the setup = %+v, want it to fail", res)
 			}
 			if got := heard(); !slices.Equal(got, c.want) {
