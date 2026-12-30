@@ -452,14 +452,16 @@ func TestConfigPutFiresGoSoftLimitCallback(t *testing.T) {
 
 // TestConfigPutPassesOverRetiredSettings: a dashboard page that was opened
 // before an update can still send settings that are gone since. They are keys
-// the API does not know: the rest of the save is stored.
+// the API does not know: what they hold is not looked at (here a pair that was
+// refused while it was known), and the rest of the save is stored.
 //
-// Mutant: a key the API does not know refused.
+// Mutants: a check of the retired pair back in validateConfigUpdates; a key the
+// API does not know refused.
 func TestConfigPutPassesOverRetiredSettings(t *testing.T) {
 	f := newConfigRoutesFixture(t)
 	putConfig(t, f, map[string]any{
 		"bgutils": map[string]any{"use_sidecar": false},
-		"memory":  map[string]any{"sidecar_soft_limit_mb": 600, "go_soft_limit_mb": 300},
+		"memory":  map[string]any{"sidecar_soft_limit_mb": 600, "sidecar_hard_limit_mb": 512, "go_soft_limit_mb": 300},
 	})
 	if got := f.store.Snapshot().Memory.GoSoftLimitMB; got != 300 {
 		t.Errorf("go_soft_limit_mb = %d, want the 300 sent beside the retired settings", got)
