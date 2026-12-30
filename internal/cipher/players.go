@@ -41,6 +41,10 @@ func NewPlayers(cacheDir string, logger interface {
 	return s, nil
 }
 
+// InTempFolder reports whether the scripts are in the system's temporary folder, because
+// the user's own cannot be used.
+func (s *Players) InTempFolder() bool { return s.playerCache.inTemp }
+
 // Sweep deletes the scripts that nobody has asked for in a day, with everything that is
 // kept beside them.
 func (s *Players) Sweep() {

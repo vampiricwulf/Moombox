@@ -1,21 +1,21 @@
 package cipher
 
-// The Go port of ejs, yt-dlp's solver (bgutil-sidecar/vendor/ejs/src/yt/solver,
-// pinned by ejsPortVersion; owner ruling RV-12). ejs parses the player with
-// meriyah, drops the statements that only have side effects, finds the
-// URL-builder function by the shape of its AST, appends `_result.n` and
-// `_result.sig`, and prints the program again with astring. Here the same
-// matching runs on goja's parser and AST, and the output is made by cutting and
-// inserting source text at node offsets, so neither meriyah nor astring has to
-// run. The answers are ejs's by upstream's own test vectors
-// (TestEjsPortVectors in internal/jsworker); the text is not byte-for-byte what
-// ejs prints.
+// The Go port of ejs, yt-dlp's solver (jspage/vendor/ejs/src/yt/solver, pinned
+// by ejsPortVersion; owner ruling RV-12). ejs parses the player with meriyah,
+// drops the statements that only have side effects, finds the URL-builder
+// function by the shape of its AST, appends `_result.n` and `_result.sig`, and
+// prints the program again with astring. Here the same matching runs on goja's
+// parser and AST, and the output is made by cutting and inserting source text
+// at node offsets, so neither meriyah nor astring has to run. The answers are
+// ejs's by upstream's own test vectors (TestEjsPortVectors in
+// internal/jsworker); the text is not byte-for-byte what ejs prints.
 //
-// Every function below names the ejs function it ports. A change to the
-// vendored ejs needs the matching change here, gated by the vector test, and
-// a new ejsPortVersion (TestEjsPortPinMatchesVendoredEjs). Any other change
-// to what preprocessPlayer outputs, a fix to the port with the pin where it
-// is, bumps ejsPortRevision.
+// Every function below names the ejs function it ports. When the vendored ejs
+// changes, the port follows, gated by the vector test, with a new
+// ejsPortVersion. A repair by upstream need not wait for that: until then, what
+// the port cannot solve, ejs solves, and ejs_ahead.txt says why the port is
+// behind (checkEjsPin). Any other change to what preprocessPlayer outputs, a
+// fix to the port with the pin where it is, bumps ejsPortRevision.
 
 import (
 	"errors"
@@ -35,9 +35,8 @@ import (
 )
 
 // ejsPortVersion is the ejs commit this port mirrors: the content of
-// bgutil-sidecar/vendor/ejs/VERSION when it was last brought in line. It is
-// part of PortVersion, so nobody uses what the port of another ejs has
-// prepared.
+// jspage/vendor/ejs/VERSION when it was last brought in line. It is part of
+// PortVersion, so nobody uses what the port of another ejs has prepared.
 const ejsPortVersion = "c47fb1b54215afa4f6a3d557ad65bb724022f6ba"
 
 // ejsPortRevision counts the changes to preprocessPlayer's output made with

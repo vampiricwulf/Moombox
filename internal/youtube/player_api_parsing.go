@@ -92,12 +92,10 @@ func (p *PlayerAPI) parsePlayerResponse(ctx context.Context, data map[string]any
 	// Parse playability
 	playErr, playReason := parsePlayabilityStatus(playabilityStatus)
 
-	// Parse formats. Cipher decryption is deferred to post-selection by
-	// the worker strategies (Stage 3 of the cipher pipeline rework) — see
-	// docs/plans/cipher-pipeline-rework.md. The returned formats may
-	// carry EncryptedSig populated and a raw `url=` value in URL; the
-	// strategy resolves them via cipher.ResolveFormatURL right before
-	// constructing SegmentDownloaders.
+	// Parse formats. No challenge is solved here: the returned formats may
+	// carry EncryptedSig and a raw `url=` value in URL, and the worker's
+	// strategy resolves those that it has selected (cipher.ResolveFormatURL)
+	// right before it constructs the SegmentDownloaders.
 	formats, formatDiag := p.parseFormats(ctx, streamingData)
 	langs := noteAudioLanguages(streamingData)
 	extractionStateFrom(ctx).noteAudioLanguages(langs)
@@ -690,10 +688,8 @@ func playerCallScopeFrom(ctx context.Context) playerCallScope {
 // parseFormats extracts format metadata + raw stream URLs from a
 // streamingData map. Cipher decryption (sig + n) is intentionally NOT
 // performed here — strategies do it post-selection via
-// cipher.ResolveFormatURL on the chosen format(s) only. This avoids
-// the 7-26 cipher calls per stream setup that the previous
-// parseFormatsWithCipher implementation paid even though most formats
-// were discarded by selection.
+// cipher.ResolveFormatURL on the chosen format(s) only: a response has 7
+// to 26 of them, and selection discards most.
 //
 // For sigCipher entries, the raw `url=` part of the cipher string is
 // stored in Format.URL and the `s` / `sp` parts in EncryptedSig /

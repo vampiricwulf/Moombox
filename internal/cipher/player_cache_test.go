@@ -91,6 +91,9 @@ func TestWhereTheRawPlayersAre(t *testing.T) {
 			if got := log.above.Load(); got != c.above {
 				t.Errorf("%d lines above Debug, want %d", got, c.above)
 			}
+			if want := c.want != c.dir; pc.inTemp != want {
+				t.Errorf("it says that the temporary folder is in use: %v, want %v", pc.inTemp, want)
+			}
 			if there, err := os.ReadDir(filepath.Join(c.want, "player_cache")); err != nil || len(there) != 0 {
 				t.Errorf("%v, %v is in the folder at first, want nothing", there, err)
 			}

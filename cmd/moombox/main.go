@@ -473,6 +473,17 @@ func run(configPath string, logLevelOverride string, useTUI bool) bool {
 		}
 		upd.CleanupOldBinary()
 	}
+	// What else an older version has left on the disk goes at the same moment: until now it
+	// could have come back. It is there without an updater, too, as in Docker.
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Error("panic while deleting what an older version has left", "panic", r)
+			}
+		}()
+		userCacheDir, _ := os.UserCacheDir() // "" if the user has none
+		removeNodeLeftovers(userCacheDir, s.helper.players.InTempFolder(), log)
+	}()
 
 	// Initial disk space check (populate immediately so status bar has data).
 	var initialOutputDir string

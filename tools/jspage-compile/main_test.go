@@ -42,13 +42,13 @@ func repository(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.CopyFS(root, fstest.MapFS{
-		"jspage/package.json":                {},
-		"jspage/package-lock.json":           {},
-		"jspage/build.mjs":                   {},
-		"jspage/bundle/a.js":                 {},
-		"bgutil-sidecar/vendor/ejs/VERSION":  {},
-		"bgutil-sidecar/vendor/ejs/src/a.ts": {},
-		"internal/jsassets/assets.go":        {},
+		"jspage/package.json":         {},
+		"jspage/package-lock.json":    {},
+		"jspage/build.mjs":            {},
+		"jspage/bundle/a.js":          {},
+		"jspage/vendor/ejs/VERSION":   {},
+		"jspage/vendor/ejs/src/a.ts":  {},
+		"internal/jsassets/assets.go": {},
 	}); err != nil {
 		t.Fatal(err)
 	}

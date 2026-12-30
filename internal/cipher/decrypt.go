@@ -250,10 +250,8 @@ type ResolveFormatRequest struct {
 // decryption (always, since YouTube format URLs always carry an
 // encrypted n).
 //
-// This was previously done eagerly in parseFormatsWithCipher for every
-// format in the response (7-26 calls per stream setup); deferring to
-// post-selection means only the chosen format(s) pay the cost. See
-// docs/plans/cipher-pipeline-rework.md Stage 3.
+// It is for formats that have been selected: a response has 7 to 26 of them,
+// and one or two are used.
 //
 // On error the caller (worker strategy) should mark this format as
 // broken in its in-memory exclusion set and re-run selection, unless

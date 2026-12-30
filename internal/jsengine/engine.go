@@ -329,9 +329,10 @@ const pollSteps = 100
 // Every call in progress is looked at, each time, at about 6 ns for each:
 // between two polls a script can leave every call and make as many others.
 // What begins and ends between two polls is not seen. A script that counts its
-// steps can have 367 MB in frames there, or its engine's limit in allocations
-// beside the frames that fitted, and only the worker's look at its whole
-// process stands behind that.
+// steps can have 367 MB in frames there, and at the same time its engine's
+// limit in allocations, on top of the frames that fitted at the last poll. One
+// page alone was seen to bring the worker to 803 MB on Windows that way. Only
+// the worker's look at its whole process stands behind that, at 1 GB.
 //
 // A script that has filled its engine has nothing left for a frame. It ends at
 // the next poll, also when it has caught the refusal.

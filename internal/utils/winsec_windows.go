@@ -18,10 +18,9 @@ import (
 // from the parent directory.
 //
 // It REPLACES who can reach a folder and everything under it, so it is for a
-// folder that is Moombox's own and nothing else: the sidecar cache under the
-// user cache directory, and a browser profile folder in the call that created
-// it. It is never applied to a folder that already existed and that Moombox
-// did not make (owner ruling, 2026-11-19): up to v2.9.9 it ran on the cookie
+// folder that is Moombox's own and nothing else: a browser profile folder, in
+// the call that created it. It is never applied to a folder that Moombox did
+// not make (owner ruling, 2026-11-19): up to v2.9.9 it ran on the cookie
 // file's and the config file's folder, which in a default install is the
 // install folder, and removed SYSTEM and Administrators from every recording
 // under it. Secret FILES are restricted one at a time with

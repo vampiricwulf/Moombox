@@ -11,16 +11,16 @@ import (
 	"unsafe"
 )
 
-// The Job Object plumbing mirrors internal/bgutils/sidecar/job_windows.go and
-// cmd/moombox/launcher_windows.go: an anonymous job whose limit is
-// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE. What differs is the owner. The
-// launcher's job is the LAUNCHER's — it kills the child and everything under
-// it when the launcher dies, and nothing when only the child does, which is
-// the crash the launcher respawns from. This one is the child's: its handle is
-// held by this process, never closed, and never inherited (CreateJobObject
-// with no security attributes makes it non-inheritable, and os/exec passes a
-// child only the handles it names), so it closes when this process exits and
-// nothing that outlives this process can hold it open.
+// The Job Object plumbing mirrors cmd/moombox/launcher_windows.go: an
+// anonymous job whose limit is JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE. What
+// differs is the owner. The launcher's job is the LAUNCHER's — it kills the
+// child and everything under it when the launcher dies, and nothing when only
+// the child does, which is the crash the launcher respawns from. This one is
+// the child's: its handle is held by this process, never closed, and never
+// inherited (CreateJobObject with no security attributes makes it
+// non-inheritable, and os/exec passes a child only the handles it names), so
+// it closes when this process exits and nothing that outlives this process can
+// hold it open.
 
 var (
 	kernel32                  = syscall.NewLazyDLL("kernel32.dll")
@@ -105,9 +105,8 @@ func jobHandle() (syscall.Handle, error) {
 func prepare(*exec.Cmd) {}
 
 // adopt assigns a started program to this process's job. The window between
-// the start and the assignment is the one the sidecar and the browsers accept
-// as well: a crash inside it leaves that one program in the launcher's job
-// only.
+// the start and the assignment is the one the browsers accept as well: a crash
+// inside it leaves that one program in the launcher's job only.
 func adopt(p *os.Process) error {
 	if p == nil {
 		return nil
