@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 // A caller that waits for another's mint for the same binding does not get that one's
@@ -42,6 +43,17 @@ func TestALeadersCancellationIsNotTheWaitersAnswer(t *testing.T) {
 		}
 		if r := <-waiter; r.err != nil || r.token != "the-waiters-own" {
 			t.Errorf("the waiter, whose context is live, = %q, %v; want a token of its own", r.token, r.err)
+		}
+
+		// The end of the leader's time is its leaving, too. The renewal of a refused link has 45 s
+		// at most, and the jobs of one account all ask with the same binding.
+		asked.Store(0)
+		leader = ask(within(t, 45*time.Second), t, pp, "ACCOUNT", true)
+		synctest.Wait()
+		waiter = ask(context.Background(), t, pp, "ACCOUNT", false)
+		<-leader
+		if r := <-waiter; r.err != nil || r.token != "the-waiters-own" {
+			t.Errorf("the waiter behind a leader whose time is over = %q, %v; want a token of its own", r.token, r.err)
 		}
 	})
 }
