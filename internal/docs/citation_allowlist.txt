@@ -17,8 +17,7 @@
 # fetch-cipher-fixture.sh, fetch-ejs-vector-players.sh), absent from a fresh
 # clone and from every CI shard that does not fetch them, and the tests skip
 # without them. The docs name the file and its directory to say exactly that,
-# so a clean checkout must not read the citation as doc rot. Same class as the
-# embed blobs in buildArtifacts, but the directory itself is untracked too.
+# so a clean checkout must not read the citation as doc rot.
 operations.md|internal/cipher/testdata/player_cb017549.js
 # (the directory form of the same gitignored fixture location)
 operations.md|internal/cipher/testdata/
