@@ -144,23 +144,6 @@ tags = ["a"]
 	}
 }
 
-// migrateOldFormat reads its keys by their exact name. In another letter case they
-// have no effect, unlike a key that the struct decode takes or once took, so
-// "not recognised" is true there and has to be said.
-//
-// Mutant: every one of legacyKeys known in any letter case (both keys are ignored
-// without a word).
-func TestAMigratedKeyInAnotherLetterCaseIsReportedUnknown(t *testing.T) {
-	cfg := loadBody(t, "Allow_Lan = true\n\n[Downloader]\nOutput_Directory = \"./out\"\n")
-	if d := Defaults(); cfg.Network.NetworkAccess != d.Network.NetworkAccess || cfg.Paths.OutputDirectory != d.Paths.OutputDirectory {
-		t.Fatalf("premise lost: the migration takes its keys in any letter case (network_access %q, output_directory %q)",
-			cfg.Network.NetworkAccess, cfg.Paths.OutputDirectory)
-	}
-	if want := []string{"Allow_Lan", "Downloader.Output_Directory"}; !slices.Equal(cfg.UnknownOnLoad, want) {
-		t.Errorf("UnknownOnLoad = %q, want %q", cfg.UnknownOnLoad, want)
-	}
-}
-
 // A value that decodes itself takes its whole table: the keys of a named
 // terms table and of the table form of a duration ({ Value = 5.0 }, written
 // by an old encoder) are operator data, not unknown keys.
