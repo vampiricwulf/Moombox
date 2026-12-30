@@ -1010,12 +1010,15 @@ On an ordinary day there is nothing above Debug about it, but for the Info line 
 | `[POT] new integrity token` | Debug | `route`, `lifetime`, the age of the homepage data (`dataAge`), and how long the page, BotGuard and the exchange took |
 | `[POT] the page that was held is of no use any more`, `[POT] starting over on a new page` | Debug | `err` says why. The first is ordinary: the worker had left. |
 | `[PotProvider] mint failed` | Warn | A token could not be made. |
+| `[POT] YouTube refused a link …`, `[POT] a link has come to its end …` | Warn, Info | In the log of the job, with the link's age (platform-services.md § After a Refused Link) |
+| `cipher: YouTube's player scripts cannot be kept in the user's cache folder; they go into the temporary one` | Warn | At the start. Everything works, but every new worker has to prepare its player again (data-and-storage.md § Players on Disk). |
 | `cipher: a player is prepared` | Debug | `way` says by whom and from which script, `took` how long. |
 | `cipher: a way to solve this player failed` | Debug | The next way has its turn. |
 | `cipher: asked YouTube whether a player's script has changed` | Debug | `changed` |
+| `cipher: ejs agrees with the port about a player`, `cipher: no second opinion on a player` | Debug | What has come of asking ejs after a refused link |
 | `YouTube tokens checked`, `YouTube signatures checked`, and both with `after the start` | Debug | One of Moombox's own checks, with its `result` |
 | `YouTube tokens failing`, `YouTube signatures failing` | Warn | `reason` and `since`. Both interfaces show it, and a webhook can go out (§ Event Types). |
-| `YouTube tokens working again`, `YouTube signatures working again` | Info | `failed_since` |
+| `YouTube tokens working again`, `YouTube signatures working again` | Info | `failed_since`, or that an alert is closed which an earlier run had left open |
 
 The solver has four more warnings, in whole sentences (platform-services.md § What the Operator Hears).
 
