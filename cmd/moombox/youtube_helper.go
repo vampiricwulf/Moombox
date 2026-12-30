@@ -19,7 +19,7 @@ const helperIdle = 30 * time.Second
 // YouTube helper.
 type youtubeHelper struct {
 	host    *jshost.Host          // starts a script worker when something has to run, and lets it go
-	maker   *potoken.Maker        // makes PO tokens in it
+	maker   youtubeTokenMaker     // makes PO tokens in it: a *potoken.Maker
 	players *cipher.Players       // YouTube's players as it sends them, and what is read from them
 	store   *cipher.CompiledStore // the same players, as the worker loads them
 	solver  *cipher.WorkerSolver  // has them answer signatures and n

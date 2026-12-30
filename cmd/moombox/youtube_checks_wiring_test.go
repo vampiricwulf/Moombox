@@ -1,0 +1,269 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/vampiricwulf/Moombox/internal/bgutils"
+	"github.com/vampiricwulf/Moombox/internal/cipher"
+	"github.com/vampiricwulf/Moombox/internal/config"
+	"github.com/vampiricwulf/Moombox/internal/connectivity"
+	"github.com/vampiricwulf/Moombox/internal/jshost"
+	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
+	"github.com/vampiricwulf/Moombox/internal/logger"
+	"github.com/vampiricwulf/Moombox/internal/notifications/notificationtest"
+	"github.com/vampiricwulf/Moombox/internal/web"
+	"github.com/vampiricwulf/Moombox/internal/worker"
+	"github.com/vampiricwulf/Moombox/internal/ythelper"
+)
+
+// wiredHelper is Moombox as far as its YouTube helper reaches, wired by startYouTubeChecks.
+// The workers are processes that o starts, and the rest is what the program has, too. Only
+// two things would need YouTube: the scripts of the player lie in its folder as if they had
+// been fetched before, and workerTokens makes the tokens. alerts is the file with the
+// alerts that an earlier run has left open.
+func wiredHelper(t *testing.T, hub *web.WebSocketHub, alerts string, o jshost.Options) (*runState, *notificationtest.Recorder) {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(path string, content []byte) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script, err := os.ReadFile(filepath.Join("..", "..", "internal", "jsworker", "testdata", "synth_player.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range []string{checkedMain, checkedTCL} {
+		write(filepath.Join(dir, "player_cache", cipher.CacheKey(address)+".js"), script)
+	}
+	write(filepath.Join(dir, openAlertsFileName), []byte(alerts))
+
+	log, err := logger.New(filepath.Join(dir, "moombox.log"), "debug", 1<<20, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(log.Close)
+	log.SuppressStdout()
+	players, err := cipher.NewPlayers(dir, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Args, o.Logger = []string{wire.Arg, wire.Protocol}, log
+	host, store := jshost.New(o), cipher.NewCompiledStore(dir, log)
+	helper := &youtubeHelper{
+		host: host, maker: workerTokens{host: host}, players: players, store: store,
+		solver: cipher.NewWorkerSolver(host, players, store, log),
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	sent := notificationtest.New()
+	s := &runState{
+		ctx: ctx, log: log, wsHub: hub, notifyMgr: sent,
+		openAlerts:  loadOpenAlerts(filepath.Join(dir, openAlertsFileName), log),
+		connMon:     connectivity.NewMonitor(log), // which says that Moombox is online until it is started
+		dlWorker:    worker.NewDownloadWorker(nil, nil, &config.MoomboxConfig{}, log, nil),
+		helper:      helper,
+		potProvider: bgutils.NewPotProvider(helper.maker, log),
+	}
+	s.startYouTubeChecks()
+	t.Cleanup(func() {
+		cancel()
+		s.stopYouTubeChecks()
+		host.Close()
+	})
+	return s, sent
+}
+
+// workerTokens makes tokens that are good for nothing. As with the real maker, there is no
+// token without a worker.
+type workerTokens struct {
+	youtubeTokenMaker // for what nobody asks of it here
+	host              *jshost.Host
+}
+
+func (m workerTokens) Mint(ctx context.Context, binding string, _ bool) (string, error) {
+	_, err := m.host.SolvePlayer(ctx, "a player that no worker has", nil, nil)
+	if e, ok := errors.AsType[*wire.Error](err); ok && e.Kind == wire.KindNotLoaded { // a worker says so
+		return "a token for " + binding, nil
+	}
+	return "", err
+}
+
+func (workerTokens) PlayerURL(context.Context) (string, error) { return checkedMain, nil }
+func (m workerTokens) CanStart() bool                          { return m.host.CanStart() }
+
+// The life of a worker is no news. A download has one started, it makes a token and answers
+// an n, and it leaves when nobody needs it any more. The operator hears of that only if an
+// earlier run of Moombox has told them that tokens or signatures fail.
+func TestAnIdleWorkerIsSilent(t *testing.T) {
+	for name, c := range map[string]struct {
+		alerts string   // that the earlier run has left open
+		sent   []string // the webhooks
+		logged []string // above Debug
+	}{
+		"all was well": {`{}`, nil, []string{"[POT] mint"}},
+		"both failed": {`{"sidecarDown":true,"signaturesDown":true}`,
+			[]string{"YouTube Tokens Working Again", "YouTube Signatures Working Again"},
+			[]string{"[POT] mint", "YouTube tokens working again", "YouTube signatures working again"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub := web.NewWebSocketHub(&nopLogger{})
+			nextFrame := connectDashboard(t, hub)
+			s, sent := wiredHelper(t, hub, c.alerts, jshost.Options{Exe: jshost.SelfPath, Idle: 500 * time.Millisecond})
+
+			if _, err := s.potProvider.GeneratePoTokenString(t.Context(), "a video", false); err != nil {
+				t.Errorf("a token: %v", err)
+			}
+			if _, err := s.helper.solver.N(t.Context(), "abcdef12", "abcdefgh"); err != nil {
+				t.Errorf("an n: %v", err)
+			}
+			for end := time.Now().Add(20 * time.Second); s.helper.host.Running(); time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("the worker stays, although it has nothing to do")
+				}
+			}
+
+			wantTitles(t, sent, c.sent...)
+			hub.Broadcast("the end", nil)
+			if f := nextFrame(); f.Type != "the end" {
+				t.Errorf("the dashboards were sent %q, want nothing", f.Type)
+			}
+			lines := slices.DeleteFunc(s.log.GetRecentLines(), func(line string) bool { return strings.Contains(line, " DEBUG ") })
+			if !slices.EqualFunc(lines, c.logged, strings.Contains) {
+				t.Errorf("the log has, above Debug:\n%s\nwant lines about %q", strings.Join(lines, "\n"), c.logged)
+			}
+			if st := s.youtubeChecks.watch.Status(); st != (ythelper.Status{}) {
+				t.Errorf("the status is %+v, want that nothing fails", st)
+			}
+		})
+	}
+}
+
+// No worker can be started, because a virus scanner has the program file, for example. One
+// download meets that. After it none asks for anything, as downloads then do without
+// signatures where they can. The operator hears of it all the same, and it ends by itself
+// when the cause is gone.
+func TestAnOutageEndsAlthoughNoJobAsks(t *testing.T) {
+	for name, ask := range map[string]func(ctx context.Context, s *runState) (string, error){
+		"it needs a token": func(ctx context.Context, s *runState) (string, error) {
+			return s.potProvider.GeneratePoTokenString(ctx, "a video", false)
+		},
+		"it needs an n": func(ctx context.Context, s *runState) (string, error) {
+			return s.helper.solver.N(ctx, "abcdef12", "abcdefgh")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub := web.NewWebSocketHub(&nopLogger{})
+			nextFrame := connectDashboard(t, hub)
+			realTime := time.NewTicker(10 * time.Millisecond)
+			defer realTime.Stop()
+			synctest.Test(t, func(t *testing.T) {
+				var blocked atomic.Bool
+				blocked.Store(true)
+				started := make(chan struct{})
+				start := sync.OnceFunc(func() { close(started) })
+				exe := func() (string, error) {
+					if blocked.Load() {
+						return "", errors.New("Access is denied.")
+					}
+					start()
+					return jshost.SelfPath()
+				}
+				s, sent := wiredHelper(t, hub, `{}`, jshost.Options{Exe: exe, Idle: helperIdle})
+
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				if _, err := ask(ctx, s); !errors.Is(err, jshost.ErrUnavailable) {
+					t.Fatalf("the download gets %v, want that no worker can be started", err)
+				}
+				// If this download were not reported, the check after the start would be the first
+				// that is, and the operator would hear of it 15 seconds later than now.
+				synctest.Sleep(2*time.Minute + 15*time.Second)
+				wantTitles(t, sent, "YouTube Helper Failing")
+				if s.helper.solver.ChallengesSolvable(checkedMain) {
+					t.Error("signatures count as solvable without a worker")
+				}
+
+				blocked.Store(false)
+				select {
+				case <-started:
+				case <-time.After(time.Hour):
+					t.Fatal("nobody tries again to start a worker")
+				}
+				// The clock of the bubble stands still while the worker is there.
+				for n := 0; len(sent.Calls()) < 2; n++ {
+					if n == 2000 {
+						t.Fatal("the outage goes on, although a worker can be started")
+					}
+					<-realTime.C
+				}
+				wantTitles(t, sent, "YouTube Helper Failing", "YouTube Helper Working Again")
+				if !s.helper.solver.ChallengesSolvable(checkedMain) {
+					t.Error("signatures still count as unsolvable")
+				}
+			})
+			for _, what := range []string{"fails", "works again"} {
+				if f := nextFrame(); f.Type != statusChangedFrame {
+					t.Errorf("when it %s, the dashboards are sent %q, want %q", what, f.Type, statusChangedFrame)
+				}
+			}
+		})
+	}
+}
+
+// While Moombox is offline or YouTube holds it off, a check would find out nothing, and
+// would only ask YouTube for more. So the one after the start waits until that is over.
+func TestTheChecksWaitWhileYouTubeIsLeftAlone(t *testing.T) {
+	for name, begin := range map[string]func(s *runState) (end func()){
+		"offline": func(s *runState) func() {
+			for i := 0; s.connMon.IsOnline() && i < 100; i++ {
+				s.connMon.ReportFailure([]string{"downloads", "monitors", "chat"}[i%3])
+			}
+			return func() {
+				for i := 0; !s.connMon.IsOnline() && i < 100; i++ {
+					s.connMon.ReportSuccess([]string{"downloads", "monitors", "chat"}[i%3])
+				}
+			}
+		},
+		"a rate limit": func(s *runState) func() {
+			s.dlWorker.Scheduler().RestoreRateLimitHold(time.Now().Add(time.Hour))
+			return func() {} // it runs out
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var starts atomic.Int32
+				exe := func() (string, error) {
+					starts.Add(1)
+					return "", errors.New("no worker is needed here")
+				}
+				s, _ := wiredHelper(t, nil, `{}`, jshost.Options{Exe: exe, Idle: helperIdle})
+				end := begin(s)
+				synctest.Sleep(time.Hour - time.Second)
+				if n := starts.Load(); n != 0 {
+					t.Errorf("a worker was asked for %d times, want none", n)
+				}
+				end()
+				synctest.Sleep(time.Minute)
+				if starts.Load() == 0 {
+					t.Error("nothing is checked when it is over")
+				}
+			})
+		})
+	}
+}

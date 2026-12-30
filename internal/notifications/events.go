@@ -112,9 +112,9 @@ var eventAliases = map[string]string{
 // closeEvents names the CLOSE entries of eventAliases. A close follows its
 // alert's DELIVERY filter but not its MENTION (mentionFor): a ping exists to
 // get someone to act, and an all-clear asks nothing of anyone. Following the
-// alias there pinged the role for "BotGuard Sidecar Restored" under the
+// alias there would ping the role for "YouTube Tokens Working Again" under the
 // default mention set, which holds sidecar_down, and for disk_ok /
-// channel_healthy wherever their alert was mention-eligible. A target that
+// channel_healthy wherever their alert is mention-eligible. A target that
 // wants a close pinged names it in mention_events itself.
 var closeEvents = map[string]bool{
 	"disk_ok":          true,

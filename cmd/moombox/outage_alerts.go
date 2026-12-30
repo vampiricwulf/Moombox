@@ -46,6 +46,10 @@ type outageEpisode struct {
 	outages int
 }
 
+// stoppableTimer is the slice of *time.Timer this file uses. It is an
+// interface so a test can supply a clock it controls.
+type stoppableTimer interface{ Stop() bool }
+
 // outageAlerts turns connectivity transitions into the Outage Alert
 // (connectivity_restored), one per episode.
 //
@@ -79,7 +83,7 @@ type outageAlerts struct {
 	// timer is the armed coalescing window, nil when none is.
 	timer stoppableTimer
 	// epoch invalidates a window that escaped Stop: time.AfterFunc can have
-	// entered its callback before a new loss stopped it (sidecarAlerts' rule).
+	// entered its callback before a new loss stopped it.
 	epoch uint64
 	// stopped latches the alerter shut at shutdown (stop).
 	stopped bool
