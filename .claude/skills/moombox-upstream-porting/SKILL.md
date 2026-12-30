@@ -276,7 +276,8 @@ Moombox takes no package of it. Port a change by hand to the file that the ledge
 | Command | Shows | Needs |
 |---|---|---|
 | `go test ./internal/cipher/` | the port mirrors the vendored ejs, or a note says why not | nothing |
-| `go test ./internal/jsassets/` | the compiled files are made from what is in `jspage/`, and ejs prepares a real player | for the player: `bash .github/scripts/fetch-cipher-fixture.sh` |
+| `go test ./internal/jsassets/` | the compiled files are made from what is in `jspage/` | nothing |
+| `go test ./internal/jsworker/` | ejs and the port prepare a real player, and its answers are right | for the player: `bash .github/scripts/fetch-cipher-fixture.sh` |
 | `npm test` in `jspage/` | the build works, and stops when something is missing | `npm ci --ignore-scripts` there, and Go |
 | `go test -count=1 -timeout 30m -v -run TestEjsPortVectors ./internal/jsworker/` | the port gives upstream's answers for every player at hand | the players, by `fetch-ejs-vector-players.sh` |
 | `MOOMBOX_EJS_VECTORS_ALL=1 go test -count=1 -timeout 30m -v -run TestEjsVectors ./internal/jsworker/` | ejs itself does, on our engine | the same, and about 10 s for each |
