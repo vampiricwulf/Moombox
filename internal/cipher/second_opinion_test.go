@@ -463,6 +463,31 @@ func TestTheSecondOpinion(t *testing.T) {
 		w.restart()
 		w.wantN(t, "after a new start", "port main#2")
 	})
+	// The solve has the new script then, and joins what ejs is doing with the old one. The
+	// player that comes out must not pass for one of the new script, or it would be used from
+	// then on, also after a new start.
+	runInSolverWorld(t, "the script changes, and then a solve needs ejs", func(t *testing.T, w *solverWorld) {
+		const odd = "anOddChallenge16"
+		w.failing(func(n solverNote) error {
+			switch {
+			case n.doing == "prepare" && n.what == "ejs main#1":
+				time.Sleep(20 * time.Second)
+			case n.doing == "solve" && n.challenge == odd && strings.HasPrefix(n.what, "port"):
+				return wire.NewError(wire.KindScript, "no solutions")
+			}
+			return nil
+		})
+		w.wantN(t, "at first", "port main#1")
+		w.linkRefused()
+		time.Sleep(70 * time.Second)
+		w.youTubeChanges(VariantMain)
+		w.somebodyFetches()
+		if got, err := w.solver.N(t.Context(), solverPlayerID, odd); err != nil || got != odd+" by ejs main#2" {
+			t.Errorf("the odd challenge gives %q, %v, want the answer of ejs main#2", got, err)
+		}
+		w.restart()
+		w.wantN(t, "after a new start", "ejs main#2")
+	})
 }
 
 // If a second opinion cannot be had, nothing changes. After an hour the next refused link

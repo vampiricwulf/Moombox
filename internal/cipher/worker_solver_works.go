@@ -204,7 +204,7 @@ func (s *WorkerSolver) prepare(p *solverPlayer, w solveWay) error {
 		return s.refuse(p, &wayFailed{w, wallClock(), work.err, work.outage}, work.body)
 	}
 
-	c := newLoadedPlayer(p.id, w, work.body)
+	c := newLoadedPlayer(p.id, w, work.body) // not body: the work can have begun with the script before
 	s.mu.Lock()
 	wanted := slot.wants(c)
 	s.mu.Unlock()
