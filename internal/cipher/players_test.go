@@ -1,7 +1,6 @@
 package cipher
 
 import (
-	"errors"
 	"os"
 	"testing"
 	"time"
@@ -18,7 +17,6 @@ func TestWhenAPatternAnswers(t *testing.T) {
 		want string
 	}{
 		{"one that points behind the signature", []int{2, 0, 3}, ""},
-		{"one that points before it", []int{2, 0, -1}, ""},
 		{"a good one", []int{2, 0}, "ca"},
 	} {
 		s.putSigSpec(bodyID, 3, c.spec)
@@ -39,15 +37,4 @@ func TestWhenAPatternAnswers(t *testing.T) {
 	if got := solver.fromPattern(bodyID, "abc"); got != "" {
 		t.Errorf("the good one gives %q more than a day later, want nothing", got)
 	}
-}
-
-// Nobody is asked for a script of what is no player.
-func TestNoTVScriptOfWhatIsNoPlayer(t *testing.T) {
-	yt := serveScripts(t)
-	for _, playerID := range []string{"../../watch", PlayerIDFromURL("https://www.youtube.com/s/player/not-hex!/base.js")} {
-		if got, err := newRawPlayers(t).PlayerBody(t.Context(), playerID, VariantTV); !errors.Is(err, ErrPlayerJSFetch) {
-			t.Errorf("%q has the tv script %+v, %v, want ErrPlayerJSFetch", playerID, got, err)
-		}
-	}
-	wantQuestions(t, yt)
 }

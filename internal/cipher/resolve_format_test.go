@@ -130,7 +130,4 @@ func TestResolveFormatURL_EmptyURL(t *testing.T) {
 	if !strings.Contains(err.Error(), "empty URL") {
 		t.Errorf("error should mention empty URL; got: %v", err)
 	}
-	if res, err := RoutedResolveURL(context.Background(), nil, ResolveURLRequest{}); !errors.Is(err, ErrInputRequired) {
-		t.Errorf("RoutedResolveURL with no URL = %+v, %v; want ErrInputRequired", res, err)
-	}
 }

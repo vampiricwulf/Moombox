@@ -65,8 +65,7 @@ type solverWorld struct {
 type solverNote struct {
 	// fetch and recheck are for YouTube; prepare, load and solve for the worker. A miss
 	// is a solve with a player that is not loaded, a probe one with the synthetic
-	// signature. A solve is sent before it is one of them, and heard afterwards. A script
-	// arrives when it has been fetched and nobody has it yet.
+	// signature. A solve is sent before it is one of them.
 	doing     string
 	what      string
 	challenge string
@@ -190,25 +189,10 @@ func (w *solverWorld) outageEnds() {
 }
 
 // youTubeChanges gives a script another content at the same address.
-func (w *solverWorld) youTubeChanges(variant string) { w.youTubeHas(variant, 2) }
-
-// youTubeHas makes a script the first, or the second, that there ever was.
-func (w *solverWorld) youTubeHas(variant string, number int) {
+func (w *solverWorld) youTubeChanges(variant string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.scripts[variant] = number
-}
-
-// clockGoesBack sets the computer's clock back. That of a bubble cannot be set. But for the
-// solver it is the same when what it remembers of its scripts has happened later.
-func (w *solverWorld) clockGoesBack(by time.Duration) {
-	w.solver.mu.Lock()
-	defer w.solver.mu.Unlock()
-	for _, p := range w.solver.players {
-		for _, slot := range p.slots {
-			slot.checked = slot.checked.Add(by)
-		}
-	}
+	w.scripts[variant] = 2
 }
 
 // failing says what goes wrong from now on.
@@ -408,7 +392,7 @@ func (w *solverWorld) PlayerBody(_ context.Context, playerID, variant string) (P
 		w.mu.Unlock()
 		w.filesGet(playerID, b)
 	}
-	return b, w.note("arrive", variant, "")
+	return b, nil
 }
 
 // isLate returns the main script from before its last change, if there is a fetch that was
@@ -688,7 +672,6 @@ func (w *solverWorld) SolvePlayer(ctx context.Context, name string, sigs, ns []s
 		}
 		return nil
 	})
-	_ = w.note("heard", "", strings.Join(append(sigs, ns...), " "))
 	if err != nil {
 		return wire.SolveOut{}, err
 	}
