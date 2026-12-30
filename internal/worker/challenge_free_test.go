@@ -83,8 +83,8 @@ func visionosCopies(info *youtube.VideoInfo) []youtube.Format {
 // selection runs again: each systemic row downloads visionos's 302 and 251,
 // from their own URLs, the solver asked about the first failure only.
 //
-// A resolve failure that is not systemic (a sidecar that is up failing one
-// request) keeps the single-itag re-selection and asks no cookieless client.
+// A resolve failure that is not systemic (a script worker that runs and fails
+// one request) keeps the single-itag re-selection and asks no cookieless client.
 // A failed re-extract with nothing left is a clear error carrying the cause.
 // One re-extract serves both degrades: a missing_pot degrade after the
 // challenge-free one reuses its answer.

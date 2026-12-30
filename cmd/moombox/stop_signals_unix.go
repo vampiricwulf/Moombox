@@ -14,10 +14,10 @@ import (
 // --headless runs in, or a dropped SSH session, sends SIGHUP to the terminal's
 // foreground process group — the launcher and the child alike — and its
 // default action killed both outright: no worker drain or final resume save,
-// no cancelled muxes, no notification flush, no sidecar stop, no WAL
-// checkpoint. A Windows console close arrives as SIGTERM, and Windows ends the
-// process about 5 seconds later: that stop runs the same steps on a shorter
-// budget (consoleEndBudget).
+// no cancelled muxes, no notification flush, no WAL checkpoint. A Windows
+// console close arrives as SIGTERM, and Windows ends the process about 5
+// seconds later: that stop runs the same steps on a shorter budget
+// (consoleEndBudget).
 //
 // A hangup the process inherited as ignored — nohup, or a launcher started
 // under it — stays ignored: signal.Notify installs a handler even then, which

@@ -26,8 +26,8 @@ import (
 // needs the JS (tv's pair), in a NEW part from the position the stopped
 // downloaders reached, the no-JS part kept as it stands and muxed as its own
 // file, and the run is off the no-JS path (owner decision PR-R3). Before, a
-// switch was one-way for the run: a sidecar restart or a player CDN blip
-// cost the rest of the broadcast its from-start path. While the challenges
+// switch was one-way for the run: a short outage of the solver or of the player's
+// CDN cost the rest of the broadcast its from-start path. While the challenges
 // still fail, nothing switches: the capture stays on the no-JS path, its own
 // refresh runs, and the run's one switch back is not spent.
 //

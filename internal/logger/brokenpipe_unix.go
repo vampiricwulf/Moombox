@@ -27,7 +27,7 @@ var surviveBrokenPipesOnce sync.Once
 // never returned at all.
 //
 // Notify, not Ignore: an ignored signal stays ignored across exec, so FFmpeg
-// and the Node sidecar would inherit SIG_IGN, while a handled one is reset
+// and the script worker would inherit SIG_IGN, while a handled one is reset
 // to the default in an exec'd child. Nobody reads the channel: a registered
 // handler is all the runtime checks before sparing the process, and
 // os/signal drops what a full channel cannot take.

@@ -27,11 +27,11 @@ const (
 // launcher takes the instance lock, starts its child with the lock shared as
 // launchAndSupervise does, and then either waits to be killed ("launcher") or
 // releases the lock and exits normally ("launcher-release"). The child keeps
-// the lock as main does, runs a grandchild (an FFmpeg or a sidecar would be
-// one) that must not inherit it, collects garbage (a descriptor nothing refers
-// to is closed by its finalizer), ignores SIGTERM — the shutdown the
-// parent-death signal starts in a real child takes up to forceExitAfter — and
-// waits to be killed.
+// the lock as main does, runs a grandchild (an FFmpeg or the script worker
+// would be one) that must not inherit it, collects garbage (a descriptor
+// nothing refers to is closed by its finalizer), ignores SIGTERM — the shutdown
+// the parent-death signal starts in a real child takes up to forceExitAfter —
+// and waits to be killed.
 //
 // Each file it writes appears whole, by a rename: the test reads a file the
 // moment it exists, and a plain WriteFile creates it empty before writing.

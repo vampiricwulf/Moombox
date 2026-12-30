@@ -51,7 +51,7 @@ func TestITBytes(t *testing.T) {
 		{"visitor data, IT 67", padded(mintShaped(r, 67, visitorData)), visitorData, 67, true},
 		{"DataSyncID, IT 68", padded(mintShaped(r, 68, dataSyncID)), dataSyncID, 68, true},
 		{"long visitor data, 2-byte length", padded(mintShaped(r, 66, longVisitor)), longVisitor, 66, true},
-		{"goja-sized IT 75", unpadded(mintShaped(r, 75, videoID)), videoID, 75, true},
+		{"video id, IT 75, unpadded", unpadded(mintShaped(r, 75, videoID)), videoID, 75, true},
 		{"cold-start token", padded(coldStartShaped(videoID)), videoID, 0, false},
 		{"another field's record", padded(append([]byte{0x0a}, mintShaped(r, 66, videoID)[1:]...)), videoID, 0, false},
 		{"truncated", padded(mintShaped(r, 66, videoID)[:60]), videoID, 0, false},

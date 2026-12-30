@@ -21,6 +21,11 @@
 # Upstream reference checkouts (gitignored, can be gigabytes locally)
 references/
 
+# What versions up to 2.10.4 needed to build their Node.js helper: a checkout that
+# has built one of them still has these two folders (.gitignore says more).
+bgutil-sidecar/
+internal/bgutils/embed/
+
 # Docs and repo meta not needed to compile
 docs/
 docs-site/
