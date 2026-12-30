@@ -111,16 +111,19 @@ func TestTheChallengeReachesBotGuard(t *testing.T) {
 		Program: odd, GlobalName: "stand in", Ytcfg: json.RawMessage(`{"b":"<\u2028ü","a":[null,1.5]}`),
 		Binding: json.RawMessage("null"), // what comes when there is none
 	}
-	answer, err := p.botGuard(t.Context(), in, "/*"+odd+"*/globalThis['stand in']={a:function(program,ready){ready(function(done,args){"+`
+	answer, err := p.botGuard(t.Context(), in, "/*"+odd+"*/globalThis['stand in']={a:function(program,ready){"+`
+		var given=[].map.call(arguments,function(argument){return typeof argument}).join();
+		ready(function(done,args){
 		args[2].push(function(){});
 		var helpers=Object.getOwnPropertyNames(globalThis).filter(function(name){return name.slice(0,2)==="__"});
 		var readable=globalThis["stand in"].a.toString().indexOf("readable")>0;
-		done(JSON.stringify([program,window.yt.config_,String(args[0]),helpers,readable]))`+"})}}/*"+odd+"*/")
+		done(JSON.stringify([program,window.yt.config_,String(args[0]),helpers,readable,given]))`+"})}}/*"+odd+"*/")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []any
-	want := []any{odd, map[string]any{"b": "<\u2028ü", "a": []any{nil, 1.5}}, "undefined", []any{}, true}
+	want := []any{odd, map[string]any{"b": "<\u2028ü", "a": []any{nil, 1.5}}, "undefined", []any{}, true,
+		"string,function,boolean,undefined,function,object,undefined,boolean,object"} // what bgutils-js calls it with
 	if err := json.Unmarshal([]byte(answer), &got); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("BotGuard sees %s, want %q", answer, want)
 	}
@@ -155,8 +158,9 @@ func TestAScriptThatNeverAnswersIsStopped(t *testing.T) {
 		name, script string
 		took         time.Duration
 	}{
-		// Each of the two steps has a limit of its own.
-		{"it takes long for both", "globalThis.standin={a:function(program,ready){setTimeout(ready,9000,function(){setInterval(function(){},100)})}}", 19 * time.Second},
+		// Each of the two steps has a limit of its own, which comes before the next timer.
+		{"it takes long for both", "globalThis.standin={a:function(program,ready){setTimeout(ready,9000,function(){setTimeout(function(){},60000)})}}", 19 * time.Second},
+		{"no token comes", makingTokens("return new Promise(function(){setInterval(function(){},100)})"), 10 * time.Second},
 		{"nothing is left that could still happen", "globalThis.standin={a:function(){}}", 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -164,7 +168,10 @@ func TestAScriptThatNeverAnswersIsStopped(t *testing.T) {
 				p := openTestPage(t)
 				start := time.Now()
 				_, err := run(t.Context(), p, c.script)
-				wantKind(t, "BotGuard", err, wire.KindTime)
+				if err == nil {
+					_, err = p.token(t.Context(), "AAAA", "vid")
+				}
+				wantKind(t, "the page", err, wire.KindTime)
 				if took := time.Since(start); took != c.took {
 					t.Errorf("it took %v, want %v", took, c.took)
 				}
@@ -321,11 +328,16 @@ func TestWhatAPageOffersItsScripts(t *testing.T) {
 		{`atob(" YQ=\n= ") + atob("YQ")`, "aa"},
 		{fails + `(() => atob("-_8="))`, "InvalidCharacterError"},
 		{`new TextEncoder().encode("aü€😀\ud800").join()`, "97,195,188,226,130,172,240,159,152,128,239,191,189"},
-		{`new TextDecoder().decode(new TextEncoder().encode("aü€😀"))`, "aü€😀"},
+		{`new TextDecoder().decode(new TextEncoder().encode("aü")) + new TextDecoder().decode(new TextEncoder().encode("€😀").buffer)`, "aü€😀"},
 		{`Math.abs(performance.timeOrigin + performance.now() - Date.now()) < 1000`, "true"},
 		{`document.readyState + " " + location.href + " " + document.referrer + " " + origin`, "complete https://www.youtube.com/ https://www.youtube.com/ https://www.youtube.com"},
 		{`navigator === window.navigator && document === window.document`, "true"},
 		{`document.createElement("p").constructor.name`, "HTMLParagraphElement"}, // bundling shortens names
+		// BotGuard looks at the global object, too. YouTube has accepted the tokens of a page
+		// with these names after those of the language.
+		{`Object.getOwnPropertyNames(globalThis).join().replace(/.*,(?=setTimeout,)/, "")`, "setTimeout,setInterval,clearTimeout,clearInterval,queueMicrotask,TextEncoder,TextDecoder,btoa,atob," +
+			"Performance,performance,structuredClone,console,navigator,window,document,location,origin"},
+		{`Object.keys(globalThis).join()`, "navigator,window,document,location,origin"},
 	} {
 		if got := evalOn(t, p, c.src); got != c.want {
 			t.Errorf("%s gives %q, want %q", c.src, got, c.want)

@@ -628,6 +628,13 @@ func wantHello(t *testing.T, out string) {
 	}
 }
 
+// Moombox asks this at every start, and most often it has no argument.
+func TestAProgramWithoutArgumentsIsNoWorker(t *testing.T) {
+	if Requested([]string{"moombox"}) {
+		t.Error("a Moombox without arguments becomes a worker")
+	}
+}
+
 func TestAnotherProtocolIsRefused(t *testing.T) {
 	defer debug.SetGCPercent(debug.SetGCPercent(100)) // Main sets its own
 	for _, args := range [][]string{{wire.Arg, "0"}, {wire.Arg}} {

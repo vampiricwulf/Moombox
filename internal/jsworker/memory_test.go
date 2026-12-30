@@ -146,6 +146,9 @@ func TestWhatTheWorkerCountsAsGosMemory(t *testing.T) {
 	if more := more(); more > 32 {
 		t.Errorf("with 64 MB in an engine it counts %d MB more", more)
 	}
+	if all := processMemory(); all < size && all != 0 { // which it is where nobody knows
+		t.Errorf("with 64 MB in an engine the whole worker counts %d KB", all>>10)
+	}
 }
 
 // A real worker is asked for more than Go may have. 10 KB are enough: the port's parser
