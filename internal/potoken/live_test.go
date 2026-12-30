@@ -150,7 +150,7 @@ type liveTry struct {
 func (c *liveCheck) run(ctx context.Context) (err error) {
 	defer func() {
 		if _, ok := errors.AsType[tooMany](err); ok { // and whoever tries again makes it worse
-			err = fmt.Errorf("too many requests from this address. Wait some hours, and do not try again before that: %w", err)
+			err = fmt.Errorf("too many requests from this address. Do not try again today: %w", err)
 		}
 	}()
 	c.failed = map[string]string{}
@@ -512,7 +512,7 @@ func TestTheLiveCheckSaysWhatIsWrong(t *testing.T) {
 			w.web.homepage = func(n int) string { return strings.Replace(homepageWith(n, "a"), `"challenge":`, `"other":`, 1) }
 		}, "", map[string]string{"att-log": "token 1 of 1: the homepage has no challenge for att/log"}},
 		"too many requests": {func(w *world, _ *madeUpVideo) { w.web.instead["homepage"] = status(429) },
-			"too many requests from this address. Wait some hours, and do not try again before that: YouTube's homepage could not be read: ", nil},
+			"too many requests from this address. Do not try again today: YouTube's homepage could not be read: ", nil},
 		"a token of another size": {func(_ *world, v *madeUpVideo) { v.longer = "att/log" }, "",
 			map[string]string{"att-log": "token 1 of 1 by att/log has the wrong size: "}},
 		"YouTube refuses a route": {func(_ *world, v *madeUpVideo) { v.refuses = "GenerateIT" }, "",
