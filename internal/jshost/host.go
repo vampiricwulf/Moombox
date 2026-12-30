@@ -120,9 +120,8 @@ func (h *Host) ClosePage(p PageID) {
 	}
 }
 
-// PreparePlayer turns a player as YouTube sends it into the one for LoadPlayer. by is
-// wire.ByPort or wire.ByEjs.
-func (h *Host) PreparePlayer(ctx context.Context, by string, raw []byte) ([]byte, error) {
+// PreparePlayer turns a player as YouTube sends it into the one for LoadPlayer.
+func (h *Host) PreparePlayer(ctx context.Context, by wire.Preparer, raw []byte) ([]byte, error) {
 	return h.ask(ctx, &call{op: wire.OpPrepare, by: by}, wire.PrepareIn{By: by}, raw).file()
 }
 
@@ -174,12 +173,13 @@ func (h *Host) Close() {
 // call is a request on its way: first it waits for a worker that can take it, then for
 // the answer.
 type call struct {
-	ctx    context.Context
-	op, by string // by says who prepares, for wire.OpPrepare
-	page   PageID // for what happens on one
-	in     json.RawMessage
-	files  [][]byte
-	over   chan outcome // gets one outcome; a second one would block whoever holds the lock
+	ctx   context.Context
+	op    wire.Op
+	by    wire.Preparer // for wire.OpPrepare
+	page  PageID        // for what happens on one
+	in    json.RawMessage
+	files [][]byte
+	over  chan outcome // gets one outcome; a second one would block whoever holds the lock
 
 	mayWait  bool      // the caller has the time to wait for the end of an outage
 	id       int64     // the number that it was sent with
@@ -232,9 +232,9 @@ func (c *call) repeats() bool { return c.op == wire.OpOpenPage || c.op == wire.O
 func (c *call) slot() string {
 	switch c.op {
 	case wire.OpOpenPage:
-		return c.op
+		return string(c.op)
 	case wire.OpPrepare:
-		return c.op + " " + c.by
+		return fmt.Sprint(c.op, " ", c.by)
 	case wire.OpLoad, wire.OpSolve:
 		return "the loaded players"
 	}
@@ -251,7 +251,7 @@ func (h *Host) ask(ctx context.Context, c *call, in any, files ...[]byte) outcom
 	if in != nil {
 		text, err := json.Marshal(in)
 		if err != nil { // what json says can hold a part of it
-			return outcome{err: wire.NewError(wire.KindRequest, "what "+c.op+" is to work with is no JSON")}
+			return outcome{err: wire.NewError(wire.KindRequest, fmt.Sprintf("what %s is to work with is no JSON", c.op))}
 		}
 		c.in = text
 	}
@@ -506,7 +506,7 @@ func (h *Host) answered(w *worker, m wire.Message) {
 		h.trouble = trouble{}
 		o := outcome{worker: w.number, answer: m}
 		if m.Err != nil {
-			o.err = wire.NewError(oneLine(m.Err.Kind), m.Err.Text)
+			o.err = wire.NewError(wire.Kind(oneLine(string(m.Err.Kind))), m.Err.Text)
 		}
 		var page int
 		if c.left && c.op == wire.OpOpenPage && o.body(&page) == nil {
@@ -521,7 +521,7 @@ func (h *Host) answered(w *worker, m wire.Message) {
 func (h *Host) refused(w *worker, id int64) {
 	h.change(func() {
 		if c := w.take(id); c != nil {
-			c.over <- outcome{err: wire.NewError(wire.KindRequest, "what "+c.op+" is to work with is too large")}
+			c.over <- outcome{err: wire.NewError(wire.KindRequest, fmt.Sprintf("what %s is to work with is too large", c.op))}
 		}
 	})
 }

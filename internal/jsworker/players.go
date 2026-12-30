@@ -26,7 +26,7 @@ const maxPlayer = 10 << 20
 // preparePlayer turns a player as YouTube sends it into code for players.load.
 // Neither the port nor the compiler can be stopped, so the time is looked at
 // between the two.
-func preparePlayer(ctx context.Context, by, js string) ([]byte, error) {
+func preparePlayer(ctx context.Context, by wire.Preparer, js string) ([]byte, error) {
 	const doing = "preparing the player"
 	if len(js) > maxPlayer {
 		return nil, wire.NewError(wire.KindScript, "the player is too large")
@@ -41,7 +41,7 @@ func preparePlayer(ctx context.Context, by, js string) ([]byte, error) {
 	case wire.ByEjs:
 		prepared, err = prepareWithEjs(ctx, js)
 	default:
-		return nil, wire.NewError(wire.KindRequest, "no such way to prepare a player: "+by)
+		return nil, wire.NewError(wire.KindRequest, fmt.Sprint("no such way to prepare a player: ", by))
 	}
 	if err == nil && ctx.Err() != nil {
 		err = jsengine.ErrStopped

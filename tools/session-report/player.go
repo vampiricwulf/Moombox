@@ -100,7 +100,7 @@ func solve(in io.Writer, out *bufio.Reader, js, code []byte) ([]byte, error) {
 		return nil, fmt.Errorf("the script worker speaks protocol %.40q, this tool %q", theirs, wire.Protocol)
 	}
 	id := int64(0)
-	ask := func(op string, body any, files ...[]byte) (wire.Message, error) {
+	ask := func(op wire.Op, body any, files ...[]byte) (wire.Message, error) {
 		text, err := json.Marshal(body)
 		if err != nil {
 			return wire.Message{}, err

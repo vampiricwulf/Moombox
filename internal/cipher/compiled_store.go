@@ -17,7 +17,7 @@ import (
 
 // CompiledPlayer is a player as the script worker loads it.
 type CompiledPlayer struct {
-	By      string     // who prepared it: wire.ByPort or wire.ByEjs
+	By      wire.Preparer
 	Body    PlayerBody // what it was made from, without JS
 	Checked time.Time  // when YouTube last said that Body is the current script
 	Code    []byte     `json:"-"`

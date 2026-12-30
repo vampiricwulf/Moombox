@@ -104,7 +104,7 @@ func ejsVariantGroup(variant string) string {
 // fixture must be there.
 //
 // It logs a tally per variant group and how long each body took.
-func checkEjsVectors(t *testing.T, by string, wanted func(player string) bool) {
+func checkEjsVectors(t *testing.T, by wire.Preparer, wanted func(player string) bool) {
 	if raceEnabled {
 		t.Skip("a player takes half a minute under the race detector, and ejs many times that")
 	}
@@ -156,7 +156,7 @@ func checkEjsVectors(t *testing.T, by string, wanted func(player string) bool) {
 }
 
 // checkEjsVector does it for one body.
-func checkEjsVector(t *testing.T, by, js string, tc ejsVectorTest) (prepare, load time.Duration, err error) {
+func checkEjsVector(t *testing.T, by wire.Preparer, js string, tc ejsVectorTest) (prepare, load time.Duration, err error) {
 	start := time.Now()
 	code, err := preparePlayer(t.Context(), by, js)
 	prepare = time.Since(start)

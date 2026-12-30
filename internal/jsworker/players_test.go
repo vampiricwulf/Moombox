@@ -92,7 +92,7 @@ func callers() string {
 var synthPlayer string
 
 // wantKind checks that err is an Error of this kind.
-func wantKind(t *testing.T, what string, err error, kind string) {
+func wantKind(t *testing.T, what string, err error, kind wire.Kind) {
 	t.Helper()
 	var e *wire.Error
 	if !errors.As(err, &e) || e.Kind != kind {
@@ -150,7 +150,7 @@ func TestPortAndEjsAgree(t *testing.T) {
 		Sigs: map[string]string{"abcd": "dbca", "a%2Fb": "b%2Fa"},
 		Ns:   map[string]string{"abcdef": "fedcba_n", odd: "\\\u2028\"_n"},
 	}
-	for _, by := range []string{wire.ByPort, wire.ByEjs} {
+	for _, by := range []wire.Preparer{wire.ByPort, wire.ByEjs} {
 		code, err := preparePlayer(t.Context(), by, synthPlayer)
 		if err != nil {
 			t.Errorf("%s: %v", by, err)
@@ -172,11 +172,11 @@ func TestPortAndEjsAgree(t *testing.T) {
 }
 
 func TestPreparingFails(t *testing.T) {
-	for _, by := range []string{wire.ByPort, wire.ByEjs} {
+	for _, by := range []wire.Preparer{wire.ByPort, wire.ByEjs} {
 		_, err := preparePlayer(t.Context(), by, "var a=1;var b=2;var c=3;")
-		wantKind(t, by+" with a script that is no player", err, wire.KindScript)
+		wantKind(t, string(by)+" with a script that is no player", err, wire.KindScript)
 		_, err = preparePlayer(within(t, 0), by, synthPlayer)
-		wantKind(t, by+" without any time", err, wire.KindTime)
+		wantKind(t, string(by)+" without any time", err, wire.KindTime)
 	}
 }
 
@@ -233,7 +233,10 @@ func TestLongAnswersToManyChallenges(t *testing.T) {
 }
 
 func TestAPlayerThatIsStoppedIsGone(t *testing.T) {
-	for _, c := range []struct{ name, n, kind string }{
+	for _, c := range []struct {
+		name, n string
+		kind    wire.Kind
+	}{
 		// Each answer has the time, but not all of them together.
 		{"slow answers", "const start = Date.now(); while (Date.now() - start < 100); return 'x';", wire.KindTime},
 		{"too much memory", "return 'x'.repeat(1 << 28);", wire.KindMemory},
@@ -390,7 +393,7 @@ func TestNoCallBeginsAfterTheEndOfItsStep(t *testing.T) {
 // ejs needs about 10 s for a player of YouTube's. No token waits for that.
 func TestPreparingAPlayerTakesNoTurn(t *testing.T) {
 	holdTurn(t)
-	for _, by := range []string{wire.ByPort, wire.ByEjs} {
+	for _, by := range []wire.Preparer{wire.ByPort, wire.ByEjs} {
 		if _, err := preparePlayer(within(t, 2*time.Second), by, synthPlayer); err != nil {
 			t.Errorf("%s while another engine has the turn: %v", by, err)
 		}

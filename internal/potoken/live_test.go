@@ -434,15 +434,15 @@ func (v *realVideo) solve(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("the player did not come: %w", err)
 	}
-	for _, by := range []string{wire.ByPort, wire.ByEjs} {
+	for _, by := range []wire.Preparer{wire.ByPort, wire.ByEjs} {
 		compiled, err := v.host.PreparePlayer(ctx, by, raw)
 		if err != nil {
 			continue
 		}
-		if err := v.host.LoadPlayer(ctx, by, compiled); err != nil {
+		if err := v.host.LoadPlayer(ctx, string(by), compiled); err != nil {
 			continue
 		}
-		out, err := v.host.SolvePlayer(ctx, by, nil, []string{n})
+		out, err := v.host.SolvePlayer(ctx, string(by), nil, []string{n})
 		if solved := out.Ns[n]; err == nil && solved != "" && solved != n {
 			v.query.Set("n", solved)
 			return nil

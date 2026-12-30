@@ -291,7 +291,7 @@ func (s *WorkerSolver) notFetched(p *solverPlayer, variant string, err error) er
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, by := range []string{wire.ByPort, wire.ByEjs} {
+	for _, by := range []wire.Preparer{wire.ByPort, wire.ByEjs} {
 		w := solveWayOf(by, variant)
 		p.refused[w] = &wayFailed{way: w, at: wallClock(), why: err}
 	}

@@ -602,8 +602,8 @@ func (w *solverWorld) inWorker(ctx context.Context, repeats bool, do func() erro
 	}
 }
 
-func (w *solverWorld) PreparePlayer(ctx context.Context, by string, raw []byte) ([]byte, error) {
-	what := by + " " + string(raw)
+func (w *solverWorld) PreparePlayer(ctx context.Context, by wire.Preparer, raw []byte) ([]byte, error) {
+	what := string(by) + " " + string(raw)
 	if err := w.inWorker(ctx, true, func() error { return w.note("prepare", what, "") }); err != nil {
 		return nil, err
 	}

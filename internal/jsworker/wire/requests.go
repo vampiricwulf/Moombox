@@ -17,8 +17,8 @@ import (
 	"unicode"
 )
 
-// What the worker can be asked for, as the Op of a request. This is what travels
-// with it, in the Body or, where it says file, in Files:
+// Op is what the worker can be asked for. This is what travels with it, in the Body
+// or, where it says file, in Files:
 //
 //	                request                              answer
 //	page.open       nothing                              the page's number, from 1
@@ -41,20 +41,24 @@ import (
 // page has to close it. page.close is answered at once: from then on the number is good
 // for nothing, and the page closes as soon as nothing runs on it. It is no error to
 // close a page that is not there.
+type Op string
+
 const (
-	OpOpenPage  = "page.open"
-	OpBotGuard  = "page.botguard"
-	OpToken     = "page.token"
-	OpClosePage = "page.close"
-	OpPrepare   = "player.prepare"
-	OpLoad      = "player.load"
-	OpSolve     = "player.solve"
+	OpOpenPage  Op = "page.open"
+	OpBotGuard  Op = "page.botguard"
+	OpToken     Op = "page.token"
+	OpClosePage Op = "page.close"
+	OpPrepare   Op = "player.prepare"
+	OpLoad      Op = "player.load"
+	OpSolve     Op = "player.solve"
 )
 
-// Who prepares a player.
+// Preparer is who prepares a player. It is also in the files of compiled players.
+type Preparer string
+
 const (
-	ByPort = "port" // the Go port of yt-dlp's ejs
-	ByEjs  = "ejs"  // ejs itself
+	ByPort Preparer = "port" // the Go port of yt-dlp's ejs
+	ByEjs  Preparer = "ejs"  // ejs itself
 )
 
 // PlayerFormat numbers what the worker puts around a player before it compiles it, in
@@ -66,7 +70,7 @@ const PlayerFormat = 1
 // Limit is how long the worker may work on a request, counted from when it
 // begins to. by says who prepares, for OpPrepare. A BotGuard run has two steps,
 // each with half of its time. A request that runs no script has no limit: 0.
-func Limit(op, by string) time.Duration {
+func Limit(op Op, by Preparer) time.Duration {
 	switch op {
 	case OpOpenPage:
 		return 15 * time.Second
@@ -109,7 +113,7 @@ type TokenIn struct {
 // PrepareIn asks for the compiled form of a player. The player as YouTube sends
 // it comes as an attachment, and the compiled one goes as one.
 type PrepareIn struct {
-	By string
+	By Preparer
 }
 
 // LoadIn makes a player ready for SolveIn. The compiled one comes as an attachment.
@@ -128,18 +132,20 @@ type SolveOut struct {
 	Sigs, Ns map[string]string
 }
 
-// How a request fails.
+// Kind is how a request fails.
+type Kind string
+
 const (
-	KindScript    = "script"     // the script failed, or what it gave is no answer
-	KindTime      = "time"       // it was not done in time
-	KindMemory    = "memory"     // the script reached its memory limit
-	KindNotLoaded = "not_loaded" // the page is closed, or the player not loaded
-	KindRequest   = "request"    // nothing was tried: the request makes no sense
+	KindScript    Kind = "script"     // the script failed, or what it gave is no answer
+	KindTime      Kind = "time"       // it was not done in time
+	KindMemory    Kind = "memory"     // the script reached its memory limit
+	KindNotLoaded Kind = "not_loaded" // the page is closed, or the player not loaded
+	KindRequest   Kind = "request"    // nothing was tried: the request makes no sense
 )
 
 // Error is how the worker answers a request that failed.
 type Error struct {
-	Kind string
+	Kind Kind
 	Text string // see NewError
 }
 
@@ -159,7 +165,7 @@ const maxRead = 64 << 10
 // NewError makes one line of text and cuts it, because a script puts into its
 // error text what it likes, and as much as it likes. The text goes into the log, so
 // what could be a token, a challenge or visitor data becomes … before that.
-func NewError(kind, text string) *Error {
+func NewError(kind Kind, text string) *Error {
 	var line []rune
 	word := 0 // the length of the word that r ends, if a secret can look like it
 	for i, r := range text {

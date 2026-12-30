@@ -17,7 +17,7 @@ import (
 // PlayerRunner has the script worker prepare, load and ask players. *jshost.Host is the
 // one that Moombox uses.
 type PlayerRunner interface {
-	PreparePlayer(ctx context.Context, by string, raw []byte) ([]byte, error)
+	PreparePlayer(ctx context.Context, by wire.Preparer, raw []byte) ([]byte, error)
 	LoadPlayer(ctx context.Context, player string, compiled []byte) error
 	SolvePlayer(ctx context.Context, player string, sigs, ns []string) (wire.SolveOut, error)
 	CanStart() bool // false while no worker can be started
@@ -799,7 +799,7 @@ func noWorker(err error) bool {
 }
 
 // workerKind is how the worker says that a request has failed, "" if err is not from it.
-func workerKind(err error) string {
+func workerKind(err error) wire.Kind {
 	var e *wire.Error
 	if errors.As(err, &e) {
 		return e.Kind
