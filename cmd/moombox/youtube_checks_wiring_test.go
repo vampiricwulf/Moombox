@@ -65,7 +65,7 @@ func wiredHelper(t *testing.T, hub *web.WebSocketHub, alerts string, o jshost.Op
 	o.Args, o.Logger = []string{wire.Arg, wire.Protocol}, log
 	host, store := jshost.New(o), cipher.NewCompiledStore(dir, log)
 	helper := &youtubeHelper{
-		host: host, maker: workerTokens{host}, players: players, store: store,
+		host: host, maker: workerTokens{host: host}, players: players, store: store,
 		solver: cipher.NewWorkerSolver(host, players, store, log),
 	}
 
@@ -90,7 +90,10 @@ func wiredHelper(t *testing.T, hub *web.WebSocketHub, alerts string, o jshost.Op
 
 // workerTokens makes tokens that are good for nothing. As with the real maker, there is no
 // token without a worker.
-type workerTokens struct{ host *jshost.Host }
+type workerTokens struct {
+	youtubeTokenMaker // for what nobody asks of it here
+	host              *jshost.Host
+}
 
 func (m workerTokens) Mint(ctx context.Context, binding string, _ bool) (string, error) {
 	_, err := m.host.SolvePlayer(ctx, "a player that no worker has", nil, nil)
@@ -102,9 +105,6 @@ func (m workerTokens) Mint(ctx context.Context, binding string, _ bool) (string,
 
 func (workerTokens) PlayerURL(context.Context) (string, error) { return checkedMain, nil }
 func (m workerTokens) CanStart() bool                          { return m.host.CanStart() }
-func (workerTokens) HoldsMinter() bool                         { return false }
-func (workerTokens) LinkRefused()                              {}
-func (workerTokens) Drop()                                     {}
 
 // The life of a worker is no news. A download has one started, it makes a token and answers
 // an n, and it leaves when nobody needs it any more. The operator hears of that only if an
