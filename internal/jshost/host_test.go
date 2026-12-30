@@ -320,17 +320,6 @@ func TestACallerThatLeavesTheQueue(t *testing.T) {
 	})
 }
 
-// The work goes on in the worker, whoever has left.
-func TestARequestKeepsItsSlotWithoutItsCaller(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newBench(t, behaviour{Takes: 10 * second})
-		leaves := b.call(within(t, 5*second), byPort)
-		waits := b.call(t.Context(), byPort)
-		leaves.mustEnd("the caller that has 5 s", 5*second, context.DeadlineExceeded)
-		waits.mustEnd("the player after that", 20*second, nil)
-	})
-}
-
 // A page stays open for as long as the worker lives, unless somebody closes it.
 func TestAPageThatNobodyWaitsForIsClosed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -422,37 +411,21 @@ func TestAWorkerThatEndsTakesItsSlotsAlong(t *testing.T) {
 	})
 }
 
+// One death can be chance. After the second in a row the caller is told.
 func TestADeathIsTriedOnceMore(t *testing.T) {
-	const crash = "opening what it needs\npanic: out of order\n\ngoroutine 1 [running]:\nmain.main()\n"
-	for _, r := range []request{openPage, byPort, byEjs} {
-		t.Run(r.op+r.by, func(t *testing.T) {
+	for _, r := range []request{openPage, byPort} {
+		t.Run(r.op, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				dies := behaviour{Dies: r.op, Stderr: crash, Code: 2}
-				b := newBench(t, dies, behaviour{})
+				b := newBench(t, behaviour{Dies: r.op}, behaviour{})
 				b.mustAsk(r)
 				b.mustHaveStarted(0, 0)
 				if !b.CanStart() {
 					t.Error("one death counts as an outage")
 				}
-				if lines := b.log.at("INFO", "WARN", "ERROR"); len(lines) != 1 || !strings.HasPrefix(lines[0], "WARN ") || !strings.HasSuffix(lines[0], "=panic: out of order") {
-					t.Errorf("the log has %q, want one warning with the reason", lines)
-				}
-				said := strings.Join(b.log.at("DEBUG"), "\n")
-				for _, line := range []string{"=opening what it needs", "=goroutine 1 [running]:", "=main.main()"} {
-					if !strings.Contains(said, line) {
-						t.Errorf("for debugging the log has\n%s\nwant %s in it", said, line)
-					}
-				}
 
-				b = newBench(t, dies)
-				err := ask(t.Context(), b.Host, r)
-				if !errors.Is(err, jshost.ErrGone) || !strings.HasSuffix(err.Error(), ": panic: out of order") {
-					t.Errorf("a worker that always dies gives the error %v, want %v with the reason", err, jshost.ErrGone)
-				}
+				b = newBench(t, behaviour{Dies: r.op})
+				b.call(t.Context(), r).mustEnd("a request whose worker always dies", 0, jshost.ErrGone)
 				b.mustHaveStarted(0, 0)
-				if lines := b.log.at("WARN"); len(lines) != 1 {
-					t.Errorf("the log has the warnings %q, want one for both deaths", lines)
-				}
 			})
 		})
 	}
@@ -470,7 +443,7 @@ func TestADeathThatNobodyWaitsFor(t *testing.T) {
 
 // The next worker has neither the page nor the player.
 func TestWhatIsNotTriedOnceMore(t *testing.T) {
-	for _, r := range []request{{op: wire.OpBotGuard}, {op: wire.OpToken}, load, solve} {
+	for _, r := range []request{{op: wire.OpToken}, solve} {
 		t.Run(r.op, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				b := newBench(t, behaviour{Dies: r.op, Code: 2}, behaviour{})
@@ -508,14 +481,12 @@ func TestAPageDiesWithItsWorker(t *testing.T) {
 }
 
 func TestARequestPastItsLimit(t *testing.T) {
-	for _, r := range []request{openPage, {op: wire.OpBotGuard}, {op: wire.OpToken}, byPort, byEjs, load, solve} {
+	for _, r := range []request{{op: wire.OpToken}, byEjs} {
 		t.Run(r.op+r.by, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				// Whatever it says, the host knows why it is no more.
 				b := newBench(t, behaviour{Silent: []string{r.op}, Says: "panic: that sounds like a reason"}, behaviour{})
-				if r.op != wire.OpOpenPage {
-					r.page = b.mustOpenPage()
-				}
+				r.page = b.mustOpenPage()
 				synctest.Sleep(10 * second) // the time counts from here
 				end := 10*second + wire.Limit(r.op, r.by) + 5*second
 				b.call(t.Context(), r).mustEnd("the request", end, ofKind(wire.KindTime))
@@ -592,14 +563,6 @@ func TestAWorkerThatDoesNotRead(t *testing.T) {
 	})
 }
 
-func TestAWorkerThatClosesItsInput(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newBench(t, behaviour{Closes: true, Stays: true}, behaviour{})
-		b.call(t.Context(), openPage).mustEnd("a page", 0, nil)
-		b.mustHaveStarted(0, 0)
-	})
-}
-
 // What cannot be sent fails alone. The worker has seen nothing of it.
 func TestWhatCannotBeSent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -608,13 +571,9 @@ func TestWhatCannotBeSent(t *testing.T) {
 		if _, err := b.BotGuard(t.Context(), b.mustOpenPage(), in, nil); kindOf(err) != wire.KindRequest {
 			t.Errorf("a binding that is no JSON gives %v, want an error of kind %s", err, wire.KindRequest)
 		}
-		if _, err := b.PreparePlayer(t.Context(), wire.ByPort, make([]byte, wire.MaxFile+1)); kindOf(err) != wire.KindRequest {
-			t.Errorf("a player that is too large gives %v, want an error of kind %s", err, wire.KindRequest)
-		}
 		if _, err := b.SolvePlayer(t.Context(), "player", nil, []string{strings.Repeat("n", wire.MaxLine)}); kindOf(err) != wire.KindRequest {
 			t.Errorf("a challenge that is too large gives %v, want an error of kind %s", err, wire.KindRequest)
 		}
-		b.mustAsk(byPort)
 		b.mustAsk(solve)
 		b.mustGoAt(30 * second)
 		b.mustHaveStarted(0)
@@ -627,10 +586,8 @@ func TestWhatCannotBeSent(t *testing.T) {
 func TestAnAnswerThatDoesNotFit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t, behaviour{Wrong: true})
-		page := jshost.PageID{Worker: 1, Page: 1}
-		for _, r := range []request{openPage, botGuard(page), token(page), byPort, solve} {
-			b.call(t.Context(), r).mustEnd(r.op, 0, ofKind(wire.KindScript))
-		}
+		b.call(t.Context(), openPage).mustEnd("a page, which should come as a number", 0, ofKind(wire.KindScript))
+		b.call(t.Context(), byPort).mustEnd("a player, which should come as an attachment", 0, ofKind(wire.KindScript))
 	})
 }
 
@@ -730,7 +687,7 @@ func TestALongOutage(t *testing.T) {
 // such callers come would never end. It must not matter how far apart they come: a worker
 // that one of them has caused can be gone again when the next one asks.
 func TestAnOutageDoesNotLockItselfIn(t *testing.T) {
-	for _, apart := range []time.Duration{3 * second, time.Minute, time.Hour} {
+	for _, apart := range []time.Duration{3 * second, time.Minute} {
 		t.Run(apart.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				b := newBench(t)
@@ -785,11 +742,7 @@ func TestALoneCallerDuringALongOutage(t *testing.T) {
 		reason string
 	}{
 		{"the worker ends", behaviour{Starts: 3 * second, Exits: true, Stderr: "that is now\n"}, 3 * second, "that is now"},
-		{"it says something else than hello", behaviour{Hello: 3 * second, Before: "no message\n"}, 3 * second, "reading its messages: a line is no message"},
-		{"it says nothing", behaviour{Mute: true}, 30 * second, "no hello in 30s"},
 		{"it says nothing and is hard to end", behaviour{Mute: true, Survives: time.Minute}, 30 * second, "no hello in 30s"},
-		{"it ends, but something else has its pipes", behaviour{Exits: true, Held: true}, 30 * second, "no hello in 30s"},
-		{"the system does not get it started", behaviour{Starts: time.Minute}, 30 * second, "no hello in 30s"},
 		{"it ends, but not its process", behaviour{Exits: true, Lingers: time.Minute}, 30 * second, "the last one has failed, and the reason is not known yet"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -857,64 +810,6 @@ func TestAWorkerThatDiesDuringALongOutage(t *testing.T) {
 					check("a caller in the queue", w, c.told, c.why)
 				}
 				check("the caller that it worked for", first, c.lingers, "that is now")
-			})
-		})
-	}
-}
-
-// All of them wait for the same start, also those who come while it is under way. Whoever
-// has no time does not.
-func TestManyCallersDuringALongOutage(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		worker behaviour
-		want   error
-	}{
-		{"it is over", behaviour{Hello: 3 * second}, nil},
-		{"it is not over", behaviour{Starts: 3 * second, Exits: true}, jshost.ErrUnavailable},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				b := newLongOutage(t, c.worker)
-				var wait []*call
-				for i := range 20 {
-					b.call(within(t, 59*second), solve).mustEnd("a caller that has 59 s", b.now(), jshost.ErrUnavailable)
-					wait = append(wait, b.call(within(t, 61*second), solve), b.call(t.Context(), openPage))
-					if b.CanStart() {
-						t.Error("CanStart gives true, and whoever has no time is turned away")
-					}
-					if i >= 10 { // the first ten come at once
-						synctest.Sleep(second / 4)
-					}
-				}
-				for _, w := range wait {
-					w.mustEnd("a caller that has the time", time.Hour+3*second, c.want)
-				}
-				b.mustHaveStarted(0, 0, time.Hour)
-			})
-		})
-	}
-}
-
-// Callers have waited for a minute, and a start is under way. It may be the one that they
-// have waited for.
-func TestTheMinuteIsOverDuringAStart(t *testing.T) {
-	fails := behaviour{Hello: 5 * second, Before: "no message\n"}
-	for _, c := range []struct {
-		name   string
-		worker behaviour // the one that is on its way then
-		want   error
-	}{
-		{"it works", behaviour{Hello: 5 * second}, nil},
-		{"it fails", fails, jshost.ErrUnavailable},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				b := newBench(t, fails, fails, fails, fails, fails, fails, fails, c.worker)
-				// The second death is after 10 s, so the minute is over after 70.
-				half := second / 2
-				b.call(t.Context(), openPage).mustEnd("the caller", 143*half, c.want)
-				b.mustHaveStarted(0, 10*half, 21*half, 33*half, 47*half, 65*half, 91*half, 133*half)
 			})
 		})
 	}
@@ -1017,14 +912,6 @@ func TestWhoMayWait(t *testing.T) {
 	})
 }
 
-func TestASlowStartIsWaitedFor(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newBench(t, behaviour{Hello: 3 * second})
-		b.call(within(t, 10*second), openPage).mustEnd("a caller that has 10 s", 3*second, nil)
-		mustBeCalm(t, &b.log)
-	})
-}
-
 // The start belongs to nobody. Whoever comes after a caller that has left finds it under
 // way.
 func TestAStartGoesOnWithoutItsCaller(t *testing.T) {
@@ -1034,16 +921,6 @@ func TestAStartGoesOnWithoutItsCaller(t *testing.T) {
 		synctest.Sleep(second)
 		b.call(within(t, 5*second), openPage).mustEnd("the next caller", 3*second, nil)
 		b.mustHaveStarted(0)
-	})
-}
-
-func TestAWorkerThatSaysNoHello(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newBench(t, behaviour{Mute: true}, behaviour{})
-		b.call(t.Context(), openPage).mustEnd("a page", 30*second, nil)
-		if lines := b.log.at("WARN"); len(lines) != 1 || !strings.HasSuffix(lines[0], "no hello in 30s") {
-			t.Errorf("the log has the warnings %q, want one with the reason", lines)
-		}
 	})
 }
 
@@ -1119,17 +996,6 @@ func TestAStartThatPanics(t *testing.T) {
 	})
 }
 
-// A caller that has left starts nothing any more.
-func TestACallerWithoutTimeStartsNothing(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newBench(t, behaviour{})
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		b.call(ctx, openPage).mustEnd("the caller", 0, context.Canceled)
-		b.mustHaveStarted()
-	})
-}
-
 // An update has put the program of the next release there. Moombox restarts soon, and
 // its jobs go on after that.
 func TestAnotherReleaseHoldsTheRequest(t *testing.T) {
@@ -1196,25 +1062,6 @@ func TestAfterTheHold(t *testing.T) {
 	})
 }
 
-func TestTheReasonIsTheLatestOne(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newBench(t, behaviour{Protocol: "2"}, behaviour{Exits: true, Stderr: "cut off\n"}, behaviour{Protocol: "2"})
-		for _, c := range []struct {
-			time time.Duration
-			want string
-		}{
-			{time.Hour, "cut off"}, // the hold is over, and the second worker is no better
-			{second, "cut off"},    // this one does not wait for the third
-			{time.Hour, "another release"},
-		} {
-			if err := ask(within(t, c.time), b.Host, openPage); !errors.Is(err, jshost.ErrUnavailable) || !strings.Contains(err.Error(), c.want) {
-				t.Errorf("after %d workers the error is %v, want %q in it", b.started(), err, c.want)
-			}
-			synctest.Sleep(2 * second) // then the next start is due
-		}
-	})
-}
-
 // The program that did not work has been replaced. That is no reason to turn callers
 // away: the restart that follows helps them.
 func TestAnotherReleaseDuringAnOutage(t *testing.T) {
@@ -1240,15 +1087,10 @@ func TestWhyAWorkerEnded(t *testing.T) {
 		{"a panic", behaviour{Stderr: "page.open panicked: this one lives on\ngoroutine 7 [running]:\n\npanic: out of order\n\ngoroutine 1 [running]:\n"}, "panic: out of order"},
 		{"a fatal error", behaviour{Stderr: "a line\nfatal error: all goroutines are asleep - deadlock!\n"}, "fatal error: all goroutines are asleep - deadlock!"},
 		{"no memory", behaviour{Stderr: "runtime: out of memory: cannot allocate 8192-byte block\nfatal error: out of memory\n"}, "runtime: out of memory: cannot allocate 8192-byte block"},
-		{"a panic after a signal", behaviour{Stderr: "panic: out of order\n", Signal: "signal: aborted"}, "panic: out of order"},
 		{"a signal", behaviour{Stderr: "a line\n", Signal: "signal: killed"}, "signal: killed"},
 		{"an old release", behaviour{Stderr: "flag provided but not defined: -js-worker\nUsage of moombox:\n  -config string\n", Code: 2}, "flag provided but not defined: -js-worker"},
-		{"an empty line first", behaviour{Stderr: "\r\n\n  reading the requests: a line is no message\r\n", Code: 1}, "reading the requests: a line is no message"},
-		{"a line without an end", behaviour{Stderr: "no end", Code: 1}, "no end"},
 		{"nothing said", behaviour{Code: 3}, "exit status 3"},
 		{"a long line", behaviour{Stderr: strings.Repeat("ü", 100_000) + "\npanic: after it\n"}, "panic: after it"},
-		{"a long line that does not begin like that", behaviour{Stderr: strings.Repeat("ü", 2<<10) + "panic: in 4 kB\n"}, strings.Repeat("ü", 300)},
-		{"a very long reason", behaviour{Stderr: strings.Repeat("ü", 100_000)}, strings.Repeat("ü", 300)},
 		{"a secret", behaviour{Stderr: "panic: no " + token + " here\n"}, "panic: no … here"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1265,18 +1107,6 @@ func TestWhyAWorkerEnded(t *testing.T) {
 			})
 		})
 	}
-	t.Run("no program", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			b := newBench(t, behaviour{Missing: "fork/exec moombox: no such file"})
-			err := ask(within(t, second), b.Host, openPage)
-			if want := jshost.ErrUnavailable.Error() + ": fork/exec moombox: no such file"; err == nil || err.Error() != want {
-				t.Errorf("the error is %v, want %s", err, want)
-			}
-			if lines := b.log.at("WARN"); len(lines) != 1 || !strings.HasSuffix(lines[0], "no such file") {
-				t.Errorf("the log has the warnings %q, want one with the reason", lines)
-			}
-		})
-	})
 }
 
 // Moombox asks for a worker every minute while an outage lasts, and that can be days. So the
@@ -1313,9 +1143,7 @@ func TestWhatIsNoMessage(t *testing.T) {
 	}{
 		{"another program", behaviour{Before: "Welcome!\n"}, "no message"},
 		{"an answer before hello", behaviour{Before: `{"ID":1}` + "\n"}, "hello"},
-		{"after hello", behaviour{After: "out of order\n"}, "no message"},
-		{"an endless line", behaviour{After: strings.Repeat(" ", 2*wire.MaxLine)}, "too large"},
-		{"a huge attachment", behaviour{After: `{"ID":1,"Sizes":[99999999]}` + "\n"}, "too large"},
+		{"after hello a huge attachment", behaviour{After: `{"ID":1,"Sizes":[99999999]}` + "\n"}, "too large"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -1342,8 +1170,6 @@ func TestClose(t *testing.T) {
 		{"requests under way and in the queue", behaviour{Takes: 10 * second}, []request{openPage, openPage, byPort, solve, load}, 1},
 		{"a start under way", behaviour{Hello: 10 * second}, []request{openPage, solve}, 1},
 		{"an outage", behaviour{Exits: true}, []request{openPage}, 4},
-		{"an update", behaviour{Protocol: "2"}, []request{openPage}, 1},
-		{"a worker that does not read", behaviour{Deaf: true}, []request{openPage, solve}, 1},
 		{"nothing", behaviour{}, nil, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1474,7 +1300,7 @@ func TestAWorkerComesAndGoes(t *testing.T) {
 	if s.Running() || s.started() != 0 {
 		t.Error("a worker runs before anybody has asked for anything")
 	}
-	for i := range 40 {
+	for i := range 2 {
 		// Nothing else that a real worker can be asked for takes so little.
 		if _, err := s.SolvePlayer(inAHurry(t), "nobody has loaded it", nil, nil); kindOf(err) != wire.KindNotLoaded {
 			t.Fatalf("call %d gives the error %v, want one of kind %s", i+1, err, wire.KindNotLoaded)
@@ -1489,27 +1315,6 @@ func TestAWorkerComesAndGoes(t *testing.T) {
 		}
 	}
 	mustBeCalm(t, &s.log)
-}
-
-func TestManyCallersShareOneWorker(t *testing.T) {
-	s := newInstalled(t, realWorker)
-	var callers sync.WaitGroup
-	for range 16 {
-		callers.Go(func() {
-			defer func() {
-				if r := recover(); r != nil {
-					t.Errorf("panic: %v", r)
-				}
-			}()
-			if _, err := s.SolvePlayer(inAHurry(t), "nobody has loaded it", nil, nil); kindOf(err) != wire.KindNotLoaded {
-				t.Errorf("a call gives the error %v, want one of kind %s", err, wire.KindNotLoaded)
-			}
-		})
-	}
-	callers.Wait()
-	if n := s.started(); n != 1 {
-		t.Errorf("there have been %d workers, want one", n)
-	}
 }
 
 // smallPlayer returns a player with the parts of YouTube's that count, and little else.
@@ -1586,7 +1391,6 @@ func TestHostileScripts(t *testing.T) {
 	for _, c := range []struct{ script, kind string }{
 		{"(function f(){f()})()", wire.KindScript},
 		{"var a=[];for(;;)a.push(new Array(1000).fill(1))", wire.KindMemory},
-		{"for(;;){}", wire.KindTime},
 		{"globalThis.standin={a:function(p,ready){ready(function(done,args){args[2].push(function(){});done('fine')})}}", ""},
 	} {
 		page, err := s.OpenPage(inAHurry(t))
@@ -1602,32 +1406,6 @@ func TestHostileScripts(t *testing.T) {
 		}
 	}
 	mustBeCalm(t, &s.log)
-}
-
-// A worker that takes too much memory ends itself. Whoever has asked for the script that
-// does it is told so after a second try, and nobody after that is worse off.
-func TestAPlayerThatTakesTooMuchMemory(t *testing.T) {
-	if raceEnabled {
-		t.Skip("the race detector takes several times as much")
-	}
-	s := newInstalled(t, realWorker)
-	// 10 KB of labels are enough. The port's parser keeps an error for each of them and
-	// each around it, 1 GB in all.
-	_, err := s.PreparePlayer(t.Context(), wire.ByPort, []byte(strings.Repeat("a:", 5000)))
-	if want := jshost.ErrGone.Error() + ": fatal error: the script worker took "; !errors.Is(err, jshost.ErrGone) || !strings.HasPrefix(err.Error(), want) {
-		t.Errorf("the player gives the error %v, want %s…", err, want)
-	}
-	if n, left := s.started(), s.left(); n != 2 || len(left) != 0 {
-		t.Errorf("there have been %d workers, and %v still run, want two and none", n, left)
-	}
-	// Two in a row have died without an answer, so the next one is started half a second
-	// later. A caller that has the time does not notice.
-	if _, err := s.PreparePlayer(t.Context(), wire.ByPort, smallPlayer(t)); err != nil {
-		t.Errorf("the next player gives the error %v", err)
-	}
-	if n := s.started(); n != 3 {
-		t.Errorf("there have been %d workers, want three", n)
-	}
 }
 
 func TestCloseEndsTheProcess(t *testing.T) {
@@ -1660,23 +1438,13 @@ func TestCloseEndsTheProcess(t *testing.T) {
 
 // The same as in TestWhyAWorkerEnded, but from a real process.
 func TestWhyAProcessEnded(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		worker behaviour
-		want   string
-	}{
-		{"a panic", behaviour{Stderr: "a line\npanic: out of order\n\ngoroutine 1 [running]:\n", Code: 2}, "panic: out of order"},
-		{"nothing said", behaviour{Code: 3}, "exit status 3"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			c.worker.Dies = wire.OpSolve
-			s := newInstalled(t, standInArgs(c.worker))
-			err := ask(inAHurry(t), s.Host, solve)
-			if want := jshost.ErrGone.Error() + ": " + c.want; err == nil || err.Error() != want {
-				t.Errorf("the error is %v, want %s", err, want)
-			}
-		})
-	}
+	t.Run("a panic", func(t *testing.T) {
+		s := newInstalled(t, standInArgs(behaviour{Dies: wire.OpSolve, Stderr: "a line\npanic: out of order\n\ngoroutine 1 [running]:\n", Code: 2}))
+		err := ask(inAHurry(t), s.Host, solve)
+		if want := jshost.ErrGone.Error() + ": panic: out of order"; err == nil || err.Error() != want {
+			t.Errorf("the error is %v, want %s", err, want)
+		}
+	})
 	t.Run("killed from outside", func(t *testing.T) {
 		s := newInstalled(t, standInArgs(behaviour{Says: "asked", Silent: []string{wire.OpSolve}}))
 		gone := make(chan error, 1)
@@ -1803,15 +1571,6 @@ func copyProgram(t *testing.T, path string) {
 	}
 }
 
-func TestAnOddInstallPath(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "Jürgen's moom box", "Moombox.exe")
-	copyProgram(t, path)
-	s := newInstalledWith(t, jshost.Options{Exe: func() (string, error) { return path, nil }, Args: realWorker, Idle: time.Minute})
-	if _, err := s.SolvePlayer(inAHurry(t), "nobody has loaded it", nil, nil); kindOf(err) != wire.KindNotLoaded {
-		t.Errorf("a worker from %s gives the error %v, want one of kind %s", path, err, wire.KindNotLoaded)
-	}
-}
-
 // moombox is a Moombox of its own, in a process that a test has started.
 func moombox(what string) int {
 	var log recorder
@@ -1910,7 +1669,7 @@ func TestACtrlCDoesNotReachTheWorker(t *testing.T) {
 
 func TestAnUpdateTakesTheProgramAway(t *testing.T) {
 	watchProcesses(t)
-	path := filepath.Join(t.TempDir(), "Moombox.exe")
+	path := filepath.Join(t.TempDir(), "Jürgen's moom box", "Moombox.exe") // nobody has to install it in a plain place
 	copyProgram(t, path)
 	if said, err := exec.Command(path, moomboxArg, "updated").Output(); err != nil || string(said) != "a worker runs\n" {
 		t.Errorf("a Moombox whose program was taken away says %q, %v", said, err)

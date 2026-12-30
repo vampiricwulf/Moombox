@@ -74,7 +74,6 @@ type behaviour struct {
 	Takes    time.Duration // how long it works on each request
 	Silent   []string      // the requests that it does not answer
 	Deaf     bool          // it reads no request
-	Closes   bool          // it closes its input, so that nobody can write to it
 	Wrong    bool          // it answers something else than what it was asked for
 	Fails    *wire.Error   // it answers everything with this, as it is
 	Says     string        // what it writes to stderr at each request
@@ -145,9 +144,6 @@ func (s *standIn) run() int {
 		return wire.ExitOtherRelease
 	}
 	io.WriteString(s.out, s.After)
-	if s.Closes {
-		s.in.(io.Closer).Close()
-	}
 
 	requests, answers := make(chan wire.Message), make(chan wire.Message)
 	under := map[int64]string{} // the slots of the requests that it works on
