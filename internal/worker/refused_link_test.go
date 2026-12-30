@@ -243,6 +243,75 @@ func TestTheLastRefusalOfAVideoIsReported(t *testing.T) {
 	}
 }
 
+// The segments of a finished stream can be refused before its end, and so can every link that
+// the download then asks for itself. When it has given up, the rest is fetched with the link of
+// a new response. That one must not begin with the token that was refused last, which the
+// provider still has until somebody reports it.
+func TestTheRestOfAStreamGetsANewToken(t *testing.T) {
+	const last = 5
+	var mu sync.Mutex
+	links, refused := 0, map[string]bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		seq, _ := strconv.Atoi(r.URL.Query().Get("sq"))
+		token := r.URL.Query().Get("pot")
+		w.Header().Set("X-Head-Seqnum", strconv.Itoa(last))
+		switch {
+		case seq > last:
+			w.WriteHeader(http.StatusGone)
+		case seq > 2 && (links == 1 || refused[token]):
+			refused[token] = true
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			fmt.Fprintf(w, "[%d]", seq)
+		}
+	}))
+	defer srv.Close()
+	orig := newSegmentDownloader
+	newSegmentDownloader = func(opts engine.DownloaderOptions) *engine.SegmentDownloader {
+		mu.Lock()
+		if links++; refused[opts.PoToken] {
+			t.Errorf("link %d begins with a token that was refused", links)
+		}
+		mu.Unlock()
+		opts.MaxTimeout = 200 * time.Millisecond
+		opts.CheckStreamStatus = func(context.Context) (bool, error) { return true, nil }
+		d := engine.NewSegmentDownloader(opts)
+		d.SetFastDelaysForTests(100)
+		return d
+	}
+	t.Cleanup(func() { newSegmentDownloader = orig })
+	info := func() *youtube.VideoInfo {
+		info := manifestlessPotInfo("web_creator", "web_creator")
+		for i := range info.Formats {
+			info.Formats[i].URL = strings.Replace(info.Formats[i].URL, "http://127.0.0.1:1", srv.URL, 1)
+		}
+		info.PlayerURL = "" // the hook for the player reports a refusal too, but only once in a run
+		info.StreamStatus, info.ExtractedAt = youtube.StreamPostLive, time.Now()
+		info.GvsBinding, info.GvsBindingKind = "ACCOUNT", youtube.BindingDataSyncID
+		return info
+	}
+	stubRefreshVideoInfo(t, info)
+
+	job, _ := vodPotJob(t)
+	job.Config.AudioItag = -1
+	job.YT = youtube.NewService(cookies.NewCookieJar(), discardLogger{})
+	o := &DownloadOrchestrator{logger: discardLogger{}, solver: stubCipherSolver{}, potProvider: bgutils.NewPotProvider(&recordingMaker{numbered: true}, discardLogger{})}
+	first, err := o.refreshDownload(t.Context(), job, info(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker := NewProgressTracker(job.DB, job.Job.ID, discardLogger{}, 0)
+	defer tracker.Close()
+	if _, err := o.runVodDownloadWithRefresh(t.Context(), job, first, tracker); err != nil {
+		t.Fatal(err)
+	}
+	if got := readStaged(t, first.VideoPath); got != "[0][1][2][3][4][5]" {
+		t.Errorf("the recording is %q, want every segment once", got)
+	}
+}
+
 // TestATokenThatWaitedForAnAdIsAskedForAgain: a pre-roll ad holds a whole-file download
 // back when its token is already there. A link of any job can be refused in that time, and
 // this token may then be refused for the same reason: a new one goes into the links that
