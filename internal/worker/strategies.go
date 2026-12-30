@@ -384,7 +384,10 @@ func reportRefusedLink(job *JobContext, link mediaLink, potProvider gvsTokenMint
 	job.Logger.Warn("[POT] YouTube refused a link — no token made before now is handed out again",
 		append(about, "tokenAge", now.Sub(link.tokenSince).Round(time.Second).String())...)
 	began := link.since
-	if link.judgedAtOnce {
+	switch {
+	case link.guessed:
+		began = now // a link that has only just begun says nothing against the token's route
+	case link.judgedAtOnce:
 		began = time.Time{}
 	}
 	potProvider.LinkRefused(link.token, link.tokenSince, began)

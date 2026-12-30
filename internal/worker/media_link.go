@@ -25,6 +25,8 @@ type mediaLink struct {
 	// does when a setup asks for its playlist or its manifest. In a download it does so once
 	// the link is about 45 s old.
 	judgedAtOnce bool
+	// guessed says that the token was made for a guessed binding, and refused for that.
+	guessed bool
 }
 
 // linkHolder has the link of one download. A renewal replaces it as a whole, also while the

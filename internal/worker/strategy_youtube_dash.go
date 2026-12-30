@@ -182,7 +182,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 	}
 	if status == http.StatusForbidden {
 		refused := link
-		refused.judgedAtOnce = true
+		refused.judgedAtOnce, refused.guessed = true, guessedPot
 		reportRefusedLink(job, refused, potProvider, "the DASH manifest (HTTP 403)")
 	}
 	// A manifest refused (403) the token minted under a guessed binding was

@@ -857,25 +857,29 @@ func TestTheLastLinkBeforeTheLoopGivesUpIsReported(t *testing.T) {
 // about tokens. A manifest that is gone and a playlist that does not exist are no
 // refusals, and the next setup takes the finished token.
 //
-// The link has only just begun then, but YouTube has judged its token. So the maker does not
-// hear when it began, or the refusal would never count.
+// YouTube judges the token at once here, however new the link is. So the maker does not hear
+// when that began. But with a token for a guessed binding the guess is to blame, and the refusal
+// must not count. So the maker hears of a link that has only just begun, even if the setup had
+// to wait first, as these have.
 func TestARefusedSetupReportsItsLink(t *testing.T) {
 	const first, second = "/pot/token-for-ACCOUNT-1", "/pot/token-for-ACCOUNT-2"
 	anew := []string{"mint ACCOUNT", "link refused token-for-ACCOUNT-1", "mint ACCOUNT", "link refused token-for-ACCOUNT-2"}
 	for _, tc := range []struct {
-		name   string
-		hls    bool
-		source string
-		status int
-		told   []string // by two setups
-		links  []string // what the two links end with
+		name    string
+		hls     bool
+		source  string
+		guessed bool // the binding of the token
+		status  int
+		told    []string // by two setups
+		links   []string // what the two links end with
 	}{
-		{"HLS, refused", true, "web_safari", http.StatusForbidden, anew, []string{first, second}},
-		{"HLS, gone", true, "web_safari", http.StatusGone, anew, []string{first, second}},
-		{"HLS, refused without a token", true, "visionos", http.StatusForbidden, nil, []string{"", ""}},
-		{"HLS, not found", true, "web_safari", http.StatusNotFound, []string{"mint ACCOUNT"}, []string{first, first}},
-		{"DASH, refused", false, "web_safari", http.StatusForbidden, anew, []string{first, second}},
-		{"DASH, gone", false, "web_safari", http.StatusGone, []string{"mint ACCOUNT"}, []string{first, first}},
+		{"HLS, refused", true, "web_safari", false, http.StatusForbidden, anew, []string{first, second}},
+		{"HLS, gone", true, "web_safari", false, http.StatusGone, anew, []string{first, second}},
+		{"HLS, refused without a token", true, "visionos", false, http.StatusForbidden, nil, []string{"", ""}},
+		{"HLS, not found", true, "web_safari", false, http.StatusNotFound, []string{"mint ACCOUNT"}, []string{first, first}},
+		{"DASH, refused", false, "web_safari", false, http.StatusForbidden, anew, []string{first, second}},
+		{"DASH, refused for the guess", false, "web_safari", true, http.StatusForbidden, anew, []string{first, second}},
+		{"DASH, gone", false, "web_safari", false, http.StatusGone, []string{"mint ACCOUNT"}, []string{first, first}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -887,7 +891,8 @@ func TestARefusedSetupReportsItsLink(t *testing.T) {
 				maker := &recordingMaker{numbered: true}
 				pot := bgutils.NewPotProvider(maker, discardLogger{})
 				job, _ := vodPotJob(t)
-				info := &youtube.VideoInfo{StreamStatus: youtube.StreamLive, GvsBinding: "ACCOUNT", GvsBindingKind: youtube.BindingDataSyncID}
+				info := &youtube.VideoInfo{StreamStatus: youtube.StreamLive, GvsBinding: "ACCOUNT", GvsBindingKind: youtube.BindingDataSyncID, GvsBindingGuessed: tc.guessed,
+					ExtractedAt: time.Now().Add(-streamEndVerifyInterval)}
 				setup := DownloadDash
 				if tc.hls {
 					setup = DownloadHls
@@ -900,7 +905,11 @@ func TestARefusedSetupReportsItsLink(t *testing.T) {
 						t.Fatalf("the setup = %+v, want it to fail", res)
 					}
 				}
-				maker.heard(t, "two setups", linkAges{0, atOnce}, tc.told...)
+				age := atOnce
+				if tc.guessed {
+					age = 0
+				}
+				maker.heard(t, "two setups", linkAges{0, age}, tc.told...)
 				if !slices.Equal(links, tc.links) {
 					t.Errorf("the links ended with %q, want %q: one request for each setup", links, tc.links)
 				}
