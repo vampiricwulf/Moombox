@@ -902,7 +902,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 - Which scripts run: `internal/botguard/rule_test.go` has a case for every way around the rule that has been found, and `TestTheClient` (`internal/potoken/routes_test.go`) a redirect that must not be followed.
 - `main` looks for the worker's argument in its first statement: `TestTheWorkerModeComesFirst` (`cmd/moombox/worker_mode_test.go`).
 - What a script can reach: `TestScriptsReachNothing` (`internal/jsengine/engine_test.go`).
-- What a script can use up: `TestHostileScripts` (`internal/jshost/host_test.go`) has a real worker run scripts that never end. `TestAWorkerThatTakesTooMuchMemoryEndsItself` (`internal/jsworker/memory_test.go`) has one take too much for Go, and one too much in nested calls.
+- What a script can use up: `TestHostileScripts` (`internal/jshost/host_test.go`) has a real worker run one that calls itself without end and one that fills its memory. A script that never ends: `TestAScriptThatHangsIsStopped` (`internal/jsworker/page_test.go`). Nested calls: `TestTheFramesOfCallsCountAsMemory` (`internal/jsengine/engine_test.go`). Too much memory for Go: `TestAWorkerThatTakesTooMuchMemoryEndsItself` (`internal/jsworker/memory_test.go`).
 - What gets through: `TestTheLimits` (`internal/jsworker/wire/frame_test.go`) and `TestWhatIsNoMessage` (`internal/jshost/host_test.go`).
 - A compiled player whose digest is wrong: `TestTheCompiledStore` (`internal/cipher/compiled_store_test.go`).
 - The text of an error: `TestTheTextOfAnErrorHoldsNoSecret` (`internal/jsworker/wire/requests_test.go`).
