@@ -26,8 +26,8 @@ const diskReadFailuresBeforeAlert = 2
 // It is a struct rather than four locals inside the stats ticker's closure so
 // the decision can be tested: the all-clear this type adds is unreachable from
 // any test while it lives inside a 190-line goroutine that also reads runtime
-// memory stats and talks to the sidecar. Everything about the WARNING path is
-// the behaviour that closure already had, moved.
+// memory stats. Everything about the WARNING path is the behaviour that closure
+// already had, moved.
 //
 // Not goroutine-safe: the stats ticker is its only caller and it is a single
 // goroutine.

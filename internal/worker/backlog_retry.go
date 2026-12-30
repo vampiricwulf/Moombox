@@ -1,19 +1,21 @@
 package worker
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/vampiricwulf/Moombox/internal/cipher"
 	"github.com/vampiricwulf/Moombox/internal/database"
 	"github.com/vampiricwulf/Moombox/internal/jobstate"
 )
 
 const (
 	// backlogRetryLimit bounds how many times in a row one backlog job goes
-	// back to Queued — after a transient pre-download failure or a download
-	// that ran out of disk — before the failure is taken at its word and the
-	// job ends in Error. A video that is really gone answers the same way
-	// every time, and must still reach Error.
+	// back to Queued — after a transient pre-download failure, or a download
+	// that ran out of disk or had no script worker — before the failure is
+	// taken at its word and the job ends in Error. A video that is really gone
+	// answers the same way every time, and must still reach Error.
 	backlogRetryLimit = 3
 	// backlogRetryBackoff is the first retry's delay; each later one doubles
 	// it (5, 10, 20 minutes), so the budget spans about half an hour — past
@@ -72,7 +74,20 @@ func (w *DownloadWorker) requeueBacklogAfterDiskFull(job *database.Job, err erro
 	return w.requeueBacklog(job, err, "backlog VOD ran out of disk space; back to Queued for a retry")
 }
 
-// requeueBacklog is the requeue both of the above make, once their own
+// requeueBacklogAfterDownload is the same retry for a backlog VOD whose
+// download failed for a reason that can pass: a full disk (above), or that no
+// script worker can be started (cipher.ErrSolverUnavailable). Then a video
+// that only signed-in clients serve fails within moments, because no copy of
+// it works without the answers of YouTube's player script, and each one that
+// fails frees its slot for the next. The whole backlog would end in Error.
+func (w *DownloadWorker) requeueBacklogAfterDownload(job *database.Job, err error) (bool, error) {
+	if errors.Is(err, cipher.ErrSolverUnavailable) {
+		return w.requeueBacklog(job, err, "the YouTube helper was not available for a backlog VOD; back to Queued for a retry")
+	}
+	return w.requeueBacklogAfterDiskFull(job, err)
+}
+
+// requeueBacklog is the requeue all of the above make, once their own
 // predicate has called the failure worth retrying.
 //
 // Backlog only, and only where Queued can be left again: CookieResumeStatus —
@@ -82,7 +97,7 @@ func (w *DownloadWorker) requeueBacklogAfterDiskFull(job *database.Job, err erro
 // state the operator did not put it in. A backlog row of a removed channel is
 // requeued like the rest: the scheduler admits it with no feed_items partner.
 //
-// The budget counts the job's runs that ended back in Queued, of either
+// The budget counts the job's runs that ended back in Queued, of whichever
 // kind, and only a run that ends some other way resets it
 // (forgetBacklogRetries) — not a fetch that succeeds, since a download that
 // then runs out of disk follows one every time — or an operator's verb that

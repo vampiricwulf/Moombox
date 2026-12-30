@@ -59,9 +59,10 @@ type Maker struct {
 	gen    int     // how often others had it let go: Drop and LinkRefused
 	runs   int     // how many BotGuard runs have begun
 
-	route   route               // the current one, by which new integrity tokens come
-	changed time.Time           // when it became that; zero if it has always been
-	given   map[route]time.Time // when the last token by each route was made
+	// route is the current one, by which new integrity tokens come. It stays that until it
+	// gives none itself, or a refused link speaks against it.
+	route  route
+	tokens map[string]origin // where each token of the last hours comes from
 
 	data      *homepage     // what the maker knows of the homepage; nil until a load has gone well
 	usedUp    bool          // since the data came, a link was refused, or a mint has failed with it
@@ -99,7 +100,7 @@ func New(host ScriptHost, client *http.Client, logger interface {
 		now:    func() time.Time { return time.Now().Round(0) }, // Round takes off the reading for timers
 		turn:   make(chan struct{}, 1),
 		route:  generateIT,
-		given:  map[route]time.Time{},
+		tokens: map[string]origin{},
 	}
 }
 
@@ -294,7 +295,7 @@ func (m *Maker) makeToken(ctx context.Context, mt *minter, binding string) (stri
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.given[mt.route] = m.now()
+	m.remember(token, mt.route)
 	return token, nil
 }
 
@@ -368,7 +369,7 @@ func (m *Maker) newMinter(ctx context.Context, from *source) (mt *minter, err er
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if from.noRoute != nil { // the current route gave none, and this one did
-		m.takeRoute(r)
+		m.route = r
 	}
 	return &minter{page, integrityToken, r, m.now(), life, from.gen, run}, nil
 }
@@ -408,14 +409,17 @@ func (m *Maker) Drop() {
 // LinkRefused tells the maker that YouTube has refused a link. What its token was made from
 // counts as used up: the minter goes, as with Drop, and the homepage is loaded again for the
 // next one. The current route changes if the refusal speaks against it.
-func (m *Maker) LinkRefused() {
+//
+// token is the one that the link carried, since when the link has had it, and linkSince when
+// the link itself began: the zero time if YouTube judges its token at once.
+func (m *Maker) LinkRefused(token string, since, linkSince time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.gen++
 	m.letGo()
 	m.usedUp = true
-	if m.routeInDoubt() {
-		m.takeRoute(m.route.other())
+	if m.speaksAgainstRoute(token, since, linkSince) {
+		m.route = m.route.other()
 	}
 }
 
@@ -426,9 +430,9 @@ func (m *Maker) HoldsMinter() bool { return m.held(0) != nil }
 // CanStart reports whether script workers can be started, as the host's CanStart does.
 func (m *Maker) CanStart() bool { return m.host.CanStart() }
 
-// age is how long ago t was, by the clock on the wall. A time that is yet to come counts as
-// long ago: somebody has set the clock back since, and nothing may wait until it has caught
-// up.
+// age is how long ago t was, by the clock on the wall. The zero time counts as long ago. So
+// does a time that is yet to come: somebody has set the clock back since, and nothing may
+// wait until it has caught up.
 func (m *Maker) age(t time.Time) time.Duration {
 	if age := m.now().Sub(t); age >= 0 {
 		return age

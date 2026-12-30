@@ -761,12 +761,11 @@ func extractPremiumSubscriber(page []byte) bool {
 // player URL goes through (_extract_player_url; the rewrite from b7b7910d9 /
 // #14430, keeping the page's variant family since 129be0853 / #18135). The
 // family is kept because the page's STS and its own player response's
-// challenges belong to it. The page's own build within the family — es6,
-// tce — used to be what STS and the goja fallback fetched while the sidecar
-// fetched main, under one disk entry keyed by player id, so each overwrote
-// the other's in turn (audit G50). A locale other than en_US is rewritten as
-// well, which goes beyond upstream (it keeps the page's locale): see
-// CanonicalPlayerURL.
+// challenges belong to it. The page's own build within the family — es6, tce —
+// is not kept, because there is one disk entry per player, and two builds in it
+// would overwrite each other in turn (audit G50). A locale other than en_US is
+// rewritten as well, which goes beyond upstream (it keeps the page's locale):
+// see CanonicalPlayerURL.
 //
 // The final Clone matters: raw is a regexp submatch of the full ~5 MB watch
 // page, and when the URL needs no un-escaping, no base prefix and no rewrite,

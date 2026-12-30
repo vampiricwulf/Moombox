@@ -60,7 +60,7 @@ func TestRefreshGvsCredentialsRunsTheURLHalfAfterAMintThatFailed(t *testing.T) {
 	}
 
 	// A parent with no deadline: the mint's deadline is the refresh's own.
-	baseURL, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, nil, fake, "vd-123", "test")
+	baseURL, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, &linkHolder{}, fake, "vd-123", "test")
 
 	if !refetched {
 		t.Fatal("the player response was not re-fetched after the mint failed; the URL half must still run")

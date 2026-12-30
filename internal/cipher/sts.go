@@ -147,23 +147,22 @@ func (sc *StsCache) store(key string, found stsEntry) {
 // fetchAndExtract runs the cache miss path: download (via PlayerCache) +
 // regex-scan for the signature timestamp.
 func (sc *StsCache) fetchAndExtract(ctx context.Context, playerCache *PlayerCache, playerURL string) (stsEntry, error) {
-	fr, err := playerCache.FetchDetail(ctx, playerURL)
+	player, err := playerCache.Fetch(ctx, playerURL)
 	if err != nil {
 		return stsEntry{}, fmt.Errorf("fetch player for STS: %w", err)
 	}
-	m := stsRegex.FindStringSubmatch(fr.JS)
+	m := stsRegex.FindStringSubmatch(player.JS)
 	if m == nil {
 		return stsEntry{}, fmt.Errorf("signatureTimestamp not found in player script")
 	}
-	return stsEntry{sts: m[1], body: fr.SHA256}, nil
+	return stsEntry{sts: m[1], body: player.SHA256}, nil
 }
 
 // InvalidateKey drops the cached STS for a single player, and sees to it that
-// one which is being fetched is not cached either. Called from
-// Solver.InvalidateSolver so that re-fetching the player script also gets
-// a fresh signatureTimestamp — a stale STS paired with a freshly compiled
-// solver can produce a 403/loop cycle (see audit cipher.md C2) — and when
-// YouTube has said something new about the player (GojaResolver.dropTimestamp).
+// one which is being fetched is not cached either. Called when YouTube has said
+// something new about the player or has refused a link that was made with it
+// (Players): a stale STS paired with answers from the current script can
+// produce a 403/loop cycle (see audit cipher.md C2).
 func (sc *StsCache) InvalidateKey(key string) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()

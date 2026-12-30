@@ -112,18 +112,18 @@ const visionosDirectBody = `{
 }`
 
 // TestJSLessExtractionRanksVisionOSFirst is owner decision 4 (audit G10): while
-// the player's JS challenges cannot be solved — the cipher sidecar disabled or
-// down — an extraction ranks for a download without player JS, as yt-dlp asks
-// _DEFAULT_JSLESS_CLIENTS = ('visionos',) when no JS runtime is available
-// (_video.py:144, 2972-2977, 2994-3000): visionos is asked even though TV's
-// answer was adequate (the cascade asks the cookieless chain only when it is
-// not), its copies win their streams over TV's signatureCipher ones, its n-free
-// HLS master replaces TV's, and the info says so (JSLess) for the worker's
-// "formats may be missing" warning. While they can be solved, and with no hook
-// at all (the default), the ranking does not change: the signed-out cascade
-// asks visionos beside TV as it always does, and TV's copies and master win;
-// the signed-in one does not ask it. When the cookieless chain ran too (TV
-// inadequate), visionos is asked once, not twice, and still wins. The signed-in cascade ranks the same way,
+// the player's JS challenges cannot be solved, an extraction ranks for a
+// download without player JS, as yt-dlp asks _DEFAULT_JSLESS_CLIENTS =
+// ('visionos',) when no JS runtime is available (_video.py:144, 2972-2977,
+// 2994-3000): visionos is asked even though TV's answer was adequate (the
+// cascade asks the cookieless chain only when it is not), its copies win their
+// streams over TV's signatureCipher ones, its n-free HLS master replaces TV's,
+// and the info says so (JSLess) for the worker's "formats may be missing"
+// warning. While they can be solved, and with no hook at all (the default), the
+// ranking does not change: the signed-out cascade asks visionos beside TV as it
+// always does, and TV's copies and master win; the signed-in one does not ask
+// it. When the cookieless chain ran too (TV inadequate), visionos is asked
+// once, not twice, and still wins. The signed-in cascade ranks the same way,
 // which goes beyond upstream (its authenticated tuple has no JS-less variant).
 //
 // Two extractions get no extra visionos call though they rank JS-lessly: an
@@ -264,13 +264,12 @@ func TestCookielessFormatsRankJSLessly(t *testing.T) {
 	}
 }
 
-// TestJSLessIsDecidedOnTheExtractionsPlayer is owner ruling RV-16's
-// extraction half: whether the JS challenges can be solved is asked about the
-// player the extraction runs on (resolvePlayerURL's), so a hook that can
-// solve every player but one — the cipher composite's ChallengesSolvable with
-// the sidecar down and goja refusing that one — ranks JS-lessly for that
-// player only, on both cascades; and CookielessFormats, which fetches no
-// page, asks about the player the last extraction ran on.
+// TestJSLessIsDecidedOnTheExtractionsPlayer is owner ruling RV-16's extraction
+// half: whether the JS challenges can be solved is asked about the player the
+// extraction runs on (resolvePlayerURL's), so a hook that can solve every
+// player but one ranks JS-lessly for that player only, on both cascades; and
+// CookielessFormats, which fetches no page, asks about the player the last
+// extraction ran on.
 //
 // Mutants: the cascades asking the hook about "" (or before the player URL
 // is resolved) instead of the player (the refused rows rank normally); the

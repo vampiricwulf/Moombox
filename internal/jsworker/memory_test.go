@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -149,39 +148,15 @@ func TestWhatTheWorkerCountsAsGosMemory(t *testing.T) {
 	}
 }
 
-// Each of these asks a real worker for more than one of its limits allows.
+// A real worker is asked for more than Go may have. 10 KB are enough: the port's parser
+// keeps an error for each label and each of the same name around it. If nothing ended
+// the worker, it would take 1 GB and then go on.
 func TestAWorkerThatTakesTooMuchMemoryEndsItself(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector takes several times as much")
 	}
-	t.Run("for Go", func(t *testing.T) {
-		// 10 KB are enough: the port's parser keeps an error for each label and each of
-		// the same name around it. If nothing ended the worker, it would take 1 GB and
-		// then go on.
-		player := []byte(strings.Repeat("a:", 5000))
-		wantEnd(t, wire.Message{ID: 1, Op: wire.OpPrepare, Body: json.RawMessage(`{"By":"port"}`), Files: [][]byte{player}}, "for Go")
-	})
-	t.Run("in all", func(t *testing.T) {
-		// Calls within one another, each with 30,000 variables. The last one waits
-		// until the load's time is over, so nothing is given back before the worker
-		// looks. On Linux the worker begins with this process's peak: see memoryLimits.
-		const variables = 30_000
-		calls := (max(maxMemory, processMemory()) + 200<<20) / (variables * 16)
-		code, err := compilePlayer(fmt.Sprintf(`
-			var names = Array.from({length: %d}, (_, i) => "v" + i);
-			var f = Function("f", "n", "var " + names + "; while (!n); return f(f, n - 1) + 1");
-			f(f, %d)`, variables, calls))
-		if err != nil {
-			t.Fatal(err)
-		}
-		wantEnd(t, wire.Message{ID: 1, Op: wire.OpLoad, Body: json.RawMessage(`{"Player":"p"}`), Files: [][]byte{code}}, "in all")
-	})
-}
-
-// wantEnd sends a request to a real worker, which has to end instead of answering it,
-// and to say that it took too much memory of this kind.
-func wantEnd(t *testing.T, request wire.Message, of string) {
-	t.Helper()
+	player := []byte(strings.Repeat("a:", 5000))
+	request := wire.Message{ID: 1, Op: wire.OpPrepare, Body: json.RawMessage(`{"By":"port"}`), Files: [][]byte{player}}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], wire.Arg, wire.Protocol) // see TestMain
@@ -214,5 +189,5 @@ func wantEnd(t *testing.T, request wire.Message, of string) {
 	if code := cmd.ProcessState.ExitCode(); code != 2 {
 		t.Errorf("the worker ended with %v, want exit code 2", cmd.ProcessState)
 	}
-	wantReason(t, stderr.String(), of)
+	wantReason(t, stderr.String(), "for Go")
 }

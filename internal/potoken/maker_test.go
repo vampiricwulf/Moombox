@@ -13,14 +13,21 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/vampiricwulf/Moombox/internal/httpx/httpxtest"
 	"github.com/vampiricwulf/Moombox/internal/jshost"
+	"github.com/vampiricwulf/Moombox/internal/jsworker"
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
 	"github.com/vampiricwulf/Moombox/internal/treeguard"
 )
 
 // TestMain runs the package's tests through treeguard.Run, which fails the run when they
-// leave a file in this directory.
-func TestMain(m *testing.M) { os.Exit(treeguard.Run(m)) }
+// leave a file in this directory. For the live test the program is also the script worker.
+func TestMain(m *testing.M) {
+	if jsworker.Requested(os.Args) {
+		os.Exit(jsworker.Main("live test", os.Args))
+	}
+	os.Exit(treeguard.Run(m))
+}
 
 // From nothing to a token. The page and the homepage are asked for at the same moment, and
 // each step gets what the ones before it gave.
@@ -261,14 +268,15 @@ func TestAHeldPageIsNoAttempt(t *testing.T) {
 // A fresh token comes from a BotGuard run that began after its caller had asked. Who had to
 // wait for others can use what they have brought about in that time.
 func TestFreshTokens(t *testing.T) {
-	// ask asks for a fresh token beside the test, a while from now, and checks its run.
-	ask := func(t *testing.T, w *world, after time.Duration, binding string, refused bool) (done chan struct{}) {
+	// ask asks for a fresh token beside the test, a while from now, and checks its run. If
+	// there is a refused one, the link that carried it is reported before that.
+	ask := func(t *testing.T, w *world, after time.Duration, binding, refused string) (done chan struct{}) {
 		return beside(t, func() {
 			time.Sleep(after)
 			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 			defer cancel()
-			if refused {
-				w.maker.LinkRefused()
+			if refused != "" {
+				w.refused(refused, 2*time.Minute)
 			}
 			asked := time.Now()
 			token, err := w.maker.Mint(ctx, binding, true)
@@ -295,16 +303,16 @@ func TestFreshTokens(t *testing.T) {
 			w.wantWeb(t, "all", "homepage", "interpreter", "GenerateIT", "GenerateIT")
 		},
 		"asked before the run began": func(t *testing.T, w *world) {
-			first := ask(t, w, 0, "first", false) // whose run begins when the homepage has come, after 0.4 s
-			second := ask(t, w, 200*time.Millisecond, "second", false)
+			first := ask(t, w, 0, "first", "") // whose run begins when the homepage has come, after 0.4 s
+			second := ask(t, w, 200*time.Millisecond, "second", "")
 			<-first
 			<-second
 			w.wantHost(t, "both", "open 1.1", "run 1.1 homepage 1", "token 1.1", "token 1.1")
 		},
 		"asked after the run began": func(t *testing.T, w *world) {
-			first := ask(t, w, 0, "first", false)
-			second := ask(t, w, 500*time.Millisecond, "second", false)
-			third := ask(t, w, 510*time.Millisecond, "third", false)
+			first := ask(t, w, 0, "first", "")
+			second := ask(t, w, 500*time.Millisecond, "second", "")
+			third := ask(t, w, 510*time.Millisecond, "third", "")
 			<-first
 			<-second
 			<-third
@@ -317,18 +325,18 @@ func TestFreshTokens(t *testing.T) {
 			w.host.did = nil
 			w.host.takes["token"] = time.Second
 			ordinary := beside(t, func() { w.wantToken(t, "an ordinary one", "ordinary", false) })
-			<-ask(t, w, 500*time.Millisecond, "fresh", false)
+			<-ask(t, w, 500*time.Millisecond, "fresh", "")
 			<-ordinary
 			w.wantHost(t, "both", "token 1.1", "close 1.1", "open 1.2", "run 1.2 homepage 1", "token 1.2")
 		},
 		"ten links refused at once": func(t *testing.T, w *world) {
-			w.wantToken(t, "the tokens that YouTube will refuse", "video", false)
+			refused := w.wantToken(t, "the token that YouTube will refuse", "video", false)
 			time.Sleep(2 * time.Minute)
 			w.host.did, w.web.did = nil, nil
 			w.host.takes["run"] = 5 * time.Second
 			var all []chan struct{}
 			for i := range 10 {
-				all = append(all, ask(t, w, time.Duration(i)*90*time.Millisecond, fmt.Sprint("recording ", i), true))
+				all = append(all, ask(t, w, time.Duration(i)*90*time.Millisecond, fmt.Sprint("recording ", i), refused))
 			}
 			for _, done := range all {
 				<-done
@@ -604,7 +612,7 @@ func TestNobodyWaitsForAMint(t *testing.T) {
 		kept bool
 	}{
 		"Drop":        {(*Maker).Drop, false},
-		"LinkRefused": {(*Maker).LinkRefused, false},
+		"LinkRefused": {func(m *Maker) { m.LinkRefused("", time.Time{}, time.Time{}) }, false},
 		"HoldsMinter": {func(m *Maker) { m.HoldsMinter() }, true},
 		"CanStart":    {func(m *Maker) { m.CanStart() }, true},
 	} {
@@ -636,7 +644,7 @@ func TestNobodyWaitsForAMint(t *testing.T) {
 
 // Drop and LinkRefused close the page at once.
 func TestWhatIsLetGo(t *testing.T) {
-	for name, letGo := range map[string]func(m *Maker){"Drop": (*Maker).Drop, "LinkRefused": (*Maker).LinkRefused} {
+	for name, letGo := range map[string]func(m *Maker){"Drop": (*Maker).Drop, "LinkRefused": func(m *Maker) { m.LinkRefused("", time.Time{}, time.Time{}) }} {
 		t.Run(name, func(t *testing.T) {
 			eachInWorld(t, map[string]func(t *testing.T, w *world){
 				"when nobody mints": func(t *testing.T, w *world) {
@@ -726,12 +734,14 @@ func TestAPanicInAMint(t *testing.T) {
 // in the texts that the maker is given.
 func TestTheLogKeepsSecrets(t *testing.T) {
 	for name, set := range map[string]func(w *world){
-		"nothing goes wrong":            func(w *world) {},
-		"the homepage is none":          func(w *world) { w.web.instead["homepage"] = text("SECRET ytcfg.set({SECRET}) window.ytAtN({SECRET})") },
-		"the homepage fails":            func(w *world) { w.web.instead["homepage"] = fails(500, "SECRET") },
-		"no connection for the script":  func(w *world) { w.web.broken["interpreter"] = brokenConnection() },
-		"the script is refused":         func(w *world) { w.web.instead["interpreter"] = fails(403, "SECRET") },
-		"no route connects":             func(w *world) { w.web.broken["GenerateIT"], w.web.broken["att/log"] = brokenConnection(), noSuchName() },
+		"nothing goes wrong":           func(w *world) {},
+		"the homepage is none":         func(w *world) { w.web.instead["homepage"] = text("SECRET ytcfg.set({SECRET}) window.ytAtN({SECRET})") },
+		"the homepage fails":           func(w *world) { w.web.instead["homepage"] = fails(500, "SECRET") },
+		"no connection for the script": func(w *world) { w.web.broken["interpreter"] = httpxtest.BrokenConnection() },
+		"the script is refused":        func(w *world) { w.web.instead["interpreter"] = fails(403, "SECRET") },
+		"no route connects": func(w *world) {
+			w.web.broken["GenerateIT"], w.web.broken["att/log"] = httpxtest.BrokenConnection(), httpxtest.NoSuchName()
+		},
 		"the routes answer with errors": func(w *world) { w.web.noRoute(fails(400, "SECRET")) },
 		"the routes answer nonsense":    func(w *world) { w.web.noRoute(text(`{"SECRET":["SECRET"`)) },
 		"the routes answer other types": func(w *world) { w.web.noRoute(text(`{"integrityToken":"SECRET"}`)) },
@@ -750,7 +760,7 @@ func TestTheLogKeepsSecrets(t *testing.T) {
 							t.Errorf("there is an error and a token: %v, %s", err, token)
 						}
 					}
-					w.maker.LinkRefused()
+					w.anyLinkRefused()
 					time.Sleep(time.Minute)
 				}
 				if url, err := w.maker.PlayerURL(t.Context()); err != nil {

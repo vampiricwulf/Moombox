@@ -21,7 +21,7 @@ import (
 )
 
 // The whole-file refresh's token fallback (refreshVodURL), driven through the
-// closure DownloadVod builds (vodURLRefresh) on a fake clock (vodRefreshNow):
+// closure DownloadVod builds (vodURLRefresh) on a fake clock (linkNow):
 // every refusal below lands at an instant the test chose, so "long before
 // the URL's expiry" and "near it" are exact, and no test waits on a wall
 // clock. Each re-fetch hands out the next generation of URLs, so which call
@@ -77,17 +77,33 @@ type fallbackRig struct {
 	mintErr  error
 	empty    bool
 	minter   gvsTokenMinter
-	// info is the extraction start built the stream from.
+	// info is the extraction start built the stream from, and link the stream's.
 	info    *youtube.VideoInfo
+	link    *linkHolder
 	refresh func() (string, string)
+}
+
+// heldURL is the link that a setup made of url, which carries no token. A URL that says
+// when it expires was made six hours before that, as YouTube's are, any other just now.
+func heldURL(url string) *linkHolder {
+	since := linkNow()
+	if exp, ok := formatURLExpiry(url); ok {
+		since = exp.Add(-6 * time.Hour)
+	}
+	return holdLink(mediaLink{url: url, since: since, tokenSince: since})
+}
+
+// newVodRefreshState is the refresh state of a stream that was set up with url.
+func newVodRefreshState(info *youtube.VideoInfo, served youtube.Format, url string) *vodRefreshState {
+	return vodRefreshStateOf(info, served, heldURL(url))
 }
 
 func newFallbackRig(t *testing.T) *fallbackRig {
 	t.Helper()
 	r := &fallbackRig{t: t, now: time.Unix(1_800_000_000, 0), freshLife: 6 * time.Hour, withCopy: true, source: "tv_auth"}
-	orig := vodRefreshNow
-	vodRefreshNow = func() time.Time { return r.now }
-	t.Cleanup(func() { vodRefreshNow = orig })
+	orig := linkNow
+	linkNow = func() time.Time { return r.now }
+	t.Cleanup(func() { linkNow = orig })
 	stubRefreshVideoInfo(t, func() *youtube.VideoInfo {
 		r.gen++
 		var exp time.Time
@@ -127,7 +143,8 @@ func (r *fallbackRig) start(servedURL string, adEnd time.Time, exempt bool) {
 	served := youtube.Format{Itag: 137, URL: servedURL, ContentLength: "1000", Source: r.source, AvailableAt: adEnd}
 	r.info = &youtube.VideoInfo{StreamStatus: youtube.StreamVOD, PlaybackWaitExempt: exempt, PlayerURL: fallbackPlayer, Formats: []youtube.Format{served},
 		GvsBinding: "datasync-0123", GvsBindingKind: youtube.BindingDataSyncID}
-	r.refresh = vodURLRefresh(context.Background(), r.job, r.info, served, servedURL, stubCipherSolver{}, r.minter, "VOD video")
+	r.link = heldURL(servedURL)
+	r.refresh = vodURLRefresh(context.Background(), r.job, r.info, served, r.link, stubCipherSolver{}, nil, r.minter, "VOD video")
 }
 
 // checkBindings fails unless every mint so far was bound as every other GVS
@@ -281,17 +298,18 @@ func TestVodTokenFallbackKeepsAWorkingToken(t *testing.T) {
 // engine is actually refusing — the one the last refresh handed out, and
 // when — not the one the download started on.
 //
-// Mutant: handOut not recording st.url — the "short-lived fresh URL" row
-// reads the setup URL's five hours and runs step 2. Mutant: handOut not
-// recording st.issued — the "no expiry" row reads an age of 80 minutes from
-// the setup hand-out, calls it the expiry, and stays on step 1's shape.
+// Mutant: handOut not renewing st.link — the "short-lived fresh URL" row
+// reads the setup URL's five hours and runs step 2, and the "no expiry" row an
+// age of 80 minutes from the setup, calls it the expiry, and stays on step 1's
+// shape.
 func TestVodTokenFallbackReadsTheURLItHandedOut(t *testing.T) {
 	t.Run("a short-lived fresh URL", func(t *testing.T) {
 		r := newFallbackRig(t)
 		r.freshLife = 20 * time.Minute
 		r.start(fallbackURL("tv", 0, r.now.Add(5*time.Hour)), time.Time{}, false)
 		r.expect(fallbackURL("tv", 1, r.now.Add(20*time.Minute)), "tok1", 1, "tv_auth")
-		// tv1 has twenty minutes left: its refusal is the expiry.
+		// tv1 has ten minutes left by then: its refusal is the expiry.
+		r.now = r.now.Add(10 * time.Minute)
 		r.expect(fallbackURL("tv", 2, r.now.Add(20*time.Minute)), "tok2", 0, "tv_auth")
 	})
 	t.Run("no expiry stated", func(t *testing.T) {
@@ -350,7 +368,7 @@ func TestVodTokenFallbackWithoutAToken(t *testing.T) {
 	}{
 		{"no provider", func(r *fallbackRig) { r.minter = nil }, errNoGvsMinter.Error()},
 		{"a disabled provider", func(r *fallbackRig) { r.minter = vodRefreshMinter(nil) }, errNoGvsMinter.Error()},
-		{"a mint that fails", func(r *fallbackRig) { r.mintErr = errors.New("sidecar down") }, "sidecar down"},
+		{"a mint that fails", func(r *fallbackRig) { r.mintErr = errors.New("no script worker") }, "no script worker"},
 		{"an empty token", func(r *fallbackRig) { r.empty = true }, errEmptyGvsToken.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -440,7 +458,7 @@ func TestVodTokenFallbackSparesATokenRequiringStream(t *testing.T) {
 	servedURL := fallbackURL("web", 0, r.now.Add(5*time.Hour))
 	served := withLevel(youtube.Format{Itag: 137, URL: servedURL, ContentLength: "1000", Source: "watch_page"}, youtube.AuthLevelWatchPageAuth)
 	info := &youtube.VideoInfo{StreamStatus: youtube.StreamVOD, PlayerURL: fallbackPlayer, Formats: []youtube.Format{served}}
-	r.refresh = vodURLRefresh(context.Background(), r.job, info, served, servedURL, stubCipherSolver{}, r.minter, "VOD video")
+	r.refresh = vodURLRefresh(context.Background(), r.job, info, served, heldURL(servedURL), stubCipherSolver{}, nil, r.minter, "VOD video")
 	r.expect(fallbackURL("web", 1, r.now.Add(6*time.Hour)), "tok1", 0, "watch_page")
 	if l := r.fallbackLines(); len(l) != 0 {
 		t.Errorf("a token-requiring stream ran the fallback: %v", l)
@@ -599,7 +617,7 @@ func TestVodTokenFallbackJudgesTheURLItHandsOut(t *testing.T) {
 			nil, func(*fallbackRig) string { return "" }, "tok2"},
 		{"tokenised, only android_vr, the mint failing: the current URL kept",
 			func(gen int, exp time.Time) []youtube.Format { return []youtube.Format{androidVRCopy(gen, exp)} },
-			errors.New("sidecar down"), func(*fallbackRig) string { return "" }, ""},
+			errors.New("no script worker"), func(*fallbackRig) string { return "" }, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newFallbackRig(t)
@@ -644,7 +662,7 @@ func TestVodTokenFallbackStepsWaitOutTheirOwnAd(t *testing.T) {
 		servedURL := fallbackURL("tv", 0, time.Now().Add(5*time.Hour))
 		served := withLevel(youtube.Format{Itag: 137, URL: servedURL, ContentLength: "1000", Source: "tv_auth"}, youtube.AuthLevelTVAuth)
 		info := &youtube.VideoInfo{StreamStatus: youtube.StreamVOD, PlayerURL: fallbackPlayer, Formats: []youtube.Format{served}}
-		refresh := vodURLRefresh(context.Background(), job, info, served, servedURL, stubCipherSolver{}, minter, "VOD video")
+		refresh := vodURLRefresh(context.Background(), job, info, served, heldURL(servedURL), stubCipherSolver{}, nil, minter, "VOD video")
 		for i, step := range []struct {
 			dir string
 			ad  time.Duration
@@ -774,10 +792,9 @@ func (s *vodTokenServer) pool(gen int, base time.Time) []youtube.Format {
 // (TestDownloadVodWaitsOutThePreRollAd).
 //
 // Mutant: dropping the fallback from refreshVodURL — the field row fails on
-// "size probe refused: HTTP 403". Mutant: DownloadVod handing vodURLRefresh
-// "" (or the raw format URL's absence) instead of videoResolved / audioResolved
-// — the expiry row reads the setup URL's age instead of its expiry, runs step
-// 1 and attaches a token.
+// "size probe refused: HTTP 403". Mutant: DownloadVod not saying in the link
+// when its URL was made — the expiry row takes it for a new one, runs step 1 and
+// attaches a token.
 func TestVodTokenFallbackRescuesTheFieldCase(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -798,8 +815,8 @@ func TestVodTokenFallbackRescuesTheFieldCase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := newVodTokenServer(t, tc.accept)
 			base := time.Unix(1_800_000_000, 0)
-			origNow, origMinter := vodRefreshNow, vodRefreshMinter
-			vodRefreshNow = func() time.Time { return base }
+			origNow, origMinter := linkNow, vodRefreshMinter
+			linkNow = func() time.Time { return base }
 			var mints atomic.Int32
 			vodRefreshMinter = func(*bgutils.PotProvider) gvsTokenMinter {
 				return &fakePotProvider{generate: func(context.Context, string, bool) (string, error) {
@@ -807,7 +824,7 @@ func TestVodTokenFallbackRescuesTheFieldCase(t *testing.T) {
 					return "tok", nil
 				}}
 			}
-			t.Cleanup(func() { vodRefreshNow, vodRefreshMinter = origNow, origMinter })
+			t.Cleanup(func() { linkNow, vodRefreshMinter = origNow, origMinter })
 			var gen atomic.Int32
 			stubRefreshVideoInfo(t, func() *youtube.VideoInfo {
 				return &youtube.VideoInfo{StreamStatus: youtube.StreamVOD, PlayerURL: fallbackPlayer, Formats: srv.pool(int(gen.Add(1)), base)}
@@ -816,8 +833,8 @@ func TestVodTokenFallbackRescuesTheFieldCase(t *testing.T) {
 			job, logs := vodPotJob(t)
 			job.YT = youtube.NewService(nil, &discardLogger{})
 			setup := srv.pool(0, base.Add(tc.setupLife-6*time.Hour))
-			info := &youtube.VideoInfo{PlayerURL: fallbackPlayer, StreamStatus: youtube.StreamVOD, Formats: setup}
-			res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, func() bool { return true })
+			info := &youtube.VideoInfo{PlayerURL: fallbackPlayer, StreamStatus: youtube.StreamVOD, Formats: setup, ExtractedAt: base.Add(tc.setupLife - 6*time.Hour)}
+			res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, nil, func() bool { return true })
 			if err != nil {
 				t.Fatal(err)
 			}

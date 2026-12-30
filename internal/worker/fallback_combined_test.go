@@ -57,8 +57,8 @@ func (c *cancelOnSetup) Download(context.Context, *JobContext, *youtube.VideoInf
 // challenge arm taken ahead of the missing_pot one (the both-causes row logs
 // the [Cipher] Warn).
 func TestExecuteWithChatSetsTheDashCaptureAsideForEitherHlsFallback(t *testing.T) {
-	missingPot := fmt.Errorf("manifestless DASH: %w: no video adaptive format usable without a GVS PO token, and none could be minted: %w", errMissingPot, errors.New("sidecar down"))
-	challenges := fmt.Errorf("manifestless DASH: resolve video URL: itag 137: %w: %w", errChallengesUnsolvable, cipher.ErrSidecarUnavailable)
+	missingPot := fmt.Errorf("manifestless DASH: %w: no video adaptive format usable without a GVS PO token, and none could be minted: %w", errMissingPot, errors.New("no script worker"))
+	challenges := fmt.Errorf("manifestless DASH: resolve video URL: itag 137: %w: %w", errChallengesUnsolvable, cipher.ErrSolverUnavailable)
 	const potWarn = "[POT] missing_pot: no GVS token for the manifestless_dash streams — recording the live HLS playlist instead"
 	const cipherWarn = "[Cipher] live: recording from the start cannot run"
 	for _, tc := range []struct {
@@ -141,11 +141,11 @@ func TestExecuteWithChatSetsTheDashCaptureAsideForEitherHlsFallback(t *testing.T
 
 // orderBInfo is a VOD pool in which the missing_pot degrade comes first and
 // the challenge-free one after it: the best video, web_creator's 303, needs
-// the player JS (an n, which the goja fallback can answer) and a GVS token,
-// with no token-free copy; the best audio, web_creator's 251, needs no JS but
-// a token; and tv_public's lesser 247 and 250 need no token but a
-// signature, which only the sidecar can solve. tv outranks the web family,
-// so each is a stream of its own, as the dedup leaves them.
+// the player JS (an n, which this solver answers) and a GVS token, with no
+// token-free copy; the best audio, web_creator's 251, needs no JS but a token;
+// and tv_public's lesser 247 and 250 need no token but a signature, which it
+// does not. tv outranks the web family, so each is a stream of its own, as the
+// dedup leaves them.
 func orderBInfo() *youtube.VideoInfo {
 	w1080, h1080, w720, h720, fps := 1920, 1080, 1280, 720, 30
 	return &youtube.VideoInfo{
@@ -164,7 +164,7 @@ func orderBInfo() *youtube.VideoInfo {
 // handle: the first selection resolves (the web family's n is answered, its
 // audio needs nothing) and the mint fails, so the missing_pot degrade drops
 // the web family, re-extracts the cookieless chain for the lost 303 and
-// selects tv_public's 247 — whose signature, with the sidecar down, fails
+// selects tv_public's 247 — whose signature, without a script worker, fails
 // systemically. That ended the job; DownloadVod's challenge-free degrade now
 // answers it as it answers the first selection's failure, and its run
 // degrades for the token again over the formats that need no player JS: the
@@ -179,7 +179,7 @@ func orderBInfo() *youtube.VideoInfo {
 // selecting from the extraction's formats (the solver is asked again, and
 // the job fails).
 func TestDownloadVodComposesTheMissingPotAndChallengeFreeDegrades(t *testing.T) {
-	mints := fakeVodMint(t, "", errors.New("sidecar down"))
+	mints := fakeVodMint(t, "", errors.New("no script worker"))
 	info := orderBInfo()
 	// The cookieless chain serves the 720p and the audio, with no n and no
 	// signature; not the 1080p.
@@ -191,9 +191,9 @@ func TestDownloadVodComposesTheMissingPotAndChallengeFreeDegrades(t *testing.T) 
 	rx := fakeCookieless(t, []youtube.Format{visionos(info.Formats[1]), visionos(info.Formats[2])}, nil)
 	built := recordDownloaders(t)
 	job, logs := reextractJob(t)
-	solver := &challengeSolver{sigErr: fmt.Errorf("%w: the sidecar is not running", cipher.ErrSidecarUnavailable)}
+	solver := &challengeSolver{sigErr: fmt.Errorf("%w: it does not start", cipher.ErrSolverUnavailable)}
 
-	res, err := DownloadVod(context.Background(), job, info, solver, &bgutils.PotProvider{}, nil)
+	res, err := DownloadVod(context.Background(), job, info, solver, nil, &bgutils.PotProvider{}, nil)
 	if err != nil {
 		t.Fatalf("DownloadVod = %v, want the visionos 247 and 251", err)
 	}
@@ -265,7 +265,7 @@ func TestDownloadVodGuessedRerunKeepsTheChallengeFreeDegrade(t *testing.T) {
 	job, logs := reextractJob(t)
 	solver := &challengeSolver{n: sentinelOf}
 
-	res, err := DownloadVod(context.Background(), job, info, solver, &bgutils.PotProvider{}, nil)
+	res, err := DownloadVod(context.Background(), job, info, solver, nil, &bgutils.PotProvider{}, nil)
 	if err != nil {
 		t.Fatalf("DownloadVod = %v, want the web_creator copies under the guessed token", err)
 	}

@@ -65,9 +65,12 @@ type runState struct {
 	ytService   *youtube.Service
 	twService   *twitch.Service
 	potProvider *bgutils.PotProvider
-	bgSidecar   *sidecar.Sidecar
-	// bgSupervisor restarts the sidecar after a death and recycles it on
-	// purpose for the stats ticker's memory guard.
+	// helper runs YouTube's scripts. It is closed at the end of the program, once
+	// nobody is left who could ask something of it (shutdown).
+	helper *youtubeHelper
+	// Nothing starts the BotGuard sidecar, so both are nil. sidecar_memory.go
+	// still names them.
+	bgSidecar    *sidecar.Sidecar
 	bgSupervisor *sidecar.Supervisor
 
 	// --- Worker + notifications ---

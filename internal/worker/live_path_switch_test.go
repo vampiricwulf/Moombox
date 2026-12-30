@@ -56,10 +56,6 @@ func (s *gateSolver) N(context.Context, string, string) (string, error) {
 	return "", errors.New("n solve failed")
 }
 
-func (s *gateSolver) Batch(context.Context, string, []string, []string) (map[string]string, map[string]string, error) {
-	return nil, nil, errors.New("gateSolver: Batch not used")
-}
-
 // splitSender is a notification sender that runs onSplit when a quality
 // split is announced, ahead of the new part's refresh.
 type splitSender struct{ onSplit func() }

@@ -500,7 +500,7 @@ type DownloadWorkerDeps struct {
 	// Solver and Players are what the download strategies get under the same
 	// names (StrategyDeps).
 	Solver  cipher.Solver
-	Players *cipher.GojaResolver
+	Players *cipher.Players
 
 	PotProvider   *bgutils.PotProvider
 	TwitchService *twitch.Service
@@ -526,7 +526,7 @@ func NewDownloadWorker(
 	queue.SetLogger(logger)
 
 	var solver cipher.Solver
-	var players *cipher.GojaResolver
+	var players *cipher.Players
 	var pp *bgutils.PotProvider
 	var tw *twitch.Service
 	var nm notifications.Sender
@@ -1685,9 +1685,10 @@ func (w *DownloadWorker) processJob(ctx context.Context, jobID string) {
 				job = fresh
 				continue
 			}
-			// A backlog VOD that ran out of disk waits in Queued for the space
-			// instead of ending in Error (requeueBacklogAfterDiskFull).
-			requeued, err := w.requeueBacklogAfterDiskFull(job, dlErr)
+			// A backlog VOD that ran out of disk, or that no script worker could
+			// be started for, waits in Queued instead of ending in Error
+			// (requeueBacklogAfterDownload).
+			requeued, err := w.requeueBacklogAfterDownload(job, dlErr)
 			if !requeued {
 				w.setJobError(job, err)
 			}

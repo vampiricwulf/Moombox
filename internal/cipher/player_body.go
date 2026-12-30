@@ -38,12 +38,11 @@ func variantURL(playerID, variant string) string {
 // PlayerBody returns one of a player's scripts. The main one comes from PlayerCache, which
 // asks YouTube whether its copy is still the current one, and uses it when YouTube cannot
 // be reached. The tv one is downloaded each time (fetchTVPlayerJS).
-func (s *GojaResolver) PlayerBody(ctx context.Context, playerID, variant string) (PlayerBody, error) {
+func (s *Players) PlayerBody(ctx context.Context, playerID, variant string) (PlayerBody, error) {
 	if variant == VariantTV {
 		return fetchTVPlayerJS(ctx, playerID)
 	}
-	fr, err := s.playerCache.FetchDetail(ctx, variantURL(playerID, VariantMain))
-	return fr.PlayerBody, err
+	return s.playerCache.Fetch(ctx, variantURL(playerID, VariantMain))
 }
 
 // Recheck asks YouTube whether the script at b.URL is still b. Only its bytes count: the
@@ -56,7 +55,7 @@ func (s *GojaResolver) PlayerBody(ctx context.Context, playerID, variant string)
 // If the script is another one, what was learned from the player has gone, also when it is
 // the tv script: both give the same answers, so one does not change alone. The main one
 // stays in the cache then, because the next fetch asks about it anyway.
-func (s *GojaResolver) Recheck(ctx context.Context, playerID, variant string, b PlayerBody) (changed bool, err error) {
+func (s *Players) Recheck(ctx context.Context, playerID, variant string, b PlayerBody) (changed bool, err error) {
 	got, err := fetchPlayerBody(ctx, b.URL, b.LastModified)
 	if errors.Is(err, playerFetchStatus(http.StatusNotModified)) {
 		return false, nil
@@ -79,7 +78,7 @@ func (s *GojaResolver) Recheck(ctx context.Context, playerID, variant string, b 
 
 // dropLearned forgets what was learned from a player, the signature patterns and the
 // timestamp. The script itself stays.
-func (s *GojaResolver) dropLearned(playerID string) {
+func (s *Players) dropLearned(playerID string) {
 	playerURL := variantURL(playerID, VariantMain)
 	if err := s.playerCache.removeSigSpecs(playerURL); err != nil {
 		s.logger.Debug("cipher: failed to remove the signature patterns", "playerID", playerID, "err", err)
@@ -90,7 +89,7 @@ func (s *GojaResolver) dropLearned(playerID string) {
 // dropTimestamp forgets a player's timestamp, and one that somebody is just reading. That
 // can be from a fetch that is under way, whose answer is older than what the caller knows.
 // So nobody must join that fetch any more either, and that has to be seen to first.
-func (s *GojaResolver) dropTimestamp(playerURL string) {
+func (s *Players) dropTimestamp(playerURL string) {
 	s.playerCache.fetchSF.Forget(CacheKey(playerURL))
 	s.stsCache.InvalidateKey(CacheKey(playerURL))
 }

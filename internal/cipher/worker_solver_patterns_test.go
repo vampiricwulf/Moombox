@@ -25,18 +25,18 @@ func runInPatternWorld(t *testing.T, name string, test func(t *testing.T, w *sol
 }
 
 // keptPatterns are the patterns where Moombox keeps them.
-type keptPatterns struct{ *GojaResolver }
+type keptPatterns struct{ *Players }
 
 func newKeptPatterns(t *testing.T, dir string) keptPatterns {
 	t.Helper()
-	patterns, err := NewGojaResolver(dir, &solverLog{})
+	patterns, err := NewPlayers(dir, &solverLog{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return keptPatterns{patterns}
 }
 
-func (k keptPatterns) drop(playerID string) { k.InvalidateSolver(playerURLForID(playerID)) }
+func (k keptPatterns) drop(playerID string) { k.dropLearned(playerID) }
 
 // wantPattern checks whether a signature is answered without a worker.
 func (w *solverWorld) wantPattern(t *testing.T, when, sig string, want bool) {
@@ -47,8 +47,8 @@ func (w *solverWorld) wantPattern(t *testing.T, when, sig string, want bool) {
 	if want && (err != nil || got != solverTurned(sig)) {
 		t.Errorf("%s: without a worker Sig = %q, %v, want %q", when, got, err, solverTurned(sig))
 	}
-	if !want && !errors.Is(err, ErrSidecarUnavailable) {
-		t.Errorf("%s: without a worker Sig = %q, %v, want ErrSidecarUnavailable", when, got, err)
+	if !want && !errors.Is(err, ErrSolverUnavailable) {
+		t.Errorf("%s: without a worker Sig = %q, %v, want ErrSolverUnavailable", when, got, err)
 	}
 }
 
@@ -79,12 +79,12 @@ func TestAPatternOutlivesARestart(t *testing.T) {
 	})
 }
 
-// A pattern goes with the player's other files, and is learned again afterwards.
+// A pattern that is dropped, as after a refused link, is learned again afterwards.
 func TestADroppedPatternIsLearnedAgain(t *testing.T) {
 	inPatternWorld(t, func(t *testing.T, w *solverWorld) {
 		w.wantSig(t, "with a worker", solverSigA)
 		w.patterns.drop(solverPlayerID)
-		w.wantPattern(t, "after the player's files are dropped", solverSigB, false)
+		w.wantPattern(t, "after it is dropped", solverSigB, false)
 		w.wantSig(t, "with a worker again", solverSigA)
 		w.wantPattern(t, "after another signature", solverSigB, true)
 	})

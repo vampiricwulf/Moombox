@@ -151,15 +151,15 @@ func (p *solverPlayer) turn(w solveWay, tried map[string]bool) (*loadedPlayer, *
 }
 
 // stayWith makes a way the one with which solves begin. It has answered what those before
-// it could not. The other script is as if there had never been anything for it, and its
-// file has to go, too: stayWith returns which one that is.
+// it could not. The other script has no player any more, and its file has to go, too:
+// stayWith returns which one that is.
 func (p *solverPlayer) stayWith(w solveWay) (other string) {
 	other = VariantTV
 	if w.variant() == VariantTV {
 		other = VariantMain
 	}
 	p.first = w
-	p.slots[other].now, p.slots[other].port = nil, nil
+	p.slots[other].now = nil
 	return other
 }
 
@@ -169,7 +169,7 @@ func (p *solverPlayer) stayWith(w solveWay) (other string) {
 func (p *solverPlayer) scriptIs(variant, digest string, now time.Time) {
 	slot := p.slots[variant]
 	before := slot.script
-	slot.script, slot.checked = digest, now
+	slot.script, slot.checked, slot.doubted = digest, now, false
 	if before == "" || before == digest {
 		return
 	}
@@ -190,8 +190,11 @@ type playerSlot struct {
 	now     *loadedPlayer // what the worker has, as far as Moombox knows; nil for nothing
 	script  string        // the digest of the script that YouTube has, "" while nobody knows
 	checked time.Time     // when YouTube last said so
-	doubted time.Time     // when something last spoke against it
-	port    *portAnswers  // while the port's version is in use; nil if that has not answered yet
+	doubted bool          // something has spoken against it since
+	port    *portAnswers  // what the port's version of it has answered; nil for nothing, and when ejs's is there
+
+	linkRefused bool      // that was a refused link, and YouTube has not been asked since
+	whole       time.Time // when YouTube last had to send the script (see recheck)
 }
 
 // isOld reports whether a script is one that YouTube has replaced.
@@ -199,12 +202,12 @@ func (slot *playerSlot) isOld(body PlayerBody) bool {
 	return slot.script != "" && slot.script != body.SHA256
 }
 
-// inDoubt reports whether YouTube has to say again that the script is the current one.
-func (slot *playerSlot) inDoubt() bool {
-	if slot.doubted.IsZero() {
-		return false
+// doubt notes that something speaks against the script. YouTube has to say again that it is
+// the current one, unless it has just done so.
+func (slot *playerSlot) doubt() {
+	if !recently(slot.checked, solverOneEvent) {
+		slot.doubted = true
 	}
-	return slot.checked.Before(slot.doubted.Add(-solverOneEvent)) || slot.checked.After(wallClock())
 }
 
 // wants reports whether c is of any use: not when its script is an old one, and not when

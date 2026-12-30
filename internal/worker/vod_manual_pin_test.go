@@ -109,10 +109,10 @@ func TestDownloadVodSaysWhyASegmentedPinIsNotTaken(t *testing.T) {
 			}
 			var pot *bgutils.PotProvider
 			if tc.mintFails {
-				fakeVodMint(t, "", errors.New("sidecar down"))
+				fakeVodMint(t, "", errors.New("no script worker"))
 				pot = &bgutils.PotProvider{}
 			}
-			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), stubCipherSolver{}, pot, nil)
+			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), stubCipherSolver{}, nil, pot, nil)
 			if err != nil {
 				t.Fatalf("DownloadVod: %v", err)
 			}
@@ -141,14 +141,14 @@ func TestDownloadVodSaysWhyASegmentedPinIsNotTaken(t *testing.T) {
 // Mutant: the segmented arm ahead of the token one (the line says
 // segmented).
 func TestDownloadVodNamesTheTokenBeforeTheSegments(t *testing.T) {
-	fakeVodMint(t, "", errors.New("sidecar down"))
+	fakeVodMint(t, "", errors.New("no script worker"))
 	shadow := vodFormat(137, 1920, 1080, h264, asLiveAdaptive)
 	winner := vodFormat(137, 1920, 1080, h264, withLength, func(f *youtube.Format) { f.Source = "watch_page"; f.TokenFreeAlternate = &shadow })
 	job, logs := vodPinJob(t)
 	pin := 137
 	job.Job.SelectedVideoItag = &pin
 	res, err := DownloadVod(context.Background(), job, segmentedVodInfo(winner, vodFormat(136, 1280, 720, h264, withLength), vodFormat(140, 0, 0, aac, withLength)),
-		stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 	if err != nil {
 		t.Fatalf("DownloadVod: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestDownloadVodNamesTheTokenBeforeTheSegments(t *testing.T) {
 // with an intact shadow says nothing and an intact file with a damaged
 // shadow says so — and so does the challenge-free degrade's run, which
 // records the copy that needs no player JS in place of the one whose
-// signature the down sidecar could not solve.
+// signature nobody could solve.
 //
 // Mutants (each run): warnDamagedPins not called (no row finds its line);
 // the line logged at Info (no row finds it at Warn); the line logged from
@@ -214,10 +214,10 @@ func TestDownloadVodHonoursADamagedPin(t *testing.T) {
 			f.Source, f.TokenFreeAlternate = "web_creator", &shadow
 		}
 	}
-	// webCopy makes f a tv_public file whose signature only the sidecar can
-	// solve, carrying a web_creator copy of itself that needs no player JS —
-	// damaged or not — as its TokenAlternate: what the challenge-free
-	// degrade keeps of the stream once the sidecar is down.
+	// webCopy makes f a tv_public file with a signature, carrying a
+	// web_creator copy of itself that needs no player JS — damaged or not — as
+	// its TokenAlternate: what the challenge-free degrade keeps of the stream
+	// while there is no script worker.
 	webCopy := func(damagedCopy bool) func(*youtube.Format) {
 		return func(f *youtube.Format) {
 			c := vodFormat(f.Itag, 1920, 1080, h264, withLength)
@@ -225,7 +225,7 @@ func TestDownloadVodHonoursADamagedPin(t *testing.T) {
 			f.EncryptedSig, f.TokenAlternate = "SIG", &c
 		}
 	}
-	sidecarDown := &challengeSolver{sigErr: fmt.Errorf("%w: the sidecar is not running", cipher.ErrSidecarUnavailable)}
+	noWorker := &challengeSolver{sigErr: fmt.Errorf("%w: it does not start", cipher.ErrSolverUnavailable)}
 	const (
 		videoLine = "[FormatSelector] Manual video itag 137 is possibly damaged (shorter than the video); recording it as pinned"
 		audioLine = "[FormatSelector] Manual audio itag 140 is possibly damaged (shorter than the video); recording it as pinned"
@@ -278,10 +278,10 @@ func TestDownloadVodHonoursADamagedPin(t *testing.T) {
 		{name: "a video pin whose degrade swaps an intact file for a damaged shadow", video: 137, mintFails: true,
 			formats:   []youtube.Format{vodFormat(137, 1920, 1080, h264, withLength, shadowed(true)), vodFormat(136, 1280, 720, h264, withLength), vodFormat(140, 0, 0, aac, withLength)},
 			wantVideo: 137, wantAudio: 140, wantSource: "tv_public", wantLine: videoLine},
-		{name: "a video pin through the challenge-free degrade, its recorded copy damaged", video: 137, solver: sidecarDown,
+		{name: "a video pin through the challenge-free degrade, its recorded copy damaged", video: 137, solver: noWorker,
 			formats:   []youtube.Format{vodFormat(137, 1920, 1080, h264, withLength, webCopy(true)), vodFormat(136, 1280, 720, h264, withLength), vodFormat(140, 0, 0, aac, withLength)},
 			wantVideo: 137, wantAudio: 140, wantSource: "web_creator", wantLine: videoLine},
-		{name: "a video pin through the challenge-free degrade, the copy it left damaged", video: 137, solver: sidecarDown,
+		{name: "a video pin through the challenge-free degrade, the copy it left damaged", video: 137, solver: noWorker,
 			formats:   []youtube.Format{vodFormat(137, 1920, 1080, h264, withLength, damaged, webCopy(false)), vodFormat(136, 1280, 720, h264, withLength), vodFormat(140, 0, 0, aac, withLength)},
 			wantVideo: 137, wantAudio: 140, wantSource: "web_creator", wantNoLine: true},
 		{name: "a damaged pin whose own signature fails", video: 137, solver: failingSigSolver{},
@@ -314,10 +314,10 @@ func TestDownloadVodHonoursADamagedPin(t *testing.T) {
 			}
 			var pot *bgutils.PotProvider
 			if tc.mintFails {
-				fakeVodMint(t, "", errors.New("sidecar down"))
+				fakeVodMint(t, "", errors.New("no script worker"))
 				pot = &bgutils.PotProvider{}
 			}
-			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), solver, pot, nil)
+			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), solver, nil, pot, nil)
 			if err != nil {
 				t.Fatalf("DownloadVod: %v", err)
 			}
@@ -394,10 +394,10 @@ func TestDownloadVodReselectionKeepsThePinVerdict(t *testing.T) {
 			job.Job.SelectedVideoItag = &pin
 			var pot *bgutils.PotProvider
 			if tc.mintFails {
-				fakeVodMint(t, "", errors.New("sidecar down"))
+				fakeVodMint(t, "", errors.New("no script worker"))
 				pot = &bgutils.PotProvider{}
 			}
-			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), failingSigSolver{}, pot, nil)
+			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), failingSigSolver{}, nil, pot, nil)
 			if err != nil {
 				t.Fatalf("DownloadVod: %v", err)
 			}

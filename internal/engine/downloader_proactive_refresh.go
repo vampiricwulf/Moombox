@@ -52,7 +52,7 @@ func proactiveRefreshDue(renewed time.Time, url string, expiry func(string) (tim
 // opens — behindHeadTailPending needs a head the expired URL no longer
 // learns — so an expiry there cost a gone burst, a status check,
 // ErrQualityLost and a full downloader rebuild, and the cipher failure
-// callback invalidated the shared solver on the way for nothing. Moombox
+// callback reported a refused link on the way for nothing. Moombox
 // renews a little earlier than upstream when the URL says so: at
 // min(expiry − proactiveRefreshLead, last renewal + proactiveRefreshEvery),
 // where yt-dlp waits out its 5 h whatever expire= says.

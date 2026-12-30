@@ -19,22 +19,30 @@ func mustMint(t *testing.T, pp *PotProvider, bindings ...string) {
 	}
 }
 
-// InvalidateCaches lets everything go, on both sides: no finished token is handed out
-// again, and the maker drops what it makes new ones with. Cleanup does the same.
+// Everything goes, on both sides: no finished token is handed out again, for no binding,
+// and the maker drops what it makes new ones with. A refused link is one of the reasons,
+// because a finished token can be refused for the same one: it would wait here for hours
+// and then get another link refused. The maker is told what the reason is, and which link
+// was refused.
 //
-// Mutants: the finished tokens kept (no second mint); the maker not told.
-func TestInvalidateCachesReachesTheMaker(t *testing.T) {
-	for name, letGo := range map[string]func(*PotProvider){
-		"InvalidateCaches": (*PotProvider).InvalidateCaches,
-		"Cleanup":          (*PotProvider).Cleanup,
+// Mutants: the finished tokens kept (no second mint), or those of other bindings; the
+// maker not told, or told the wrong reason, or both; the two times of the link swapped.
+func TestNoFinishedTokenStays(t *testing.T) {
+	for name, tc := range map[string]struct {
+		letGo func(*PotProvider)
+		told  string
+	}{
+		"LinkRefused":      {reportLink, linkReported},
+		"InvalidateCaches": {(*PotProvider).InvalidateCaches, "drop"},
+		"Cleanup":          {(*PotProvider).Cleanup, "drop"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			maker := &fakeMaker{}
 			pp := NewPotProvider(maker, &testLogger{})
 			mustMint(t, pp, "a", "b")
-			letGo(pp)
+			tc.letGo(pp)
 			mustMint(t, pp, "a", "b")
-			if got, want := maker.told(), []string{"mint a", "mint b", "drop", "mint a", "mint b"}; !slices.Equal(got, want) {
+			if got, want := maker.told(), []string{"mint a", "mint b", tc.told, "mint a", "mint b"}; !slices.Equal(got, want) {
 				t.Errorf("the maker was told %q, want %q", got, want)
 			}
 		})
@@ -55,22 +63,6 @@ func TestInvalidateIntegrityTokensKeepsFinishedTokens(t *testing.T) {
 	}
 }
 
-// A refused link of one video says nothing about the finished tokens of the others: a
-// recording that runs well must not have to make a new one because of it.
-//
-// Mutants: LinkRefused dropping the finished tokens (a and b are minted again); the
-// maker told to drop instead.
-func TestLinkRefusedKeepsOtherTokens(t *testing.T) {
-	maker := &fakeMaker{}
-	pp := NewPotProvider(maker, &testLogger{})
-	mustMint(t, pp, "a", "b")
-	pp.LinkRefused()
-	mustMint(t, pp, "a", "b")
-	if got, want := maker.told(), []string{"mint a", "mint b", "link refused"}; !slices.Equal(got, want) {
-		t.Errorf("the maker was told %q, want %q", got, want)
-	}
-}
-
 // Letting go never makes anything: a mint would start a script worker, and Cleanup
 // runs while Moombox shuts down.
 //
@@ -79,11 +71,11 @@ func TestCleanupStartsNothing(t *testing.T) {
 	maker := &fakeMaker{}
 	pp := NewPotProvider(maker, &testLogger{})
 	mustMint(t, pp, "a")
-	pp.LinkRefused()
+	reportLink(pp)
 	pp.InvalidateIntegrityTokens()
 	pp.InvalidateCaches()
 	pp.Cleanup()
-	if got, want := maker.told(), []string{"mint a", "link refused", "drop", "drop", "drop"}; !slices.Equal(got, want) {
+	if got, want := maker.told(), []string{"mint a", linkReported, "drop", "drop", "drop"}; !slices.Equal(got, want) {
 		t.Errorf("the maker was told %q, want %q", got, want)
 	}
 }
@@ -98,7 +90,7 @@ func TestCleanupStartsNothing(t *testing.T) {
 // the provider's lock held (they hang, because nobody can ask in the meantime).
 func TestATokenFromBeforeIsHandedOutButNotKept(t *testing.T) {
 	for name, letGo := range map[string]func(*PotProvider){
-		"LinkRefused":               (*PotProvider).LinkRefused,
+		"LinkRefused":               reportLink,
 		"InvalidateCaches":          (*PotProvider).InvalidateCaches,
 		"InvalidateIntegrityTokens": (*PotProvider).InvalidateIntegrityTokens,
 	} {
