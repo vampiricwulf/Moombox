@@ -356,7 +356,7 @@ The lists below are the `internal/` imports of each package as `go list -f '{{jo
 - `internal/twitch` imports: `constants`, `cookies`, `httpx`, `redact`, `utils`
 - `internal/cipher` imports: `httpx`, `jsassets` (the versions that a compiled player depends on), `jshost`, `jsworker/wire`, `utils`
 - `internal/bgutils` imports: `jshost` (its errors and `MayWait`)
-- `internal/potoken` imports: `botguard`, `httpx`, `jshost`, `jsworker/wire`
+- `internal/potoken` imports: `botguard`, `constants`, `httpx`, `jshost`, `jsworker/wire`
 - `internal/ythelper` imports: `jshost` (its errors)
 - `internal/jshost` imports: `childproc`, `jsworker/wire`
 - `internal/jsworker/wire` imports: `jsengine` (the engine's version is a part of the protocol)

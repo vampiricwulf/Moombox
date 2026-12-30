@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/botguard"
+	"github.com/vampiricwulf/Moombox/internal/constants"
 	"github.com/vampiricwulf/Moombox/internal/httpx"
 )
 
@@ -20,7 +21,7 @@ const (
 
 	// homepageCookie has the language, and the consent without which a visitor from Europe
 	// is sent to another page.
-	homepageCookie = "PREF=hl=en&tz=UTC; SOCS=CAI"
+	homepageCookie = constants.SignedOutYouTubePageCookie
 
 	// userAgent is that of bgutils-js, and all requests of the maker carry it. It is a part
 	// of Google's verdict: with the name of a browser that the page is not, a share of the
