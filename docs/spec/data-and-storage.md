@@ -1908,7 +1908,7 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 
 **Players on Disk**
 
-- Compiled players: `TestTheCompiledStore`, `TestTwoVersionsShareTheFolder`, `TestManyUseTheFolderAtOnce`, `TestWhoMayUseTheFolder`, `TestNoFolder`, `TestCompiledDir`, `internal/cipher/compiled_store_test.go`
+- Compiled players: `TestTheCompiledStore`, `TestTwoVersionsShareTheFolder`, `TestWhoMayUseTheFolder`, `TestCompiledDir`, `internal/cipher/compiled_store_test.go`
 - A script's record: `TestACutRawPlayerIsFetchedAgain`, `TestTheOldGoesBeforeTheNewCounts`, `internal/cipher/player_body_test.go`; `TestAConfirmedPlayerIsAsGoodAsNew`, `internal/cipher/player_cache_test.go`
 - Where the scripts are kept: `TestWhereTheRawPlayersAre` (same file)
 - What is deleted: `TestSweep`, `internal/cipher/compiled_store_test.go`

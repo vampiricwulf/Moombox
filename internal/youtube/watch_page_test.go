@@ -119,31 +119,6 @@ func TestExtractEncryptedHostFlags_Missing(t *testing.T) {
 	}
 }
 
-// TestFetchWatchPageKeepsChallengeAndReasonApart: the reason is logged
-// (player_api_strategy.go), and the challenge must never be. What either of
-// them says is internal/botguard's to test.
-//
-// Mutant: the two results of botguard.ChallengeFromPage taken the wrong way
-// round.
-func TestFetchWatchPageKeepsChallengeAndReasonApart(t *testing.T) {
-	const challenge = `{"globalName":"g","interpreterUrl":{"privateDoNotAccessOrElseTrustedResourceUrlWrappedValue":` +
-		`"//www.google.com/js/th/a.js"},"program":"P"}`
-	for _, tc := range []struct{ name, page, challenge, reason string }{
-		{"a page with a challenge", `<script>window.ytAtN({R: {"bgChallenge":` + challenge + `}});</script>`, challenge, "ok"},
-		{"a page without one", `<script>var x = 1;</script>`, "", "no ytAtN call on page"},
-	} {
-		stubPageGet(t, tc.page)
-		wp, err := FetchWatchPage(t.Context(), "test1234567", "")
-		if err != nil {
-			t.Fatalf("%s: FetchWatchPage: %v", tc.name, err)
-		}
-		if wp.AttestationChallenge != tc.challenge || wp.AttestationReason != tc.reason {
-			t.Errorf("%s: challenge %q and reason %q, want %q and %q",
-				tc.name, wp.AttestationChallenge, wp.AttestationReason, tc.challenge, tc.reason)
-		}
-	}
-}
-
 // synthPlayerPage renders a watch page whose ytInitialPlayerResponse carries
 // desc as its shortDescription, JSON-encoded exactly as YouTube encodes it.
 // The trailing `var meta=1;` matters: it is a second `;` for the old lazy

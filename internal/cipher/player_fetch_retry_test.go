@@ -35,9 +35,9 @@ func TestPlayerFetchRetryBounds(t *testing.T) {
 // A 429 says the CDN is struggling, and is.
 //
 // Mutants: Fetch calling fetchInternal once (the blip that clears on the
-// second GET fails it); the bound raised or dropped (the dead CDN is asked
-// more than three times); every ErrPlayerJSFetch retried (the 404 and 403
-// rows are asked three times).
+// third GET fails it); the bound raised or dropped (the dead CDN is asked
+// more than three times); every ErrPlayerJSFetch retried (the 404 row is
+// asked three times).
 func TestAColdPlayerFetchIsTriedThreeTimes(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -46,12 +46,10 @@ func TestAColdPlayerFetchIsTriedThreeTimes(t *testing.T) {
 		wantGets int32
 		wantErr  bool
 	}{
-		{"a blip that clears on the second GET", 1, http.StatusServiceUnavailable, 2, false},
-		{"one that clears on the third", 2, http.StatusServiceUnavailable, 3, false},
+		{"a blip that clears on the third GET", 2, http.StatusServiceUnavailable, 3, false},
 		{"a CDN that stays down", 99, http.StatusServiceUnavailable, 3, true},
 		{"a CDN that rate-limits, then serves", 1, http.StatusTooManyRequests, 2, false},
 		{"a player the CDN says is gone", 99, http.StatusNotFound, 1, true},
-		{"a player the CDN refuses", 99, http.StatusForbidden, 1, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

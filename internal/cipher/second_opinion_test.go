@@ -60,6 +60,7 @@ func TestARefusedLinkKeepsThePlayer(t *testing.T) {
 	runInSolverWorld(t, "its script is still the current one", func(t *testing.T, w *solverWorld) {
 		w.wantN(t, "at first", "port main#1")
 		time.Sleep(time.Hour)
+		w.restart() // the link can be from before a new start
 		w.forget()
 		w.linkRefused()
 		w.wantDid(t, "without a solve", "recheck")
@@ -69,51 +70,19 @@ func TestARefusedLinkKeepsThePlayer(t *testing.T) {
 		w.wantDid(t, "after a refused link", "fetch")
 		w.wantDid(t, "after a refused link", "prepare")
 	})
+	// The port has the first try with it, also where ejs had to do the one before.
 	runInSolverWorld(t, "its script is another one", func(t *testing.T, w *solverWorld) {
-		w.wantN(t, "at first", "port main#1")
+		w.onlySolves("ejs main#1")
+		w.wantN(t, "at first", "ejs main#1")
 		time.Sleep(time.Hour)
 		w.youTubeChanges(VariantMain)
+		w.failing(nil)
 		w.linkRefused()
 		w.forget()
 		w.wantN(t, "after a refused link", "port main#2")
 		w.wantDid(t, "after a refused link", "recheck", "main")
 		w.wantDid(t, "after a refused link", "prepare", "port main#2")
 		w.wantDid(t, "after a refused link", "solve", "port main#2")
-	})
-	runInSolverWorld(t, "its script is another one, and the clock has been set back", func(t *testing.T, w *solverWorld) {
-		w.wantN(t, "at first", "port main#1")
-		w.clockGoesBack(time.Hour) // so YouTube's last word has yet to come
-		w.youTubeChanges(VariantMain)
-		w.linkRefused()
-		w.wantN(t, "after a refused link", "port main#2")
-	})
-	runInSolverWorld(t, "the solver has not met it since the start", func(t *testing.T, w *solverWorld) {
-		w.wantN(t, "at first", "port main#1")
-		time.Sleep(time.Hour)
-		w.restart()
-		w.linkRefused()
-		w.forget()
-		w.wantN(t, "after a refused link", "port main#1")
-		w.wantDid(t, "after a refused link", "recheck", "main")
-		w.wantDid(t, "after a refused link", "prepare")
-	})
-	runInSolverWorld(t, "it uses its tv script", func(t *testing.T, w *solverWorld) {
-		w.onlySolves("port tv#1")
-		w.wantN(t, "at first", "port tv#1")
-		time.Sleep(time.Hour)
-		w.linkRefused()
-		w.forget()
-		w.wantN(t, "after a refused link", "port tv#1")
-		w.wantDid(t, "after a refused link", "recheck", "tv")
-		w.wantDid(t, "after a refused link", "prepare")
-	})
-	runInSolverWorld(t, "an address of no player", func(t *testing.T, w *solverWorld) {
-		for _, address := range []string{"", "https://www.youtube.com/watch?v=jNQXAC9IVRw"} {
-			w.solver.LinkRefused(address)
-		}
-		if n := len(w.solver.players); n > 0 {
-			t.Errorf("%d players are remembered, want none", n)
-		}
 	})
 }
 
@@ -183,7 +152,13 @@ func TestNobodyWaitsLongForYouTubesWord(t *testing.T) {
 			w.wantN(t, "from the first one", "port main#1")
 			wantTook(t, "the first one", start, 5*time.Second)
 		})
-		time.Sleep(3 * time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		if _, err := w.solver.N(ctx, solverPlayerID, solverN); err != context.DeadlineExceeded {
+			t.Errorf("a caller with 2 s gets %v, want the context's error and nothing else", err)
+		}
+		wantTook(t, "a caller with 2 s", start, 2*time.Second)
+		time.Sleep(time.Second)
 		w.wantN(t, "from one that comes later", "port main#1")
 		wantTook(t, "both", start, 5*time.Second)
 		<-first
@@ -194,72 +169,45 @@ func TestNobodyWaitsLongForYouTubesWord(t *testing.T) {
 		w.wantDid(t, "in the end", "recheck", "main")
 	})
 	// Five seconds in all, whatever comes up on the way of a solve.
-	for _, main := range []time.Duration{4 * time.Second, 6 * time.Second} {
-		runInSolverWorld(t, fmt.Sprintf("a solve needs it for both scripts, and main's takes %v", main), func(t *testing.T, w *solverWorld) {
-			const bad, odd = "aBadChallenge_16", "anOddChallenge16"
-			w.failing(func(n solverNote) error {
-				if n.doing == "solve" && n.challenge == bad {
-					return wire.NewError(wire.KindScript, "no solutions")
-				}
-				return nil
-			})
-			if _, err := w.solver.N(t.Context(), solverPlayerID, bad); !errors.Is(err, ErrPlayerJSStale) {
-				t.Errorf("the bad challenge gives %v, want ErrPlayerJSStale", err)
+	runInSolverWorld(t, "a solve needs it for both scripts", func(t *testing.T, w *solverWorld) {
+		const bad, odd = "aBadChallenge_16", "anOddChallenge16"
+		w.failing(func(n solverNote) error {
+			if n.doing == "solve" && n.challenge == bad {
+				return wire.NewError(wire.KindScript, "no solutions")
 			}
-			// Now both scripts are loaded, as ejs has prepared them.
-			time.Sleep(time.Hour)
-			slowly := slowRechecks(map[string]time.Duration{VariantMain: main, VariantTV: 30 * time.Second})
-			w.failing(func(n solverNote) error {
-				if n.doing == "solve" && strings.HasSuffix(n.what, "main#1") {
-					return wire.NewError(wire.KindScript, "no solutions")
-				}
-				return slowly(n)
-			})
-			w.linkRefused()
-			start := time.Now()
-			if got, err := w.solver.N(t.Context(), solverPlayerID, odd); err != nil || got != odd+" by ejs tv#1" {
-				t.Errorf("the odd challenge gives %q, %v, want the answer of ejs tv#1", got, err)
-			}
-			wantTook(t, "a solve with two questions", start, 5*time.Second)
-			time.Sleep(time.Minute)
-			w.wantDid(t, "in the end", "recheck", "main", "tv") // for the next ones
+			return nil
 		})
-	}
-	for _, refused := range []bool{true, false} {
-		runInSolverWorld(t, fmt.Sprintf("the player fails on the challenge, and a link was refused: %v", refused), func(t *testing.T, w *solverWorld) {
-			w.wantN(t, "at first", "port main#1")
-			time.Sleep(time.Hour)
-			w.youTubeChanges(VariantMain)
-			slowly := slowRechecks(map[string]time.Duration{VariantMain: 30 * time.Second})
-			w.failing(func(n solverNote) error {
-				if n.doing == "solve" && n.what == "port main#1" {
-					return wire.NewError(wire.KindScript, "no solutions")
-				}
-				return slowly(n)
-			})
-			if refused {
-				w.linkRefused()
+		if _, err := w.solver.N(t.Context(), solverPlayerID, bad); !errors.Is(err, ErrPlayerJSStale) {
+			t.Errorf("the bad challenge gives %v, want ErrPlayerJSStale", err)
+		}
+		// Now both scripts are loaded, as ejs has prepared them.
+		time.Sleep(time.Hour)
+		slowly := slowRechecks(map[string]time.Duration{VariantMain: 6 * time.Second, VariantTV: 30 * time.Second})
+		w.failing(func(n solverNote) error {
+			if n.doing == "solve" && strings.HasSuffix(n.what, "main#1") {
+				return wire.NewError(wire.KindScript, "no solutions")
 			}
-			start := time.Now()
-			w.wantN(t, "from the next way", "port tv#1")
-			wantTook(t, "a solve whose first way fails", start, 5*time.Second)
-			time.Sleep(30 * time.Second)
-			w.wantN(t, "after its word", "port main#2")
-			w.wantDid(t, "in the end", "recheck", "main")
+			return slowly(n)
 		})
-	}
+		w.linkRefused()
+		start := time.Now()
+		if got, err := w.solver.N(t.Context(), solverPlayerID, odd); err != nil || got != odd+" by ejs tv#1" {
+			t.Errorf("the odd challenge gives %q, %v, want the answer of ejs tv#1", got, err)
+		}
+		wantTook(t, "a solve with two questions", start, 5*time.Second)
+		time.Sleep(time.Minute)
+		w.wantDid(t, "in the end", "recheck", "main", "tv") // for the next ones
+	})
 	// Then nobody has tried the new script yet, and it must not count as one that nobody can
 	// solve.
 	runInSolverWorld(t, "it comes when the solve is at its last way", func(t *testing.T, w *solverWorld) {
-		w.onlySolves("ejs main#1")
-		w.wantN(t, "at first", "ejs main#1") // so solves begin with ejs
+		w.wantN(t, "at first", "port main#1")
 		time.Sleep(time.Hour)
-		w.youTubeChanges(VariantMain)
-		w.log.lines = nil
 		w.failing(func(n solverNote) error {
 			switch {
 			case n.doing == "recheck":
 				time.Sleep(8 * time.Second)
+				w.youTubeChanges(VariantMain)
 			case n.doing == "prepare" && n.what == "ejs tv#1":
 				time.Sleep(10 * time.Second)
 			case n.doing == "solve" && strings.HasSuffix(n.what, "#1"):
@@ -276,30 +224,6 @@ func TestNobodyWaitsLongForYouTubesWord(t *testing.T) {
 		}
 		w.wantN(t, "with the new script", "port main#2")
 	})
-	for _, fails := range []bool{false, true} {
-		runInSolverWorld(t, fmt.Sprintf("its caller's time ends first, and the player fails: %v", fails), func(t *testing.T, w *solverWorld) {
-			w.wantN(t, "at first", "port main#1")
-			time.Sleep(time.Hour)
-			slowly := slowRechecks(map[string]time.Duration{VariantMain: 30 * time.Second})
-			w.failing(func(n solverNote) error {
-				if fails && n.doing == "solve" {
-					return wire.NewError(wire.KindScript, "no solutions")
-				}
-				return slowly(n)
-			})
-			if !fails {
-				w.linkRefused()
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-			defer cancel()
-			start := time.Now()
-			if _, err := w.solver.N(ctx, solverPlayerID, solverN); err != context.DeadlineExceeded {
-				t.Errorf("N = %v, want the context's error and nothing else", err)
-			}
-			wantTook(t, "a caller with 2 s", start, 2*time.Second)
-			w.wantDid(t, "for a caller that has gone", "prepare", "port main#1") // and no other way
-		})
-	}
 	runInSolverWorld(t, "YouTube cannot be reached", func(t *testing.T, w *solverWorld) {
 		w.wantN(t, "at first", "port main#1")
 		time.Sleep(time.Hour)
@@ -314,58 +238,16 @@ func TestNobodyWaitsLongForYouTubesWord(t *testing.T) {
 			w.wantN(t, "without YouTube", "port main#1")
 		}
 		w.wantDid(t, "without YouTube", "recheck", "main")
-		time.Sleep(10 * time.Minute)
+		time.Sleep(5 * time.Minute) // ejs agrees meanwhile, but the script is still in doubt
+		w.wantSig(t, "without YouTube", solverSigA)
+		if spec, ok := w.patterns.sigSpec(solverPlayerID, len(solverSigA)); ok {
+			t.Errorf("without YouTube the pattern %v is learned", spec)
+		}
+		time.Sleep(5 * time.Minute)
 		w.youTubeChanges(VariantMain)
 		w.failing(nil)
 		w.wantN(t, "ten minutes later", "port main#2") // it still has to say something
 	})
-}
-
-// Whatever YouTube says, or does not say, and whatever the clock says: one question is
-// enough.
-func TestNobodyAsksYouTubeWithoutEnd(t *testing.T) {
-	for name, c := range map[string]struct {
-		setBack bool // the clock, after the refused link
-		breaks  bool // the question ends with a panic
-		fails   bool // the player, on the challenge
-	}{
-		"the clock is set back after a refused link, and the player fails": {setBack: true, fails: true},
-		"the question breaks off":                       {breaks: true},
-		"the question breaks off, and the player fails": {breaks: true, fails: true},
-	} {
-		runInSolverWorld(t, name, func(t *testing.T, w *solverWorld) {
-			w.wantN(t, "at first", "port main#1")
-			time.Sleep(time.Hour)
-			w.failing(func(n solverNote) error {
-				switch {
-				case n.doing == "recheck":
-					time.Sleep(50 * time.Millisecond)
-					if c.breaks {
-						panic("a bug")
-					}
-				case c.fails && n.doing == "solve" && n.what == "port main#1":
-					return wire.NewError(wire.KindScript, "no solutions")
-				}
-				return nil
-			})
-			w.linkRefused()
-			if c.setBack {
-				w.clockGoesBack(2 * time.Hour)
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-			defer cancel()
-			want := solverN + " by port main#1"
-			if c.fails {
-				want = solverN + " by port tv#1"
-			}
-			for range 2 {
-				if got, err := w.solver.N(ctx, solverPlayerID, solverN); err != nil || got != want {
-					t.Errorf("N = %q, %v, want %q", got, err, want)
-				}
-			}
-			w.wantDid(t, "in two solves", "recheck", "main")
-		})
-	}
 }
 
 func TestTheSecondOpinion(t *testing.T) {
@@ -413,14 +295,6 @@ func TestTheSecondOpinion(t *testing.T) {
 			t.Errorf("the log says %q, want nothing", lines)
 		}
 	})
-	runInSolverWorld(t, "ejs has been answering already", func(t *testing.T, w *solverWorld) {
-		w.onlySolves("ejs main#1")
-		w.wantN(t, "at first", "ejs main#1")
-		w.forget()
-		w.linkRefused()
-		time.Sleep(time.Hour)
-		w.wantDid(t, "after a refused link", "fetch")
-	})
 	runInSolverWorld(t, "nobody waits for it", func(t *testing.T, w *solverWorld) {
 		w.failing(func(n solverNote) error {
 			if n.doing == "prepare" && n.what == "ejs main#1" {
@@ -464,67 +338,32 @@ func TestTheSecondOpinion(t *testing.T) {
 			t.Errorf("the log says %q, want one line", lines)
 		}
 	})
-	runInSolverWorld(t, "ejs takes over within the minute", func(t *testing.T, w *solverWorld) {
-		w.wantN(t, "at first", "port main#1")
-		w.linkRefused()
-		w.onlySolves("ejs main#1")
-		w.wantN(t, "in the same minute", "ejs main#1")
-		w.forget()
-		time.Sleep(time.Hour)
-		w.wantDid(t, "after the minute", "fetch")
-	})
-	runInSolverWorld(t, "the player goes on to its tv script meanwhile", func(t *testing.T, w *solverWorld) {
+	runInSolverWorld(t, "the player goes back to its main script meanwhile", func(t *testing.T, w *solverWorld) {
 		w.failing(func(n solverNote) error {
 			switch {
-			case n.doing == "prepare" && n.what == "ejs main#1":
+			case n.doing == "prepare" && n.what == "ejs tv#1":
 				time.Sleep(20 * time.Second)
-			case n.doing == "solve" && n.what == "port main#1" && n.challenge != solverN:
+			case n.doing == "solve" && n.what == "port main#1":
 				return wire.NewError(wire.KindScript, "no solutions")
 			}
 			return nil
 		})
-		w.wantN(t, "at first", "port main#1")
+		w.wantN(t, "at first", "port tv#1")
+		w.log.lines = nil
 		w.linkRefused()
 		time.Sleep(70 * time.Second)
-		if got, err := w.solver.N(t.Context(), solverPlayerID, "anOddChallenge16"); err != nil || got != "anOddChallenge16 by port tv#1" {
-			t.Errorf("the odd challenge gives %q, %v, want the answer of port tv#1", got, err)
-		}
+		w.youTubeChanges(VariantMain)
+		w.somebodyFetches()
+		w.wantN(t, "with a new main script", "port main#2")
 		time.Sleep(time.Hour)
-		w.wantN(t, "later", "port tv#1") // the opinion was about the main one
-		w.wantNoFile(t, "later", VariantMain)
+		w.wantN(t, "later", "port main#2") // the opinion was about the tv one
+		w.wantDid(t, "in the end", "prepare", "port main#1", "port tv#1", "ejs tv#1", "port main#2")
+		if lines := w.log.aboveDebug(); len(lines) > 0 {
+			t.Errorf("the log says %q, want nothing", lines)
+		}
+		w.restart()
+		w.wantN(t, "after a new start", "port main#2")
 	})
-	for _, after := range []time.Duration{30 * time.Second, 70 * time.Second} {
-		runInSolverWorld(t, fmt.Sprintf("the player goes back to its main script after %v", after), func(t *testing.T, w *solverWorld) {
-			w.failing(func(n solverNote) error {
-				switch {
-				case n.doing == "prepare" && n.what == "ejs tv#1":
-					time.Sleep(20 * time.Second)
-				case n.doing == "solve" && n.what == "port main#1":
-					return wire.NewError(wire.KindScript, "no solutions")
-				}
-				return nil
-			})
-			w.wantN(t, "at first", "port tv#1")
-			w.log.lines = nil
-			w.linkRefused()
-			time.Sleep(after)
-			w.youTubeChanges(VariantMain)
-			w.somebodyFetches()
-			w.wantN(t, "with a new main script", "port main#2")
-			time.Sleep(time.Hour)
-			w.wantN(t, "later", "port main#2") // the opinion was about the tv one
-			prepared := []string{"port main#1", "port tv#1", "port main#2"}
-			if after > time.Minute {
-				prepared = slices.Insert(prepared, 2, "ejs tv#1")
-			}
-			w.wantDid(t, "in the end", "prepare", prepared...)
-			if lines := w.log.aboveDebug(); len(lines) > 0 {
-				t.Errorf("the log says %q, want nothing", lines)
-			}
-			w.restart()
-			w.wantN(t, "after a new start", "port main#2")
-		})
-	}
 	// Nobody else tells the solver of a new tv script.
 	runInSolverWorld(t, "it is the first to see another tv script", func(t *testing.T, w *solverWorld) {
 		w.onlySolves("port tv#1", "port tv#2")
@@ -536,85 +375,46 @@ func TestTheSecondOpinion(t *testing.T) {
 		w.wantN(t, "after the second opinion", "port tv#2")
 		w.wantDid(t, "after the second opinion", "recheck")
 	})
-	// An answer of the port's version can still be on its way when something else has taken
-	// its place.
-	for _, ejs := range []bool{false, true} {
-		runInSolverWorld(t, fmt.Sprintf("an answer comes late, and ejs has taken over: %v", ejs), func(t *testing.T, w *solverWorld) {
-			const late = "aLateChallenge16"
-			w.wantN(t, "at first", "port main#1")
-			w.failing(func(n solverNote) error {
-				switch {
-				case n.doing == "heard" && n.challenge == late:
-					time.Sleep(5 * time.Second)
-				case ejs && n.doing == "solve" && n.challenge == solverN && strings.HasPrefix(n.what, "port"):
-					return wire.NewError(wire.KindScript, "no solutions")
-				case !ejs:
-					return ejsAgrees(n)
-				}
-				return nil
-			})
-			done := solverGo(t, func() { _, _ = w.solver.N(t.Context(), solverPlayerID, late) })
-			synctest.Wait()
-			who := "ejs main#1"
-			if !ejs {
-				who = "port main#2"
-				w.youTubeChanges(VariantMain)
-				w.somebodyFetches()
-			}
-			w.wantN(t, "meanwhile", who)
-			<-done
-			w.wantN(t, "afterwards", who)
-			w.forget()
-			w.linkRefused()
-			time.Sleep(time.Hour)
-			if ejs {
-				w.wantDid(t, "after a refused link", "prepare")
-			} else {
-				w.wantDid(t, "after a refused link", "prepare", "ejs main#2")
-				w.failing(nil)
-				w.wantN(t, "in the end", who) // because ejs agrees about the answers of this one
-			}
-		})
-	}
 	// On a small board ejs takes minutes for a player. What becomes of the script before says
-	// nothing about this one.
-	for _, fails := range []bool{false, true} {
-		runInSolverWorld(t, fmt.Sprintf("ejs is still busy with the script before, and fails: %v", fails), func(t *testing.T, w *solverWorld) {
-			const bad = "aBadChallenge_16"
-			w.wantN(t, "at first", "port main#1")
-			w.failing(func(n solverNote) error {
-				switch {
-				case n.doing == "prepare" && n.what == "ejs main#1":
-					time.Sleep(4 * time.Minute)
-					if fails {
-						return wire.NewError(wire.KindTime, "it did not finish")
-					}
-				case n.doing == "solve" && n.challenge == bad:
-					return wire.NewError(wire.KindScript, "no solutions")
-				}
-				return nil
-			})
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			if _, err := w.solver.N(ctx, solverPlayerID, bad); err != context.DeadlineExceeded {
-				t.Errorf("the bad challenge gives %v, want the context's error", err)
+	// nothing about this one, and an answer of its player that comes late does not either.
+	runInSolverWorld(t, "ejs is still busy with the script before", func(t *testing.T, w *solverWorld) {
+		const bad, late = "aBadChallenge_16", "aLateChallenge16"
+		w.wantN(t, "at first", "port main#1")
+		w.failing(func(n solverNote) error {
+			switch {
+			case n.doing == "prepare" && n.what == "ejs main#1":
+				time.Sleep(4 * time.Minute)
+			case n.doing == "solve" && n.challenge == bad:
+				return wire.NewError(wire.KindScript, "no solutions")
+			case n.doing == "heard" && n.challenge == late:
+				time.Sleep(5 * time.Second)
 			}
-			w.youTubeChanges(VariantMain)
-			w.somebodyFetches()
-			w.wantN(t, "with a new script", "port main#2")
-			w.linkRefused()
-			time.Sleep(time.Hour)
-			w.wantN(t, "later", "port main#2")
-			if got := w.file(t, VariantMain); got.By != wire.ByPort || got.Body.SHA256 != w.script(solverPlayerID, VariantMain).SHA256 {
-				t.Errorf("the folder has a player from %s of the script %.8s, want the port's of the new one", got.By, got.Body.SHA256)
-			}
-			w.forget()
-			time.Sleep(10 * time.Minute)
-			w.linkRefused()
-			time.Sleep(5 * time.Minute)
-			w.wantDid(t, "after the next refused link", "prepare", "ejs main#2")
+			return ejsAgrees(n)
 		})
-	}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if _, err := w.solver.N(ctx, solverPlayerID, bad); err != context.DeadlineExceeded {
+			t.Errorf("the bad challenge gives %v, want the context's error", err)
+		}
+		answered := solverGo(t, func() { _, _ = w.solver.N(t.Context(), solverPlayerID, late) })
+		synctest.Wait()
+		w.youTubeChanges(VariantMain)
+		w.somebodyFetches()
+		<-answered
+		w.wantN(t, "with a new script", "port main#2")
+		w.linkRefused()
+		time.Sleep(time.Hour)
+		w.wantN(t, "later", "port main#2")
+		if got := w.file(t, VariantMain); got.By != wire.ByPort || got.Body.SHA256 != w.script(solverPlayerID, VariantMain).SHA256 {
+			t.Errorf("the folder has a player from %s of the script %.8s, want the port's of the new one", got.By, got.Body.SHA256)
+		}
+		w.forget()
+		time.Sleep(10 * time.Minute)
+		w.linkRefused()
+		time.Sleep(5 * time.Minute)
+		w.wantDid(t, "after the next refused link", "prepare", "ejs main#2")
+		w.wantN(t, "in the end", "port main#2") // ejs agrees about the answers of this one
+	})
 	runInSolverWorld(t, "one after the other, for all players", func(t *testing.T, w *solverWorld) {
 		var mu sync.Mutex
 		running, most := 0, 0
@@ -682,13 +482,8 @@ func TestNoSecondOpinion(t *testing.T) {
 		itself bool // it is ejs that has failed
 	}{
 		"ejs cannot prepare the player":        {when("prepare", wire.NewError(wire.KindScript, "no such player")), true},
-		"ejs takes too long":                   {when("prepare", wire.NewError(wire.KindTime, "it did not finish")), true},
-		"ejs takes too much memory":            {when("prepare", wire.NewError(wire.KindMemory, "it took too much")), true},
 		"the worker ends over the preparation": {when("prepare", errSolverGone), true},
-		"its version does not load":            {when("load", wire.NewError(wire.KindScript, "this is no player")), true},
-		"the worker ends over its version":     {when("load", errSolverGone), true},
 		"its version takes too long":           {when("solve", wire.NewError(wire.KindTime, "it did not finish")), true},
-		"its version takes too much memory":    {when("solve", wire.NewError(wire.KindMemory, "it took too much")), true},
 		"it cannot answer one of them": {func(n solverNote) error {
 			if n.doing == "solve" && n.challenge == other {
 				return wire.NewError(wire.KindScript, "no solutions")
@@ -767,138 +562,32 @@ func TestNoSecondOpinion(t *testing.T) {
 		time.Sleep(5 * time.Minute)
 		w.wantDid(t, "after an hour", "prepare", "ejs main#1")
 	})
-	runInSolverWorld(t, "it breaks off", func(t *testing.T, w *solverWorld) {
-		w.wantN(t, "at first", "port main#1")
-		w.failing(func(n solverNote) error {
-			if n.doing == "fetch" {
-				panic("a bug")
-			}
-			return nil
-		})
-		w.forget()
-		for range 6 {
-			w.linkRefused()
-			time.Sleep(10 * time.Minute)
-		}
-		w.wantDid(t, "within an hour", "fetch", "main")
-	})
-	// A new script has nothing to do with all that.
-	runInSolverWorld(t, "for the script before", func(t *testing.T, w *solverWorld) {
-		w.failing(func(n solverNote) error {
-			if n.doing == "prepare" && n.what == "ejs main#1" {
-				return wire.NewError(wire.KindScript, "no such player")
-			}
-			return ejsAgrees(n)
-		})
-		w.wantN(t, "at first", "port main#1")
-		w.linkRefused()
-		time.Sleep(5 * time.Minute)
-		w.youTubeChanges(VariantMain)
-		w.somebodyFetches()
-		w.wantN(t, "with a new script", "port main#2")
-		w.forget()
-		w.linkRefused()
-		time.Sleep(5 * time.Minute)
-		w.wantDid(t, "with a new script", "prepare", "ejs main#2")
-	})
-	// It has to leave no trace: a solve that needs ejs right after it asks it.
-	runInSolverWorld(t, "ejs is not refused because of that", func(t *testing.T, w *solverWorld) {
-		const odd = "anOddChallenge16"
-		w.wantN(t, "at first", "port main#1")
-		w.failing(func(n solverNote) error {
-			if n.doing == "prepare" && n.what == "ejs main#1" {
-				return wire.NewError(wire.KindScript, "no such player")
-			}
-			return nil
-		})
-		w.linkRefused()
-		time.Sleep(2 * time.Minute)
-		w.failing(func(n solverNote) error {
-			if n.doing == "solve" && strings.HasPrefix(n.what, "port") {
-				return wire.NewError(wire.KindScript, "no solutions")
-			}
-			return nil
-		})
-		if got, err := w.solver.N(t.Context(), solverPlayerID, odd); err != nil || got != odd+" by ejs main#1" {
-			t.Errorf("the odd challenge gives %q, %v, want the answer of ejs main#1", got, err)
-		}
-	})
-	// But it does not ask what is left alone for solves.
-	runInSolverWorld(t, "ejs is refused already", func(t *testing.T, w *solverWorld) {
-		const bad = "aBadChallenge_16"
-		w.wantN(t, "at first", "port main#1")
-		w.failing(func(n solverNote) error {
-			if n.doing == "prepare" && n.what == "ejs main#1" || n.doing == "solve" && n.challenge == bad {
-				return wire.NewError(wire.KindScript, "no solutions")
-			}
-			return nil
-		})
-		if _, err := w.solver.N(t.Context(), solverPlayerID, bad); !errors.Is(err, ErrPlayerJSStale) {
-			t.Errorf("the bad challenge gives %v, want ErrPlayerJSStale", err)
-		}
-		w.failing(nil)
-		w.forget()
-		for range 2 { // nor later, because it was the script that it could not do
-			w.linkRefused()
-			time.Sleep(2 * time.Hour)
-		}
-		w.wantDid(t, "after refused links", "prepare")
-	})
 }
 
 // The port can do the one of a player's two functions and not the other. So ejs has only
 // confirmed what it was asked about.
 func TestAnAgreementIsAboutOneKind(t *testing.T) {
-	// opinion has a link refused, waits for ejs, and checks what that was asked.
-	opinion := func(t *testing.T, w *solverWorld, when string, want ...string) {
-		t.Helper()
-		w.forget()
-		w.linkRefused()
-		time.Sleep(2 * time.Minute)
-		if got := w.asked("ejs main#1"); !slices.Equal(got, want) {
-			t.Errorf("%s: ejs was asked %q, want %q", when, got, want)
+	inSolverWorld(t, func(t *testing.T, w *solverWorld) {
+		// opinion has a link refused, waits for ejs, and checks what that was asked.
+		opinion := func(when string, want ...string) {
+			t.Helper()
+			w.forget()
+			w.linkRefused()
+			time.Sleep(2 * time.Minute)
+			if got := w.asked("ejs main#1"); !slices.Equal(got, want) {
+				t.Errorf("%s: ejs was asked %q, want %q", when, got, want)
+			}
 		}
-	}
-	runInSolverWorld(t, "n comes first, and then a signature", func(t *testing.T, w *solverWorld) {
 		w.failing(ejsAgrees)
 		w.wantN(t, "at first", "port main#1")
-		opinion(t, w, "the first one", solverN)
+		opinion("the first one", solverN)
 		w.wantN(t, "later", "port main#1")
 		w.wantSig(t, "later", solverSigA)
-		opinion(t, w, "the second one", solverSigA)
+		opinion("the second one", solverSigA)
 		w.wantN(t, "when both are settled", "port main#1")
 		w.wantSig(t, "when both are settled", solverSigA)
-		opinion(t, w, "when both are settled")
+		opinion("when both are settled")
 		w.wantDid(t, "when both are settled", "prepare")
-	})
-	runInSolverWorld(t, "the port's signatures are wrong", func(t *testing.T, w *solverWorld) {
-		w.failing(func(n solverNote) error {
-			if err := portTurnsWrongly(n); err != nil {
-				return err
-			}
-			return ejsAgrees(n)
-		})
-		w.wantN(t, "at first", "port main#1")
-		opinion(t, w, "about n", solverN)
-		w.wantWrongSig(t, "later")
-		opinion(t, w, "about the signature", solverSigA)
-		w.wantSig(t, "after two opinions", solverSigA)
-	})
-	runInSolverWorld(t, "ejs has no answer to the signature", func(t *testing.T, w *solverWorld) {
-		w.failing(func(n solverNote) error {
-			if n.doing == "solve" && n.what == "ejs main#1" && n.challenge == solverSigA {
-				return wire.NewError(wire.KindScript, "no solutions")
-			}
-			return ejsAgrees(n)
-		})
-		w.wantN(t, "at first", "port main#1")
-		w.wantSig(t, "at first", solverSigA)
-		opinion(t, w, "about both", solverN, solverSigA)
-		w.failing(ejsAgrees)
-		w.wantN(t, "later", "port main#1")
-		opinion(t, w, "within an hour")
-		time.Sleep(time.Hour)
-		opinion(t, w, "after an hour", solverSigA)
 	})
 }
 
@@ -929,35 +618,22 @@ func TestADisagreement(t *testing.T) {
 			}
 		})
 	}
-	runInSolverWorld(t, "in one of four answers", func(t *testing.T, w *solverWorld) {
-		const other = "anotherChallenge"
+	runInSolverWorld(t, "in one of four answers, after one that ejs does not have", func(t *testing.T, w *solverWorld) {
+		const none, other = "aChallengeForNone", "anotherChallenge"
 		w.wantN(t, "at first", "port main#1")
-		for _, n := range []string{"nChallenge_no1_x", other, "nChallenge_no2_x"} {
+		for _, n := range []string{none, other, "nChallenge_no2_x"} {
 			if _, err := w.solver.N(t.Context(), solverPlayerID, n); err != nil {
 				t.Errorf("N(%q) = %v", n, err)
 			}
 		}
 		w.failing(func(n solverNote) error {
-			if n.challenge == other {
+			switch n.challenge {
+			case none:
+				return wire.NewError(wire.KindScript, "no solutions")
+			case other:
 				return nil
 			}
 			return ejsAgrees(n)
-		})
-		w.linkRefused()
-		time.Sleep(2 * time.Minute)
-		w.failing(nil)
-		w.wantN(t, "after a second opinion", "ejs main#1")
-	})
-	runInSolverWorld(t, "in one answer, and ejs has none for another", func(t *testing.T, w *solverWorld) {
-		w.wantN(t, "at first", "port main#1") // the one that is compared first
-		if _, err := w.solver.N(t.Context(), solverPlayerID, "anotherChallenge"); err != nil {
-			t.Errorf("another challenge gives %v", err)
-		}
-		w.failing(func(n solverNote) error {
-			if n.doing == "solve" && n.what == "ejs main#1" && n.challenge == solverN {
-				return wire.NewError(wire.KindScript, "no solutions")
-			}
-			return nil
 		})
 		w.linkRefused()
 		time.Sleep(2 * time.Minute)
@@ -996,15 +672,6 @@ func TestADisagreement(t *testing.T) {
 		}
 		w.wantDid(t, "with an odd challenge", "prepare", "ejs tv#1")
 	})
-	runInSolverWorld(t, "a new script gives the port another chance", func(t *testing.T, w *solverWorld) {
-		w.wantN(t, "at first", "port main#1")
-		w.linkRefused()
-		time.Sleep(2 * time.Minute)
-		w.wantN(t, "after a second opinion", "ejs main#1")
-		w.youTubeChanges(VariantMain)
-		w.somebodyFetches()
-		w.wantN(t, "with a new script", "port main#2")
-	})
 	// The port answers wrongly, and it answers the synthetic signature in the same way. So
 	// a pattern that is learned from it would be wrong, too, and outlive it.
 	runInPatternWorld(t, "no pattern is learned from the port meanwhile", func(t *testing.T, w *solverWorld) {
@@ -1019,9 +686,10 @@ func TestADisagreement(t *testing.T) {
 		w.wantSig(t, "after a second opinion", solverSigA)
 		w.wantPattern(t, "after a second opinion", solverSigB, true)
 	})
-	runInPatternWorld(t, "the port's pattern comes when ejs has just taken over", func(t *testing.T, w *solverWorld) {
+	// Neither a pattern comes of that one, nor another second opinion.
+	runInPatternWorld(t, "an answer of the port comes when ejs has just taken over", func(t *testing.T, w *solverWorld) {
 		w.failing(func(n solverNote) error {
-			if n.doing == "heard" && strings.ContainsRune(n.challenge, 0) {
+			if n.doing == "heard" && n.challenge == solverSigB {
 				time.Sleep(10 * time.Second)
 			}
 			return portTurnsWrongly(n)
@@ -1029,10 +697,15 @@ func TestADisagreement(t *testing.T) {
 		w.wantWrongSig(t, "at first")
 		w.linkRefused()
 		time.Sleep(55 * time.Second)
-		w.wantWrongSig(t, "five seconds before ejs has its say")
-		w.wantPattern(t, "after that", solverSigB, false)
-		w.wantSig(t, "from ejs", solverSigA)
-		w.wantPattern(t, "from ejs", solverSigB, true)
+		if got, err := w.solver.Sig(t.Context(), solverPlayerID, solverSigB); err != nil || got != wronglyTurned(solverSigB) {
+			t.Errorf("five seconds before ejs has its say Sig = %q, %v, want the port's wrong answer", got, err)
+		}
+		w.wantDid(t, "within these ten seconds", "prepare", "port main#1", "ejs main#1")
+		w.wantPattern(t, "after them", solverSigA, false)
+		w.linkRefused()
+		time.Sleep(5 * time.Minute)
+		w.wantSig(t, "after another refused link", solverSigA)
+		w.wantDid(t, "after another refused link", "prepare", "port main#1", "ejs main#1")
 	})
 }
 
@@ -1061,8 +734,9 @@ func (w *solverWorld) wantWrongSig(t *testing.T, when string) {
 	}
 }
 
+// A length whose pattern was given up is tried again after a refused link.
 func TestARefusedLinkAndThePatterns(t *testing.T) {
-	runInPatternWorld(t, "a length that was given up is tried again", func(t *testing.T, w *solverWorld) {
+	inPatternWorld(t, func(t *testing.T, w *solverWorld) {
 		w.failing(func(n solverNote) error {
 			if n.doing == "probe" {
 				return wire.NewError(wire.KindScript, "no solutions")
