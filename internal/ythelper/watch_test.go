@@ -483,6 +483,15 @@ func TestAPlayerThatEndsTheWorker(t *testing.T) {
 		x.Report(Signatures, "B", nil)
 		synctest.Wait()
 		x.wantStatus("all is well")
+
+		// YouTube brings C while B is only suspected. When B then fails for a reason of its own, C
+		// is still the newer one. So it is over when C works, or a warning would stay for a day.
+		x.Report(Signatures, "B", errNoWorker)
+		x.Report(Signatures, "C", errNoWorker)
+		x.Report(Signatures, "B", errNoAnswer)
+		x.Report(Signatures, "C", nil)
+		synctest.Sleep(time.Hour)
+		x.wantChecks("30s tokens", "30s signatures B", "1m30s signatures B", "2m0s tokens")
 	})
 }
 
