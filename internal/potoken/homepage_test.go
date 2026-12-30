@@ -341,7 +341,8 @@ func TestAFailedLoad(t *testing.T) {
 
 // Without any data the error says that it was the homepage, and why, because Moombox can
 // show that to the operator. No time limit of the maker's own may look like the end of the
-// caller's: the watch in package ythelper would not count it, and nobody would be told. The
+// caller's: the watch in package ythelper would not count it, and nobody would be told. And
+// everybody who waits for the same token would begin the mint anew (bgutils.PotProvider). The
 // same function makes all requests, so this goes for the other three too.
 func TestNoHomepageAtAll(t *testing.T) {
 	for name, c := range map[string]struct {

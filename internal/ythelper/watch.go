@@ -146,10 +146,9 @@ func New(o Options) *Watch {
 // These count for nothing, neither as a failure nor as a success: what comes in a pause
 // or after the end of Run, and an err in which errors.Is finds context.Canceled,
 // context.DeadlineExceeded or jshost.ErrClosed, because then the caller has gone or
-// Moombox ends. (jshost.ErrUnavailable counts, whatever else is in the error.) The
-// timeouts of net/http and of other contexts look the same. So an attempt that ran into
-// a limit of its own, while its caller was still there, has to be reported without them
-// in its error, or nobody ever hears of it.
+// Moombox ends. The timeouts of net/http and of other contexts look the same. So an
+// attempt that ran into a limit of its own, while its caller was still there, has to be
+// reported without them in its error, or nobody ever hears of it.
 func (w *Watch) Report(c Capability, key string, err error) {
 	paused := w.o.Paused()
 	w.change(func(now time.Time) {
@@ -163,12 +162,8 @@ func (w *Watch) Report(c Capability, key string, err error) {
 }
 
 // saysNothing reports whether err only means that the caller has gone or has no time
-// left, or that Moombox ends. The lack of a worker always says something, also when
-// its reason is that something took too long.
+// left, or that Moombox ends.
 func saysNothing(err error) bool {
-	if errors.Is(err, jshost.ErrUnavailable) {
-		return false
-	}
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, jshost.ErrClosed)
 }
 
