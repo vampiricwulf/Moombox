@@ -38,18 +38,16 @@ func checkNResult(challenge, out string) error {
 var errNUndecodable = errors.New("the n parameter does not percent-decode")
 
 // replaceQueryN swaps the query's n=<raw> for n=<solved> in place, keeping
-// the parameter order, and reports whether it did. yt-dlp checks the same of
-// a manifest path (`solved_n = n_result in manifest_path`, _video.py:3699,
-// 3737, d20f58d72): a solve whose answer never landed in the URL has solved
-// nothing.
-func replaceQueryN(rawURL, rawN, solved string) (string, bool) {
+// the parameter order. rawN is what RawQueryParam has read out of this URL's
+// query, where it follows a "?" or a "&". So the answer always lands.
+func replaceQueryN(rawURL, rawN, solved string) string {
 	for _, prefix := range []string{"?", "&"} {
 		old := prefix + "n=" + rawN
 		if strings.Contains(rawURL, old) {
-			return strings.Replace(rawURL, old, prefix+"n="+url.QueryEscape(solved), 1), true
+			return strings.Replace(rawURL, old, prefix+"n="+url.QueryEscape(solved), 1)
 		}
 	}
-	return rawURL, false
+	return rawURL
 }
 
 // unsolvedIfNOnly marks err, which failed req before any solving began (no
@@ -65,10 +63,10 @@ func unsolvedIfNOnly(req ResolveURLRequest, err error) error {
 }
 
 // needsNoPlayer reports whether req asks nothing of a player: no encrypted
-// signature to append and no n to transform, neither handed in (NParam) nor
-// in the URL's query, the one form RoutedResolveURL rewrites. Such a URL
-// already is the fetchable one, and RoutedResolveURL hands it back unchanged,
-// whatever PlayerURL says and whether or not there is a solver.
+// signature to append and no n in the URL's query, the one form that
+// RoutedResolveURL rewrites. Such a URL already is the fetchable one, and
+// RoutedResolveURL hands it back unchanged, whatever PlayerURL says and whether
+// or not there is a solver.
 //
 // yt-dlp asks no player about it either: _extract_formats solves a signature
 // only `if encrypted_sig` and an n only `if query.get('n')`, so a direct URL
@@ -78,7 +76,7 @@ func unsolvedIfNOnly(req ResolveURLRequest, err error) error {
 // included, and one with a player URL would fail such a URL whenever that
 // player cannot be solved with.
 func needsNoPlayer(req ResolveURLRequest) bool {
-	if req.EncryptedSignature != "" || req.NParam != "" {
+	if req.EncryptedSignature != "" {
 		return false
 	}
 	rawQuery := ""

@@ -133,7 +133,7 @@ func (c *client) receive(messages *bufio.Reader) {
 }
 
 // send sends a request. The answer comes on the channel.
-func (c *client) send(op string, body any, files ...[]byte) <-chan wire.Message {
+func (c *client) send(op wire.Op, body any, files ...[]byte) <-chan wire.Message {
 	c.t.Helper()
 	m := wire.Message{Op: op, Files: files}
 	if body != nil {
@@ -169,9 +169,9 @@ func wait(answer <-chan wire.Message) (m wire.Message, ok bool) {
 }
 
 // ask sends a request that must not fail and returns the answer.
-func (c *client) ask(op string, body any, files ...[]byte) wire.Message {
+func (c *client) ask(op wire.Op, body any, files ...[]byte) wire.Message {
 	c.t.Helper()
-	return c.mustWork(op, c.send(op, body, files...))
+	return c.mustWork(string(op), c.send(op, body, files...))
 }
 
 func (c *client) mustWork(what string, answer <-chan wire.Message) wire.Message {
@@ -186,7 +186,7 @@ func (c *client) mustWork(what string, answer <-chan wire.Message) wire.Message 
 	return m
 }
 
-func (c *client) mustFail(what string, answer <-chan wire.Message, kind string) {
+func (c *client) mustFail(what string, answer <-chan wire.Message, kind wire.Kind) {
 	c.t.Helper()
 	m, ok := wait(answer)
 	if !ok {

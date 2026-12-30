@@ -28,9 +28,9 @@
 ??? question "Why is there one more Moombox process now and then?"
     That is the YouTube helper: one more copy of Moombox, which runs YouTube's
     scripts when a download needs them and ends by itself about 30 seconds
-    after its last task. It also appears about a minute after every start,
-    when Moombox tries out whether that works. Two `moombox` processes are
-    always there, the
+    after its last task. If you record from YouTube, it also appears about a
+    minute after every start, when Moombox tries out whether that works. Two
+    `moombox` processes are always there, the
     [launcher and the program](../reference/cli.md#the-launcher). See
     [YouTube](../guide/youtube.md#po-tokens-and-the-youtube-helper).
 

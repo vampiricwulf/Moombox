@@ -82,7 +82,7 @@ func (w *worker) run(version string, args []string, in io.Reader) (exitCode int)
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
-					panicked(m.Op, r)
+					panicked(string(m.Op), r)
 				}
 			}()
 			w.serve(&m)
@@ -149,7 +149,7 @@ var errTooLarge = wire.NewError(wire.KindScript, "the answer is too large")
 func (w *worker) do(m *wire.Message) (a answer, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			a, err = answer{}, panicked(m.Op, r)
+			a, err = answer{}, panicked(string(m.Op), r)
 		}
 	}()
 	ctx := context.Background() // each step has a limit of its own
@@ -222,7 +222,7 @@ func (w *worker) do(m *wire.Message) (a answer, err error) {
 		out, err := w.players.solve(ctx, in)
 		return answer{body: out}, err
 	}
-	return answer{}, wire.NewError(wire.KindRequest, "no such request: "+m.Op)
+	return answer{}, wire.NewError(wire.KindRequest, fmt.Sprint("no such request: ", m.Op))
 }
 
 // panicked makes an error of a panic and puts its stack on stderr. The text there
@@ -244,7 +244,7 @@ func fits(m *wire.Message, body any, files int) error {
 		ok = ok && json.Unmarshal(m.Body, body) == nil
 	}
 	if !ok {
-		return wire.NewError(wire.KindRequest, "the body or the attachments do not fit "+m.Op)
+		return wire.NewError(wire.KindRequest, fmt.Sprint("the body or the attachments do not fit ", m.Op))
 	}
 	return nil
 }

@@ -974,7 +974,7 @@ func (o *DownloadOrchestrator) runVodDownloadWithRefresh(ctx context.Context, jo
 			return result, nil
 		}
 		o.reportRefusedLinks(jobCtx, result)
-		freshInfo, err := jobCtx.YT.GetVideoInfo(ctx, jobCtx.Job.VideoID)
+		freshInfo, err := refreshVideoInfo(jobCtx.YT, ctx, jobCtx.Job.VideoID)
 		if err != nil || freshInfo == nil {
 			o.logger.Warn("VOD refresh: re-extraction failed; keeping incomplete result", "err", err, "jobID", jobCtx.Job.ID)
 			return result, nil

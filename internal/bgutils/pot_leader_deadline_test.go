@@ -3,7 +3,6 @@ package bgutils
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -16,14 +15,15 @@ import (
 // recovery from a 403, which is no reason to ask again either: the mint did not fail for
 // want of time to wait for a worker.
 //
-// Mutants: retry on `isContextErr(entry.err) && ctx.Err() == nil`, without leaderGone, or
-// on any failure of a leader whose time is short (the waiters' own mints reach the maker).
+// Mutant: retry on any failure of a leader whose time is short (the waiters' own mints
+// reach the maker).
 func TestAMintTimeoutIsTheWaitersAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		tooLate := errors.New("YouTube's homepage could not be read: no answer within 8 s")
 		release := make(chan struct{})
 		maker := &fakeMaker{mint: func(context.Context, string, bool) (string, error) {
 			<-release
-			return "", fmt.Errorf("reading YouTube's homepage: %w", context.DeadlineExceeded)
+			return "", tooLate
 		}}
 		pp := NewPotProvider(maker, &testLogger{})
 
@@ -39,7 +39,7 @@ func TestAMintTimeoutIsTheWaitersAnswer(t *testing.T) {
 		close(release)
 
 		for i, c := range replies {
-			if r := <-c; !errors.Is(r.err, context.DeadlineExceeded) {
+			if r := <-c; r.err != tooLate {
 				t.Errorf("request %d = %q, %v; want the mint's own time limit", i, r.token, r.err)
 			}
 		}

@@ -36,15 +36,16 @@ type world struct {
 // test has to leave behind is checked here.
 func inWorld(t *testing.T, test func(t *testing.T, w *world)) {
 	synctest.Test(t, func(t *testing.T) {
-		w := &world{host: newFakeHost(t), web: newFakeWeb(t), log: &fakeLog{t: t}}
+		w := &world{host: newFakeHost(t), web: newFakeWeb(t), log: &fakeLog{t: t, route: generateIT}}
 		w.host.asked = func() { w.wantUnlocked(t) }
-		w.web.asked = w.host.asked
+		w.web.asked, w.log.asked = w.host.asked, w.host.asked
 		w.maker = New(w.host, &http.Client{Transport: w.web}, w.log)
 		clock := w.maker.now
 		w.maker.now = func() time.Time { return clock().Add(time.Duration(w.slept.Load())) }
 		defer func() {
 			w.settle(time.Minute)
 			w.wantNoPageLeft(t)
+			w.wantRouteInLog(t)
 		}()
 		test(t, w)
 	})
@@ -90,6 +91,18 @@ func (w *world) wantNoPageLeft(t *testing.T) {
 		if w.maker.minter == nil || w.maker.minter.page != p {
 			t.Errorf("page %s is still open, and nobody has it", pageName(p))
 		}
+	}
+}
+
+// wantRouteInLog fails the test if somebody who reads the log would take another route for
+// the current one. When links are refused, that is the first question.
+func (w *world) wantRouteInLog(t *testing.T) {
+	w.maker.mu.Lock()
+	defer w.maker.mu.Unlock()
+	w.log.mu.Lock()
+	defer w.log.mu.Unlock()
+	if w.log.route != w.maker.route {
+		t.Errorf("by the log the current route is %s, and it is %s", w.log.route, w.maker.route)
 	}
 }
 
@@ -177,22 +190,38 @@ func wantHarmless(t *testing.T, text string) {
 }
 
 // fakeLog fails the test when there is a secret or an address in a line, and when a line is
-// above Debug, unless the test expects it.
+// above Debug, unless the test expects it or it says that the current route has changed.
 type fakeLog struct {
-	t *testing.T
+	t     *testing.T
+	asked func() // called for every line: a terminal can take its time
 
 	mu     sync.Mutex
-	errors int // how many lines at Error the test still expects
+	errors int   // how many lines at Error the test still expects
+	route  route // the current one, by what the log has said
 }
 
 func (l *fakeLog) Debug(msg string, args ...any) {
+	l.asked()
 	for _, arg := range args {
 		msg += fmt.Sprintf(" %+v", arg)
 	}
 	wantHarmless(l.t, msg)
 }
 
-func (l *fakeLog) Info(msg string, args ...any) { l.tooLoud(msg, args) }
+func (l *fakeLog) Info(msg string, args ...any) {
+	if len(args) != 6 || args[0] != "was" || args[2] != "now" {
+		l.tooLoud(msg, args)
+		return
+	}
+	l.Debug(msg, args...)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if args[1] != l.route || args[3] == l.route {
+		l.t.Errorf("the log says %s %v, when the current route is %s", msg, args, l.route)
+	}
+	l.route, _ = args[3].(route)
+}
+
 func (l *fakeLog) Warn(msg string, args ...any) { l.tooLoud(msg, args) }
 
 func (l *fakeLog) Error(msg string, args ...any) {

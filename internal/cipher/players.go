@@ -85,9 +85,8 @@ func (s *Players) LinkRefused(playerURL string) {
 }
 
 // bodyChanged is the player cache's onChange. It drops the player's timestamp before it
-// tells the solver. One that is there is from another body, and that is not used in any
-// case (StsCache). But one can just be read from an older body, by somebody who still
-// waits for a fetch that nobody joins any more, and would be kept.
+// tells the solver: the one that is there, and one that is just being read from an older
+// body, by somebody who still waits for a fetch that nobody joins any more.
 func (s *Players) bodyChanged(now PlayerBody) {
 	s.stsCache.InvalidateKey(CacheKey(now.URL))
 	if s.onScriptChanged != nil {

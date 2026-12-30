@@ -1410,6 +1410,17 @@ export function youtubeHelperAlert(status, nowMs = Date.now()) {
   return { label, title: lines.join("\n"), checkAt };
 }
 
+/**
+ * warningText is a status bar warning as one text, for where neither its label
+ * nor its hover text can be seen: each line of the two becomes a sentence.
+ * Insert it as text, like the title that it is made of.
+ * @param {{label: string, title: string}} warning
+ * @returns {string}
+ */
+export function warningText({ label, title }) {
+  return [label, ...title.split("\n")].map((line) => (/[.!?…]$/.test(line) ? line : `${line}.`)).join(" ");
+}
+
 // ── Channel removal ──────────────────────────────────────────────────────────
 // Removing a channel asks what to do with its jobs (W25-09, owner decision).
 // The confirmation counts them — GET /api/config/channels/{id}/removal — and

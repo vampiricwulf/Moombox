@@ -151,7 +151,7 @@ func overhear() error {
 			if err != nil {
 				return
 			}
-			tell(m.Op).Close()
+			tell(string(m.Op)).Close()
 			if wire.Write(pass, m) != nil {
 				return
 			}

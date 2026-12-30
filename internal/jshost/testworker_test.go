@@ -72,12 +72,12 @@ type behaviour struct {
 	Before   string        // what it writes to stdout before it says hello
 	After    string        // and after that
 	Takes    time.Duration // how long it works on each request
-	Silent   []string      // the requests that it does not answer
+	Silent   []wire.Op     // the requests that it does not answer
 	Deaf     bool          // it reads no request
 	Wrong    bool          // it answers something else than what it was asked for
 	Fails    *wire.Error   // it answers everything with this, as it is
 	Says     string        // what it writes to stderr at each request
-	Dies     string        // the request at which it ends
+	Dies     wire.Op       // the request at which it ends
 	Stderr   string        // what it writes there before it ends by itself
 	Code     int           // the exit code then
 	Signal   string        // what ends it in the place of an exit code (not for a process)
@@ -180,10 +180,10 @@ func (s *standIn) run() int {
 				return 0
 			}
 			s.mu.Lock()
-			s.got = append(s.got, strings.TrimSpace(m.Op+" "+string(m.Body)))
+			s.got = append(s.got, strings.TrimSpace(string(m.Op)+" "+string(m.Body)))
 			for _, taken := range under {
 				if taken == slot(m) && taken != "" {
-					s.crowded = append(s.crowded, m.Op)
+					s.crowded = append(s.crowded, string(m.Op))
 				}
 			}
 			s.mu.Unlock()

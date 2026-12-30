@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/bgutils"
 	"github.com/vampiricwulf/Moombox/internal/cipher"
+	"github.com/vampiricwulf/Moombox/internal/config"
+	"github.com/vampiricwulf/Moombox/internal/database"
 	"github.com/vampiricwulf/Moombox/internal/jshost"
 	"github.com/vampiricwulf/Moombox/internal/potoken"
 	"github.com/vampiricwulf/Moombox/internal/utils"
@@ -38,15 +41,16 @@ type (
 	youtubePlayerChecker interface {
 		Check(ctx context.Context, playerURL string) error
 	}
-	youtubeSuccessListener interface {
+	youtubeAlerts interface {
 		succeeded(c ythelper.Capability)
+		dropEarlier() // what an earlier run has left open
 	}
 )
 
 var (
-	_ youtubeTokenMaker      = (*potoken.Maker)(nil)
-	_ youtubePlayerChecker   = (*cipher.WorkerSolver)(nil)
-	_ youtubeSuccessListener = (*helperAlerts)(nil)
+	_ youtubeTokenMaker    = (*potoken.Maker)(nil)
+	_ youtubePlayerChecker = (*cipher.WorkerSolver)(nil)
+	_ youtubeAlerts        = (*helperAlerts)(nil)
 )
 
 // youtubeChecks finds out whether YouTube tokens and signatures can be made, by making some.
@@ -57,7 +61,7 @@ type youtubeChecks struct {
 	watch  *ythelper.Watch // somebody has to call its Run
 	maker  youtubeTokenMaker
 	solver youtubePlayerChecker
-	alerts youtubeSuccessListener
+	alerts youtubeAlerts
 	paused func() bool
 	logger interface {
 		Debug(msg string, args ...any)
@@ -72,7 +76,7 @@ type youtubeChecks struct {
 
 // newYouTubeChecks returns the checks, with a watch that uses them. paused is
 // ythelper.Options.Paused.
-func newYouTubeChecks(maker youtubeTokenMaker, solver youtubePlayerChecker, alerts youtubeSuccessListener, paused func() bool, logger interface {
+func newYouTubeChecks(maker youtubeTokenMaker, solver youtubePlayerChecker, alerts youtubeAlerts, paused func() bool, logger interface {
 	Debug(msg string, args ...any)
 	Info(msg string, args ...any)
 	Warn(msg string, args ...any)
@@ -152,7 +156,12 @@ func (c *youtubeChecks) currentPlayer(ctx context.Context) (string, error) {
 // on this computer, the operator hears of it then and not when the next stream begins. And
 // the current player is ready for the first download. It returns at once; the check ends
 // with ctx.
-func (c *youtubeChecks) checkAfterStart(ctx context.Context) {
+//
+// needed says, when the minute is over, whether anybody has a use for that. Where YouTube is
+// blocked, whoever records from Twitch alone would get a warning that they can neither clear
+// nor turn off. An alert that an earlier run has left open goes then as well, because nothing
+// would ever close it. When YouTube comes into use later, the first job tells the watch.
+func (c *youtubeChecks) checkAfterStart(ctx context.Context, needed func() bool) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -160,6 +169,11 @@ func (c *youtubeChecks) checkAfterStart(ctx context.Context) {
 			}
 		}()
 		if utils.Sleep(ctx, startCheckDelay) != nil {
+			return
+		}
+		if !needed() {
+			c.logger.Debug("YouTube tokens and signatures not checked after the start, because nothing is recorded from YouTube")
+			c.alerts.dropEarlier()
 			return
 		}
 		c.hear(ythelper.Tokens, "", c.checkOnce(ctx, ythelper.Tokens, ""))
@@ -260,6 +274,25 @@ func (c *youtubeChecks) tellOfOutages(ctx context.Context, host *jshost.Host) {
 	}()
 }
 
+// recordsFromYouTube reports whether YouTube is in use: one of its channels is switched on,
+// or a job of it is not over. The logins say nothing about that. Public channels need none,
+// and one stays in the configuration when its channels have gone.
+func (s *runState) recordsFromYouTube() bool {
+	channel := false
+	s.configStore.Read(func(cfg *config.MoomboxConfig) {
+		channel = slices.ContainsFunc(cfg.Channels, func(ch config.ChannelConfig) bool {
+			return ch.IsEnabled() && ch.GetPlatform() == "youtube"
+		})
+	})
+	if channel {
+		return true
+	}
+	jobs, err := s.db.GetAllJobs()
+	return err != nil || slices.ContainsFunc(jobs, func(j *database.Job) bool {
+		return j.Platform != "twitch" && !j.IsTerminal()
+	})
+}
+
 // startYouTubeChecks has Moombox notice when it cannot make YouTube tokens or solve
 // signatures any more, and when it can again. The watch hears how that goes for the
 // downloads, checks by itself, and tells the open dashboards and the webhooks. The terminal
@@ -289,7 +322,7 @@ func (s *runState) startYouTubeChecks() {
 		}()
 		c.watch.Run(s.ctx)
 	}()
-	c.checkAfterStart(s.ctx)
+	c.checkAfterStart(s.ctx, s.recordsFromYouTube)
 	c.tellOfOutages(s.ctx, s.helper.host)
 	s.stopYouTubeChecks = func() {
 		<-ended

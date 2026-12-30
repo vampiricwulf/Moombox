@@ -17,7 +17,7 @@ import (
 // PlayerRunner has the script worker prepare, load and ask players. *jshost.Host is the
 // one that Moombox uses.
 type PlayerRunner interface {
-	PreparePlayer(ctx context.Context, by string, raw []byte) ([]byte, error)
+	PreparePlayer(ctx context.Context, by wire.Preparer, raw []byte) ([]byte, error)
 	LoadPlayer(ctx context.Context, player string, compiled []byte) error
 	SolvePlayer(ctx context.Context, player string, sigs, ns []string) (wire.SolveOut, error)
 	CanStart() bool // false while no worker can be started
@@ -145,7 +145,7 @@ func (s *WorkerSolver) Sig(ctx context.Context, playerID, encryptedSig string) (
 
 // N answers an encrypted n. An error wraps one of these:
 //
-//   - ErrPlayerJSStale: no way leads to an answer
+//   - ErrNoSolverAnswers: no way leads to an answer
 //   - ErrPlayerJSFetch: the player's script could not be fetched
 //   - ErrSolverUnavailable, with jshost.ErrUnavailable: no worker can be started
 //
@@ -660,7 +660,7 @@ func (s *WorkerSolver) noteFailure(one *oneSolve, f *wayFailed) {
 func (s *WorkerSolver) nobodyAnswers(one *oneSolve, failed []*wayFailed) error {
 	p := one.p
 	first, last := failed[0], failed[len(failed)-1]
-	err := fmt.Errorf("%w: %w", ErrPlayerJSStale, first)
+	err := fmt.Errorf("%w: %w", ErrNoSolverAnswers, first)
 	if last != first {
 		err = fmt.Errorf("%w; %w", err, last)
 	}
@@ -799,7 +799,7 @@ func noWorker(err error) bool {
 }
 
 // workerKind is how the worker says that a request has failed, "" if err is not from it.
-func workerKind(err error) string {
+func workerKind(err error) wire.Kind {
 	var e *wire.Error
 	if errors.As(err, &e) {
 		return e.Kind

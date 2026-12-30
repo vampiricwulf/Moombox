@@ -22,13 +22,6 @@ type inflightEntry struct {
 	// gen is PotProvider.cacheGen when this mint began; its session is
 	// cached only if nothing has moved that since.
 	gen uint64
-	// leaderGone records that the leader's own context had ended when its
-	// mint returned. Only then is a context error the leader's leaving rather
-	// than the mint's answer: a request of the maker's that ran out of its
-	// time is a DeadlineExceeded too, and treating it as the leader's leaving
-	// would run the doomed mint again for every waiter, each one held up by
-	// the one before it.
-	leaderGone bool
 	// leaderHurried records that the leader did not have the time to wait for a
 	// script worker (jshost.MayWait) when its mint returned. Only then can
 	// jshost.ErrUnavailable be the leader's answer alone. One that still had the
@@ -36,7 +29,8 @@ type inflightEntry struct {
 	leaderHurried bool
 }
 
-// isContextErr reports whether err is a context's cancellation or deadline.
+// isContextErr reports whether err is a context's cancellation or deadline. From
+// the maker that is always the end of its caller's own context (TokenMaker.Mint).
 func isContextErr(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
@@ -212,7 +206,6 @@ func (pp *PotProvider) GeneratePoToken(ctx context.Context, contentBinding strin
 		}
 	}
 	entry.err = err
-	entry.leaderGone = ctx.Err() != nil
 	entry.leaderHurried = !jshost.MayWait(ctx)
 
 	// The waiters come first, then the log and the listener.
@@ -307,10 +300,11 @@ func (pp *PotProvider) awaitMint(ctx context.Context, entry *inflightEntry) (ses
 			// "context canceled" to a job's mint for the same video, which would
 			// go on without a token and 403. Nor is the ErrUnavailable of a
 			// leader whose time was short for one that has the time to wait; one
-			// that has not would be told the same. Any other failure, a time limit
-			// inside the mint included, is the answer (see leaderGone and
-			// leaderHurried).
-			leaderLeft := entry.leaderGone && isContextErr(entry.err)
+			// that has not would be told the same (see leaderHurried). Any other
+			// failure, a time limit inside the mint included, is the answer.
+			// Otherwise every waiter would run the doomed mint again, each one
+			// held up by the one before it.
+			leaderLeft := isContextErr(entry.err)
 			turnedAway := entry.leaderHurried && errors.Is(entry.err, jshost.ErrUnavailable)
 			return entry.session, leaderLeft || turnedAway && jshost.MayWait(ctx), entry.err
 		case <-ctx.Done():

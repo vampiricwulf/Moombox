@@ -64,7 +64,7 @@ type Hello struct {
 // Answers come in any order. One without an Err has what the request asked for.
 type Message struct {
 	ID    int64           `json:",omitempty"` // the number of the request
-	Op    string          `json:",omitempty"` // only in a request
+	Op    Op              `json:",omitempty"` // only in a request
 	Body  json.RawMessage `json:",omitempty"`
 	Err   *Error          `json:",omitempty"` // only in an answer
 	Hello *Hello          `json:",omitempty"`

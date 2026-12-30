@@ -485,7 +485,7 @@ func TestThePlayerAlone(t *testing.T) {
 			t.Errorf("%s: %v, want the median of 5 between the lowest and the highest", name, s)
 		}
 	}
-	want := map[string]int{"worker": 10, wire.OpPrepare: 5, wire.OpLoad: 10, wire.OpSolve: 10}
+	want := map[string]int{"worker": 10, string(wire.OpPrepare): 5, string(wire.OpLoad): 10, string(wire.OpSolve): 10}
 	if got := a.roles(); !maps.Equal(got, want) {
 		t.Errorf("there came %v, want %v", got, want)
 	}

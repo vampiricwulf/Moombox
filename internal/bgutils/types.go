@@ -25,6 +25,10 @@ type TokenMaker interface {
 	// BotGuard run that began after the call. It need not be a run of its own:
 	// callers whose links are refused in the same moment share one, because each
 	// has 45 s at most and would otherwise wait for the runs of all the others.
+	//
+	// The error is that of ctx if ctx has ended, and only then does errors.Is find
+	// context.Canceled or context.DeadlineExceeded in it. A time limit inside the
+	// mint does not look like that.
 	Mint(ctx context.Context, binding string, fresh bool) (string, error)
 	// LinkRefused says that YouTube has refused a link: the token that it carried,
 	// since when it had that, and linkSince, when the link itself began. What the

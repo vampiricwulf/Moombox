@@ -15,7 +15,7 @@ import (
 // "context canceled" to a job's mint for the same video, which would go on without a
 // token and be refused. It asks again for itself.
 //
-// Mutant: the leaderGone retry removed (the waiter returns context.Canceled).
+// Mutant: no retry when the leader has left (the waiter returns context.Canceled).
 func TestALeadersCancellationIsNotTheWaitersAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var asked atomic.Int32

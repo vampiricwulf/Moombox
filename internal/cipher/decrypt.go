@@ -74,31 +74,17 @@ func RoutedResolveURL(ctx context.Context, solver Solver, req ResolveURLRequest)
 		rawQuery = result[q+1:]
 	}
 	rawN, decodedN := RawQueryParam(rawQuery, "n")
-	nParam := req.NParam
-	if nParam != "" {
-		// An n handed in is decoded already. The URL's own raw form is still
-		// what is replaced.
-		decodedN = nParam
-		if rawN == "" {
-			rawN = url.QueryEscape(nParam)
-		}
-	} else {
-		nParam = decodedN
-	}
-	if nParam == "" && rawN != "" {
+	if rawN != "" && decodedN == "" {
 		return nil, fmt.Errorf("%w (player %s): %w", ErrNUnsolved, playerID, errNUndecodable)
 	}
-	if nParam != "" && rawN != "" {
-		decryptedN, err := solveN(ctx, solver, playerID, nParam)
+	if rawN != "" {
+		decryptedN, err := solveN(ctx, solver, playerID, decodedN)
 		if err != nil {
 			// An n left as YouTube sent it is refused, not throttled: this
 			// used to be a Warn and the URL as it came (ErrNUnsolved).
 			return nil, unsolvedN(ctx, "player "+playerID, err)
 		}
-		var ok bool
-		if result, ok = replaceQueryN(result, rawN, decryptedN); !ok {
-			return nil, fmt.Errorf("%w (player %s): no n parameter in the URL to replace", ErrNUnsolved, playerID)
-		}
+		result = replaceQueryN(result, rawN, decryptedN)
 	}
 
 	return &ResolveURLResponse{URL: result}, nil
@@ -108,7 +94,7 @@ func RoutedResolveURL(ctx context.Context, solver Solver, req ResolveURLRequest)
 // and RoutedDecryptNInURL, which hand its error to unsolvedN. An answer that
 // checkNResult says is no answer counts as solver failing. It is checked here
 // for a solver that hands on whatever the player's n function returned. The
-// error is the solver's as it came (ErrPlayerJSStale, ErrSolverUnavailable).
+// error is the solver's as it came (ErrNoSolverAnswers, ErrSolverUnavailable).
 func solveN(ctx context.Context, solver Solver, playerID, challenge string) (string, error) {
 	dec, err := solver.N(ctx, playerID, challenge)
 	if err == nil {
@@ -224,10 +210,7 @@ func RoutedDecryptNInURL(ctx context.Context, solver Solver, playerURL, rawURL s
 		if err != nil {
 			return "", err
 		}
-		// Always lands too: rawN was read from this URL's own query, where
-		// it follows a "?" or a "&". RoutedResolveURL's n can come from
-		// elsewhere (NParam), and there a miss is checked.
-		result, _ = replaceQueryN(result, rawN, dec)
+		result = replaceQueryN(result, rawN, dec)
 	}
 
 	return result, nil

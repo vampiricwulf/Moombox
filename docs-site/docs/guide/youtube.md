@@ -394,9 +394,9 @@ about 30 seconds after its last task. There is nothing to install, to switch
 on or to set.
 
 - **In the task manager** you see one more `moombox` process while the helper
-  works. That is normal. It also appears about a minute after every start,
-  when Moombox tries out tokens and signatures once, so that a problem shows
-  before the next stream and not during it.
+  works. That is normal. If you record from YouTube, it also appears about a
+  minute after every start, when Moombox tries out tokens and signatures once,
+  so that a problem shows before the next stream and not during it.
 - **Memory.** The helper takes memory only while it runs. Between downloads it
   is gone. Rough figures are under
   [Memory](../configuration/disk-memory-connectivity.md#memory).
@@ -425,10 +425,10 @@ notification is sent:
 | Signatures, `n` included | **YouTube signatures failing** | `SIGS FAILING` (`SIG`) | *YouTube Signatures Failing* | Most YouTube downloads may fail or use lower quality. |
 | Both | **YouTube helper failing** | `HELPER DOWN` (`HLP`) | *YouTube Helper Failing* | Most YouTube downloads may fail or use lower quality. |
 
-- **The reason** is in the hover text of the dashboard's warning, in the
-  notification and in the log. The notification has it in the field **Reason**
-  or, if both fail for different reasons, in **Reason (tokens)** and
-  **Reason (signatures)**.
+- **The reason** is in the hover text of the dashboard's warning (on a phone,
+  tap the **⚠**), in the notification and in the log. The notification has it
+  in the field **Reason** or, if both fail for different reasons, in
+  **Reason (tokens)** and **Reason (signatures)**.
 - **Moombox checks again by itself**, every 5 minutes and, after the first
   hour, every 30 minutes. The dashboard's hover text says when the next check
   is due. As soon as one succeeds the warning goes, and *YouTube Tokens

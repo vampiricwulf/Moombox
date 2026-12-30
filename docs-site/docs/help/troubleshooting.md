@@ -450,9 +450,10 @@ what comes of them, and does not say why.
 - **Try again later**, with **Resume** or **Reinitialize**, or from another
   address. YouTube may be refusing yours, and that passes.
 - **If it stays, [report it](#reporting-a-bug)** with the lines of the log that
-  say `[POT] YouTube refused a link`. Moombox has two ways of making tokens. If
-  it changes from one to the other because of a refusal, a line at `INFO` level
-  says which one was refused and which one comes next; add that too.
+  say `[POT] YouTube refused a link`. Moombox has two ways of making tokens.
+  When it changes from one to the other, a line at `INFO` level says
+  `[POT] the route to new tokens has changed`, with both ways and the reason;
+  add that too.
 
 ### Downloads return 403 with many segment workers
 
@@ -489,9 +490,10 @@ recorded. See [A job ended in `Error`](#a-job-ended-in-error).
 Moombox checks again by itself, every 5 minutes and, after the first hour,
 every 30 minutes, and takes the warning back when it works again. If the
 warning stays, the reason says what to do. It is in the hover text of the
-dashboard's warning, in the notification and in the log. The notification has
-it under **Reason** or, if tokens and signatures fail for different reasons,
-under **Reason (tokens)** and **Reason (signatures)**. More on this in
+dashboard's warning (on a phone, tap the **⚠**), in the notification and in the
+log. The notification has it under **Reason** or, if tokens and signatures fail
+for different reasons, under **Reason (tokens)** and **Reason (signatures)**.
+More on this in
 [YouTube](../guide/youtube.md#when-tokens-or-signatures-fail).
 
 #### What the reason means
@@ -505,6 +507,7 @@ one row fits, the upper one counts.
 | The reason contains | What has happened | What to do |
 |---|---|---|
 | *cannot find the file*, *Access is denied*, *permission denied*, *virus*, *blocked* | The program file is gone, or the system does not let Moombox start it as the helper. Often a virus scanner is behind this. | Put the file back if it is gone, and make an exception for it in the scanner. If the warning stays after that, restart Moombox. |
+| *the system does not end the last script worker*, *the system is still starting the last script worker* | The system has not ended the process of the last helper yet, or not even started it. Moombox does not start another one beside it. | Moombox goes on by itself as soon as the system is done with it. To help, end the `moombox` process with the argument `-js-worker`, or restart the computer. |
 | *belongs to another release* | The program file was replaced while Moombox was running. | Restart Moombox. |
 | *signal: killed*, *out of memory*, *not enough memory*, *no memory*, *cannot allocate*, *paging file*, *VirtualAlloc* | The machine, or the container, had no memory left for the helper. | Free some memory. Give a container [at least 512 MB](../getting-started/docker.md#memory). |
 | *status 429*, *captcha* | YouTube finds that too many requests come from your address. | Wait; an update does not help. See [Rate limits and captchas](../guide/youtube.md#rate-limits-and-captchas). |

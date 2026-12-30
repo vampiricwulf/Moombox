@@ -23,14 +23,14 @@ func (s *staticSolver) N(_ context.Context, _, key string) (string, error) { ret
 func TestRoutedResolveURL_SigFailureIsReturned(t *testing.T) {
 	// The error is the solver's, because the download worker reads from it whether
 	// another format of the player would do any better.
-	routed := &staticSolver{sigErr: fmt.Errorf("%w: nobody solves it", ErrPlayerJSStale)}
+	routed := &staticSolver{sigErr: fmt.Errorf("%w: nobody solves it", ErrNoSolverAnswers)}
 	_, err := RoutedResolveURL(context.Background(), routed, ResolveURLRequest{
 		PlayerURL:          "https://www.youtube.com/s/player/cb017549/player_ias.vflset/en_US/base.js",
 		StreamURL:          "https://example.com/stream",
 		EncryptedSignature: "ABCDEF",
 		SignatureKey:       "sig",
 	})
-	if !errors.Is(err, ErrPlayerJSStale) || errors.Is(err, ErrNUnsolved) {
+	if !errors.Is(err, ErrNoSolverAnswers) || errors.Is(err, ErrNUnsolved) {
 		t.Errorf("RoutedResolveURL = %v, want the solver's failure and nothing about an n", err)
 	}
 }

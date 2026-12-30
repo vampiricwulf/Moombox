@@ -8,7 +8,6 @@ type ResolveURLRequest struct {
 	PlayerURL          string
 	EncryptedSignature string
 	SignatureKey       string // default "sig"
-	NParam             string
 }
 
 // ResolveURLResponse contains the resolved URL.

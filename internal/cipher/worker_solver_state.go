@@ -20,7 +20,7 @@ const (
 	solveWays // how many there are
 )
 
-func solveWayOf(by, variant string) solveWay {
+func solveWayOf(by wire.Preparer, variant string) solveWay {
 	w := portMain
 	if by == wire.ByEjs {
 		w = ejsMain
@@ -31,7 +31,7 @@ func solveWayOf(by, variant string) solveWay {
 	return w
 }
 
-func (w solveWay) by() string {
+func (w solveWay) by() wire.Preparer {
 	if w >= ejsMain {
 		return wire.ByEjs
 	}
@@ -45,7 +45,7 @@ func (w solveWay) variant() string {
 	return VariantMain
 }
 
-func (w solveWay) String() string { return w.by() + "/" + w.variant() }
+func (w solveWay) String() string { return string(w.by()) + "/" + w.variant() }
 
 // wayFailed is the error of one way. The next one may do better.
 type wayFailed struct {

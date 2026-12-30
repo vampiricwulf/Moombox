@@ -54,7 +54,7 @@ type workerSolver struct {
 func (s workerSolver) answeredBy(playerURL string) string {
 	for _, script := range []string{cipher.VariantMain, cipher.VariantTV} {
 		if file, ok := s.store.Get(cipher.PlayerIDFromURL(playerURL), script); ok {
-			return file.By + "/" + script
+			return string(file.By) + "/" + script
 		}
 	}
 	return "nobody"
@@ -108,8 +108,8 @@ func solveBothFamilies(t *testing.T, ctx context.Context, host *jshost.Host, pla
 			}
 			t.Logf("player %s: %d bytes", id, len(body.JS))
 			var port, ejs solvedBy
-			t.Run(wire.ByPort, func(t *testing.T) { port.solve(t, ctx, host, wire.ByPort, id, body.JS) })
-			t.Run(wire.ByEjs, func(t *testing.T) { ejs.solve(t, ctx, host, wire.ByEjs, id, body.JS) })
+			t.Run(string(wire.ByPort), func(t *testing.T) { port.solve(t, ctx, host, wire.ByPort, id, body.JS) })
+			t.Run(string(wire.ByEjs), func(t *testing.T) { ejs.solve(t, ctx, host, wire.ByEjs, id, body.JS) })
 			what = fmt.Sprintf("the port %s, ejs %s", port, ejs)
 			var differ []string
 			if port.sig != "" && ejs.sig != "" && port.sig != ejs.sig {
@@ -152,7 +152,7 @@ func (s solvedBy) String() string {
 // solve has the script worker prepare the player by the port or by ejs, and
 // then asks it for a signature and for an n. The worker refuses an answer that
 // is none, such as the challenge itself.
-func (s *solvedBy) solve(t *testing.T, ctx context.Context, host *jshost.Host, by, id, js string) {
+func (s *solvedBy) solve(t *testing.T, ctx context.Context, host *jshost.Host, by wire.Preparer, id, js string) {
 	const sig = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_.0123456789ab"
 	const n = "abcdefghij_12345"
 
@@ -168,7 +168,7 @@ func (s *solvedBy) solve(t *testing.T, ctx context.Context, host *jshost.Host, b
 		t.Fatalf("cannot prepare it: %v", err)
 	}
 	t.Logf("prepared in %v: %d bytes", took(), len(code))
-	name := id + "-" + by
+	name := id + "-" + string(by)
 	if err := host.LoadPlayer(ctx, name, code); err != nil {
 		t.Fatalf("what it has prepared cannot be loaded: %v", err)
 	}

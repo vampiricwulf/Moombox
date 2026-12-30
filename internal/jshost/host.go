@@ -120,9 +120,8 @@ func (h *Host) ClosePage(p PageID) {
 	}
 }
 
-// PreparePlayer turns a player as YouTube sends it into the one for LoadPlayer. by is
-// wire.ByPort or wire.ByEjs.
-func (h *Host) PreparePlayer(ctx context.Context, by string, raw []byte) ([]byte, error) {
+// PreparePlayer turns a player as YouTube sends it into the one for LoadPlayer.
+func (h *Host) PreparePlayer(ctx context.Context, by wire.Preparer, raw []byte) ([]byte, error) {
 	return h.ask(ctx, &call{op: wire.OpPrepare, by: by}, wire.PrepareIn{By: by}, raw).file()
 }
 
@@ -174,12 +173,13 @@ func (h *Host) Close() {
 // call is a request on its way: first it waits for a worker that can take it, then for
 // the answer.
 type call struct {
-	ctx    context.Context
-	op, by string // by says who prepares, for wire.OpPrepare
-	page   PageID // for what happens on one
-	in     json.RawMessage
-	files  [][]byte
-	over   chan outcome // gets one outcome; a second one would block whoever holds the lock
+	ctx   context.Context
+	op    wire.Op
+	by    wire.Preparer // for wire.OpPrepare
+	page  PageID        // for what happens on one
+	in    json.RawMessage
+	files [][]byte
+	over  chan outcome // gets one outcome; a second one would block whoever holds the lock
 
 	mayWait  bool      // the caller has the time to wait for the end of an outage
 	id       int64     // the number that it was sent with
@@ -232,9 +232,9 @@ func (c *call) repeats() bool { return c.op == wire.OpOpenPage || c.op == wire.O
 func (c *call) slot() string {
 	switch c.op {
 	case wire.OpOpenPage:
-		return c.op
+		return string(c.op)
 	case wire.OpPrepare:
-		return c.op + " " + c.by
+		return fmt.Sprint(c.op, " ", c.by)
 	case wire.OpLoad, wire.OpSolve:
 		return "the loaded players"
 	}
@@ -251,7 +251,7 @@ func (h *Host) ask(ctx context.Context, c *call, in any, files ...[]byte) outcom
 	if in != nil {
 		text, err := json.Marshal(in)
 		if err != nil { // what json says can hold a part of it
-			return outcome{err: wire.NewError(wire.KindRequest, "what "+c.op+" is to work with is no JSON")}
+			return outcome{err: wire.NewError(wire.KindRequest, fmt.Sprintf("what %s is to work with is no JSON", c.op))}
 		}
 		c.in = text
 	}
@@ -322,6 +322,12 @@ func (h *Host) settle() {
 		if !w.hello && due(w.deadline) {
 			w.kill(fmt.Sprintf("no hello in %v", helloTime))
 		}
+		if !w.leaves.IsZero() && due(w.leaves.Add(leaveTime)) {
+			w.kill("")
+		}
+		if !w.killed.IsZero() && w.stuck == "" && due(w.killed.Add(leaveTime)) {
+			h.giveUp(w, now)
+		}
 	}
 	h.turnAway(func(c *call) error {
 		if c.onPage() && !h.has(c.page) {
@@ -334,22 +340,13 @@ func (h *Host) settle() {
 	} else if len(h.waiting) > 0 {
 		h.await(now, due)
 	}
-	if w := h.worker; w != nil {
-		if w.serves() && len(w.requests) == 0 && due(w.idle.Add(h.o.Idle)) {
-			w.letGo(now)
-			// It has lived until now, so workers can be started. If only an answer
-			// counted, an outage would never end for callers without the time to wait
-			// when they come so far apart that each finds the worker gone that the one
-			// before it has caused.
-			h.trouble = trouble{}
-		}
-		if !w.leaves.IsZero() && due(w.leaves.Add(leaveTime)) {
-			w.kill("")
-		}
-		if !w.killed.IsZero() && !w.stuck && due(w.killed.Add(leaveTime)) {
-			w.stuck = true
-			h.cutOff(w.process)
-		}
+	if w := h.worker; w.serves() && len(w.requests) == 0 && due(w.idle.Add(h.o.Idle)) {
+		w.letGo(now)
+		due(now.Add(leaveTime)) // to kill it then
+		// It has lived until now, so workers can be started. If only an answer counted,
+		// an outage would never end for callers without the time to wait when they come
+		// so far apart that each finds the worker gone that the one before it has caused.
+		h.trouble = trouble{}
 	}
 
 	if next.IsZero() {
@@ -422,7 +419,7 @@ func (h *Host) await(now time.Time, due func(time.Time) bool) {
 	enough := due(t.since.Add(outageTime)) && !h.worker.undecided(now)
 	reason := t.reason
 	if w := h.worker; w != nil && !w.killed.IsZero() { // so t.reason is an old one
-		reason = cmp.Or(w.reason, "the last one has failed, and the reason is not known yet")
+		reason = cmp.Or(w.stuck, w.reason, "the last one has failed, and the reason is not known yet")
 	}
 	h.turnAway(func(c *call) error {
 		c.mayWait = c.mayWait || MayWait(c.ctx)
@@ -509,7 +506,7 @@ func (h *Host) answered(w *worker, m wire.Message) {
 		h.trouble = trouble{}
 		o := outcome{worker: w.number, answer: m}
 		if m.Err != nil {
-			o.err = wire.NewError(oneLine(m.Err.Kind), m.Err.Text)
+			o.err = wire.NewError(wire.Kind(oneLine(string(m.Err.Kind))), m.Err.Text)
 		}
 		var page int
 		if c.left && c.op == wire.OpOpenPage && o.body(&page) == nil {
@@ -524,7 +521,7 @@ func (h *Host) answered(w *worker, m wire.Message) {
 func (h *Host) refused(w *worker, id int64) {
 	h.change(func() {
 		if c := w.take(id); c != nil {
-			c.over <- outcome{err: wire.NewError(wire.KindRequest, "what "+c.op+" is to work with is too large")}
+			c.over <- outcome{err: wire.NewError(wire.KindRequest, fmt.Sprintf("what %s is to work with is too large", c.op))}
 		}
 	})
 }
@@ -536,21 +533,45 @@ func (h *Host) ended(w *worker, e ending) {
 		switch now := time.Now(); {
 		case e.otherRelease:
 			h.trouble.foundOtherRelease(now, e.reason)
-		case !w.answered && !h.wanted(w):
+		case w.stuck != "", !w.answered && !h.wanted(w):
+			// With a stuck one there is an outage already. That goes on, for this reason now.
 			h.trouble.died(now, e.reason)
 		}
-		var again []*call
-		for _, c := range w.requests {
-			switch {
-			case c.late:
-				c.over <- outcome{err: wire.NewError(wire.KindTime, e.reason)}
-			case c.repeats() && !c.tried && !c.left:
-				c.tried = true
-				again = append(again, c)
-			default:
-				c.over <- outcome{err: because(ErrGone, e.reason)}
-			}
-		}
-		h.waiting = append(again, h.waiting...)
+		h.takeBack(w, e.reason)
 	})
+}
+
+// giveUp is for a worker that is still there long after it was killed. No other is started
+// beside it, and the system may never end it. So this is an outage, for which the same goes
+// as for any other. If the worker does end one day, ended goes on from there.
+func (h *Host) giveUp(w *worker, now time.Time) {
+	w.stuck = "the system does not end the last script worker"
+	if w.process == nil {
+		w.stuck = "the system is still starting the last script worker"
+	}
+	if h.trouble.since.IsZero() {
+		h.trouble.since = now
+	}
+	h.takeBack(w, cmp.Or(w.reason, w.stuck))
+	h.cutOff(w.process)
+}
+
+// takeBack takes from a worker what it will not answer any more. The request that it was
+// killed for has failed. Of the others the next worker gets those that it can do as well,
+// but only once, and the rest is over.
+func (h *Host) takeBack(w *worker, reason string) {
+	var again []*call
+	for _, c := range w.requests {
+		switch {
+		case c.late:
+			c.over <- outcome{err: wire.NewError(wire.KindTime, reason)}
+		case c.repeats() && !c.tried && !c.left:
+			c.tried = true
+			again = append(again, c)
+		default:
+			c.over <- outcome{err: because(ErrGone, reason)}
+		}
+	}
+	w.requests = nil // a stuck worker comes here again when it ends, and each call gets one outcome
+	h.waiting = append(again, h.waiting...)
 }

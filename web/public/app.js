@@ -14,7 +14,7 @@ import { UpdateController } from "./modules/update-indicator.js";
 import { FilterBarController } from "./modules/filter-bar.js";
 import { isClipJob } from "./modules/filter-engine.js";
 import { JobDetailsController, stampFactsStatus } from "./modules/job-details.js";
-import { cookieRetry, cookieRetryText, COOKIE_RETRY_WINDOW_MS, formatTimestamp, formatBytes, formatDurationSeconds, formatRelativeTime, isTypingInInput, cookieIndicatorState, sessionHealthLines, cookieFlickering, cookieIndicatorText, cookieCheckPending, cookieRecheckToast, cookieRefreshPreflightToast, cookieRefreshMechanismLabel, parkedCookiePlatforms, serverErrorMessage, reloginPromptTarget, canResumeJob, NAME_COLLATOR, streamUrl, isImportPlaceholderId, reinitializeDeletesText, sumReinitializePreviews, pendingAutoAction, pendingAutoActionText, isWaitLine, isAwaitingProcessing, queuedHold, queuedHoldText, CANCEL_STATUSES, REINIT_STATUSES, DELETE_STATUSES, WATCHED_STATUSES, isBackfillRetained, toastDuration, youtubeHelperAlert } from "./modules/utils.js";
+import { cookieRetry, cookieRetryText, COOKIE_RETRY_WINDOW_MS, formatTimestamp, formatBytes, formatDurationSeconds, formatRelativeTime, isTypingInInput, cookieIndicatorState, sessionHealthLines, cookieFlickering, cookieIndicatorText, cookieCheckPending, cookieRecheckToast, cookieRefreshPreflightToast, cookieRefreshMechanismLabel, parkedCookiePlatforms, serverErrorMessage, reloginPromptTarget, canResumeJob, NAME_COLLATOR, streamUrl, isImportPlaceholderId, reinitializeDeletesText, sumReinitializePreviews, pendingAutoAction, pendingAutoActionText, isWaitLine, isAwaitingProcessing, queuedHold, queuedHoldText, CANCEL_STATUSES, REINIT_STATUSES, DELETE_STATUSES, WATCHED_STATUSES, isBackfillRetained, toastDuration, warningText, youtubeHelperAlert } from "./modules/utils.js";
 import { applyLogoutVisibility, bindLogout } from "./modules/logout.js";
 
 // TASK_STATUS_PRIORITY orders the Tasks list's status groups (_sortJobs).
@@ -118,6 +118,9 @@ export class MoomboxApp {
     // One-shot timer for the check time that the helper's warning names
     // (_armHelperCheck).
     this._helperCheckTimer = null;
+    // What a tap on the collapsed warnings icon shows while the first warning
+    // has no action; "" while it has one or there is none (updateStatusBar).
+    this._warningsIconText = "";
     // The backlog scheduler's holds (owner ruling R-D3): /api/status, the
     // initial_state snapshot and each admission_holds frame. null until read.
     this.admissionHolds = null;
@@ -539,14 +542,15 @@ export class MoomboxApp {
     // Status warnings — collapsed icon (mobile): click or Enter/Space
     const warningsIconEl = document.getElementById("status-warnings-icon");
     if (warningsIconEl) {
-      // Mirrors `activate` above, for the same reason: the icon stands in for
-      // whichever warning is first, and that warning may be the YouTube
-      // helper's, which has no action. When it is, the icon is not a button
-      // (updateStatusBar strips its role/tabindex) and this must not claim the
-      // key either.
+      // The icon stands in for whichever warning is first. That may be the
+      // YouTube helper's, which has no action. The icon shows its text then,
+      // because a phone has neither the label nor a hover text. A danger toast
+      // stays until it is closed, and a second tap does not stack another one.
       const trigger = () => {
-        if (!warningsIconEl.dataset.action) return false;
-        this.answerReloginPrompt(warningsIconEl.dataset.action);
+        const { action } = warningsIconEl.dataset;
+        if (action) this.answerReloginPrompt(action);
+        else if (this._warningsIconText) this.showToast(this._warningsIconText, "danger");
+        else return false;
         return true;
       };
       warningsIconEl.addEventListener("click", () => { trigger(); });
@@ -1213,24 +1217,17 @@ export class MoomboxApp {
         // kept in step here rather than left at the markup's static
         // "Warnings": a stale label would hide the very warnings it stands for.
         warningsIcon.setAttribute("aria-label", warningsIcon.title);
-        if (warningItems[0].action) {
-          warningsIcon.dataset.action = warningItems[0].action;
-          warningsIcon.setAttribute("role", "button");
-          warningsIcon.setAttribute("tabindex", "0");
-        } else {
-          // The same rule the spans follow (C5): a warning with no action is a
-          // statement, so the icon standing in for it is not a button and not
-          // a Tab stop. Before this it was neither — creating a dead Tab stop
-          // here would have been a regression of the very failure being fixed.
-          delete warningsIcon.dataset.action;
-          warningsIcon.removeAttribute("role");
-          warningsIcon.removeAttribute("tabindex");
-        }
+        // What a tap does: the action of the first warning, or its text.
+        const [first] = warningItems;
+        this._warningsIconText = first.action ? "" : warningText(first);
+        if (first.action) warningsIcon.dataset.action = first.action;
+        else delete warningsIcon.dataset.action;
       } else {
         // Clear stale children, title, and dataset from previous warnings
         warningsIcon.textContent = "";
         warningsIcon.title = "";
         warningsIcon.setAttribute("aria-label", "Warnings");
+        this._warningsIconText = "";
         delete warningsIcon.dataset.action;
       }
     }

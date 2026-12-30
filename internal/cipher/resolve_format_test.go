@@ -68,7 +68,8 @@ func TestResolveFormatURL_SigCipherEntry(t *testing.T) {
 }
 
 // TestResolveFormatURL_DirectURL_OnlyDecryptsN — direct URL (no
-// EncryptedSig) skips sig solving and only runs n decryption.
+// EncryptedSig) skips sig solving and only runs n decryption. The solver
+// gets the n decoded, and its answer is encoded again.
 func TestResolveFormatURL_DirectURL_OnlyDecryptsN(t *testing.T) {
 	sigCalled := false
 	routed := &fakeRoutedSolver{
@@ -84,7 +85,7 @@ func TestResolveFormatURL_DirectURL_OnlyDecryptsN(t *testing.T) {
 	}
 
 	got, err := ResolveFormatURL(context.Background(), routed, testPlayerURLForFormat, ResolveFormatRequest{
-		URL: "https://r1---sn-test.googlevideo.com/videoplayback?expire=123&n=ENC&itag=137",
+		URL: "https://r1---sn-test.googlevideo.com/videoplayback?expire=123&n=E%2BC&itag=137",
 	})
 	if err != nil {
 		t.Fatalf("ResolveFormatURL: %v", err)
@@ -93,7 +94,7 @@ func TestResolveFormatURL_DirectURL_OnlyDecryptsN(t *testing.T) {
 	if sigCalled {
 		t.Errorf("sig solver should NOT have been called for direct URL")
 	}
-	if !strings.Contains(got, "n=ENC_DEC") {
+	if !strings.Contains(got, "&n=E%2BC_DEC&") {
 		t.Errorf("expected decrypted n in URL: %q", got)
 	}
 }

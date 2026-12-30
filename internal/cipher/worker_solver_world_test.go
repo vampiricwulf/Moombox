@@ -285,8 +285,8 @@ func (w *solverWorld) wantSig(t *testing.T, when, sig string) {
 // wantStale asks for one n that nobody can answer.
 func (w *solverWorld) wantStale(t *testing.T, when string) {
 	t.Helper()
-	if got, err := w.n(t); !errors.Is(err, ErrPlayerJSStale) {
-		t.Errorf("%s: N = %q, %v, want ErrPlayerJSStale", when, got, err)
+	if got, err := w.n(t); !errors.Is(err, ErrNoSolverAnswers) {
+		t.Errorf("%s: N = %q, %v, want ErrNoSolverAnswers", when, got, err)
 	}
 }
 
@@ -602,8 +602,8 @@ func (w *solverWorld) inWorker(ctx context.Context, repeats bool, do func() erro
 	}
 }
 
-func (w *solverWorld) PreparePlayer(ctx context.Context, by string, raw []byte) ([]byte, error) {
-	what := by + " " + string(raw)
+func (w *solverWorld) PreparePlayer(ctx context.Context, by wire.Preparer, raw []byte) ([]byte, error) {
+	what := string(by) + " " + string(raw)
 	if err := w.inWorker(ctx, true, func() error { return w.note("prepare", what, "") }); err != nil {
 		return nil, err
 	}

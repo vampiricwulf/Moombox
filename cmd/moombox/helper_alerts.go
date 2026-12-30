@@ -54,9 +54,13 @@ type helperAlerts struct {
 }
 
 // helperAlert is one of the two. When it is open and the watch does not call it
-// failing, an earlier run has left it open. It opens only when its message has been
-// handed over, and closes before the message about its end is. So whatever goes wrong
-// with a message, the operator always hears of a failure, if need be twice.
+// failing, an earlier run has left it open.
+//
+// It opens only when its message has been handed over. If that goes wrong, the message
+// comes with the next change, which the next check brings at the latest. A failure that
+// ends before that is never told, and the operator reads only that it works again. It
+// closes before the message about its end is handed over, so when that one is lost, the
+// next failure is told all the same.
 type helperAlert struct {
 	open    bool // the operator was told that it fails, and not yet that it works again
 	failing bool // the watch says that it does
@@ -143,6 +147,24 @@ func (a *helperAlerts) closeEarlier(c ythelper.Capability) bool {
 	al.open = false
 	a.sendWorking(helperAbout(c == ythelper.Tokens, c == ythelper.Signatures))
 	return true
+}
+
+// dropEarlier closes what an earlier run has left open. It sends nothing, because nothing
+// works again. It is for a Moombox that records nothing from YouTube any more, where no
+// success would ever close it.
+func (a *helperAlerts) dropEarlier() {
+	dropped := false
+	a.mu.Lock()
+	for _, al := range []*helperAlert{&a.tokens, &a.signatures} {
+		if !a.stopped && al.open && !al.failing {
+			al.open, dropped = false, true
+		}
+	}
+	a.mu.Unlock()
+	if dropped {
+		a.save()
+		a.log.Info("open-alert state: dropped an alert about the YouTube helper; nothing is recorded from YouTube any more")
+	}
 }
 
 // stop ends all this: when it has returned, nothing is sent any more. What is open stays

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"runtime/debug"
 	"strings"
@@ -38,8 +39,8 @@ const (
 // many. But without any data there is no token, and a stream that begins waits for one.
 const (
 	pauseWithData     = time.Minute
-	pauseWithoutData  = 10 * time.Second
-	pauseAfterCaptcha = 10 * time.Minute // or a rate limit
+	pauseWithoutData  = 10 * time.Second // at first; see loaded
+	pauseAfterCaptcha = 10 * time.Minute // or a rate limit; no pause is longer
 )
 
 // homepage is what the maker keeps of YouTube's homepage, and the script that it names.
@@ -134,7 +135,7 @@ func (m *Maker) addNoHomepage(err error) error {
 
 // mayLoad reports whether the homepage can be asked for again. The caller holds m.mu.
 func (m *Maker) mayLoad() bool {
-	pause := pauseWithoutData
+	pause := max(m.pause, pauseWithoutData)
 	if m.data != nil {
 		pause = pauseWithData
 	}
@@ -169,11 +170,26 @@ func (m *Maker) loaded(d *homepage, err error) {
 	defer m.mu.Unlock()
 	m.loading, m.loadErr = nil, err
 	if err == nil {
-		m.data, m.usedUp, m.badScript = d, false, false
-	} else if _, ok := errors.AsType[tooMany](err); ok {
+		m.data, m.usedUp, m.badScript, m.pause = d, false, false, 0
+		return
+	}
+	if _, ok := errors.AsType[tooMany](err); ok {
 		m.captcha = m.now()
 	}
+	// What YouTube has answered now it will answer the next time, too, and each request is
+	// one more from this address. So the pause doubles. But it stays as it is if there was no
+	// answer, or a stream that begins right after an outage of the network would have to wait
+	// for minutes.
+	if _, ok := errors.AsType[unanswered](err); !ok {
+		m.pause = min(max(2*m.pause, pauseWithoutData), pauseAfterCaptcha)
+	}
 }
+
+// unanswered is how a load fails when YouTube has not said anything, because the connection
+// has failed.
+type unanswered struct{ error }
+
+func (e unanswered) Unwrap() error { return e.error }
 
 // readHomepage loads the homepage, and the script that it names. If that is the one of last,
 // it is taken over from there. last can be nil.
@@ -193,6 +209,9 @@ func (m *Maker) readHomepage(last *homepage, began time.Time) (d *homepage, err 
 		time:   8 * time.Second,
 		size:   4 << 20,
 	})
+	if _, ok := errors.AsType[net.Error](err); ok {
+		return nil, unanswered{err}
+	}
 	if err != nil {
 		return nil, err
 	}

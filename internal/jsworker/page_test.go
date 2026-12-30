@@ -412,7 +412,7 @@ func TestSavedChallenges(t *testing.T) {
 			in := wire.BotGuardIn{Ytcfg: saved.Ytcfg, Program: saved.Program, GlobalName: saved.GlobalName}
 			answer, err := p.botGuard(t.Context(), in, saved.Interpreter)
 			if err != nil {
-				kind := "an error that is none of the worker's"
+				kind := wire.Kind("an error that is none of the worker's")
 				var e *wire.Error
 				if errors.As(err, &e) {
 					kind = e.Kind

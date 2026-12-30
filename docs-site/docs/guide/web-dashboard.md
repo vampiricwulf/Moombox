@@ -755,8 +755,9 @@ The dashboard works on small screens:
 
 - At 768 px wide and below, each job's action buttons collapse into a **⋮**
   menu at the end of the row, and the status-bar warnings collapse into a
-  single **⚠** icon (tap it to act on the first warning; its tooltip lists
-  them all). The version badge is hidden.
+  single **⚠** icon. Tap it to act on the first warning or, if that one leaves
+  you nothing to click, to read what is wrong. Its tooltip lists them all. The
+  version badge is hidden.
 - At 992 px and below, the next-check countdown shortens to **F · D · T**, and
   the player's chat sidebar moves below the video.
 - On a touch screen the player's keyboard hint is hidden.

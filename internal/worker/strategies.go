@@ -928,9 +928,10 @@ func tokenClassChanged(setupSource, freshSource string) bool {
 }
 
 // refreshVideoInfo is the 403 refresh's player-response re-fetch
-// ((*youtube.Service).GetVideoInfo) behind a package var so the refresh
-// tests can hand refreshGvsCredentials a changed fresh pool — job.YT is the
-// concrete *youtube.Service, with no other seam. Production never writes it.
+// ((*youtube.Service).GetVideoInfo), and the one before a finished stream's
+// next run (runVodDownloadWithRefresh), behind a package var so the refresh
+// tests can hand both a changed fresh pool — job.YT is the concrete
+// *youtube.Service, with no other seam. Production never writes it.
 var refreshVideoInfo = (*youtube.Service).GetVideoInfo
 
 // fetchCookielessFormats is the VOD missing_pot re-extract's fetch

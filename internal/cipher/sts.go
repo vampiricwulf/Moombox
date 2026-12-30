@@ -23,17 +23,13 @@ type stsInflight struct {
 	err  error
 }
 
-// stsEntry is a timestamp with the SHA256 of the player body it was read from.
-type stsEntry struct{ sts, body string }
-
 // StsCache caches extracted signatureTimestamp values per player URL. A value
-// is only used while the player cache had that player last with the body that
-// the value is from. So it cannot outlive the body, whoever has replaced it and
-// in whatever order that was noticed.
+// is good until InvalidateKey, which has to come whenever the player gets
+// another body (Players.bodyChanged).
 // Uses insertion-order tracking for FIFO eviction.
 type StsCache struct {
 	mu       sync.RWMutex
-	cache    map[string]stsEntry
+	cache    map[string]string
 	order    []string // insertion order for FIFO eviction
 	inflight map[string]*stsInflight
 }
@@ -41,7 +37,7 @@ type StsCache struct {
 // NewStsCache creates a new STS cache.
 func NewStsCache() *StsCache {
 	return &StsCache{
-		cache:    make(map[string]stsEntry),
+		cache:    make(map[string]string),
 		inflight: make(map[string]*stsInflight),
 	}
 }
@@ -58,7 +54,7 @@ func (sc *StsCache) GetSts(ctx context.Context, playerCache *PlayerCache, player
 
 	// Fast path: cache hit.
 	sc.mu.RLock()
-	sts, ok := sc.cached(playerCache, key)
+	sts, ok := sc.cache[key]
 	sc.mu.RUnlock()
 	if ok {
 		return sts, nil
@@ -67,7 +63,7 @@ func (sc *StsCache) GetSts(ctx context.Context, playerCache *PlayerCache, player
 	// Inflight dedup: if another goroutine is already fetching this player,
 	// wait for its result instead of duplicating the work.
 	sc.mu.Lock()
-	if sts, ok := sc.cached(playerCache, key); ok { // TOCTOU guard after upgrade to write lock
+	if sts, ok := sc.cache[key]; ok { // TOCTOU guard after upgrade to write lock
 		sc.mu.Unlock()
 		return sts, nil
 	}
@@ -95,43 +91,36 @@ func (sc *StsCache) GetSts(ctx context.Context, playerCache *PlayerCache, player
 	}
 }
 
-// cached returns the player's timestamp if it is there and from the body that
-// the player had last. Its caller holds mu.
-func (sc *StsCache) cached(playerCache *PlayerCache, key string) (string, bool) {
-	entry := sc.cache[key]
-	return entry.sts, playerCache.isLastBody(key, entry.body)
-}
-
 // runInflight fetches and extracts one player's STS for every caller waiting
 // on entry, stores a success in the cache, and closes entry.done. It stores
 // nothing if InvalidateKey came in the meantime. ctx is never cancelled (GetSts
 // detaches it).
 func (sc *StsCache) runInflight(ctx context.Context, entry *stsInflight, key string, playerCache *PlayerCache, playerURL string) {
-	var found stsEntry
+	var sts string
 	var err error
 	defer func() {
 		if r := recover(); r != nil {
-			found, err = stsEntry{}, fmt.Errorf("fetch player for STS: panic: %v", r)
+			sts, err = "", fmt.Errorf("fetch player for STS: panic: %v", r)
 		}
 		sc.mu.Lock()
 		if sc.inflight[key] == entry {
 			delete(sc.inflight, key)
 			if err == nil {
-				sc.store(key, found)
+				sc.store(key, sts)
 			}
 		}
 		sc.mu.Unlock()
 
-		entry.sts = found.sts
+		entry.sts = sts
 		entry.err = err
 		close(entry.done)
 	}()
 	// Outside the lock, so other cache hits aren't blocked.
-	found, err = sc.fetchAndExtract(ctx, playerCache, playerURL)
+	sts, err = sc.fetchAndExtract(ctx, playerCache, playerURL)
 }
 
 // store puts a timestamp into the cache. Its caller holds mu.
-func (sc *StsCache) store(key string, found stsEntry) {
+func (sc *StsCache) store(key, sts string) {
 	if _, exists := sc.cache[key]; !exists {
 		if len(sc.cache) >= stsCacheSize {
 			// Evict the oldest entry (first in insertion order).
@@ -141,21 +130,21 @@ func (sc *StsCache) store(key string, found stsEntry) {
 		}
 		sc.order = append(sc.order, key)
 	}
-	sc.cache[key] = found
+	sc.cache[key] = sts
 }
 
 // fetchAndExtract runs the cache miss path: download (via PlayerCache) +
 // regex-scan for the signature timestamp.
-func (sc *StsCache) fetchAndExtract(ctx context.Context, playerCache *PlayerCache, playerURL string) (stsEntry, error) {
+func (sc *StsCache) fetchAndExtract(ctx context.Context, playerCache *PlayerCache, playerURL string) (string, error) {
 	player, err := playerCache.Fetch(ctx, playerURL)
 	if err != nil {
-		return stsEntry{}, fmt.Errorf("fetch player for STS: %w", err)
+		return "", fmt.Errorf("fetch player for STS: %w", err)
 	}
 	m := stsRegex.FindStringSubmatch(player.JS)
 	if m == nil {
-		return stsEntry{}, fmt.Errorf("signatureTimestamp not found in player script")
+		return "", fmt.Errorf("signatureTimestamp not found in player script")
 	}
-	return stsEntry{sts: m[1], body: player.SHA256}, nil
+	return m[1], nil
 }
 
 // InvalidateKey drops the cached STS for a single player, and sees to it that

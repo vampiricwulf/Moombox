@@ -28,13 +28,15 @@ var (
 // knows the script worker as the YouTube helper.
 var ErrSolverUnavailable = errors.New("the YouTube helper is not available")
 
-// ErrPlayerJSStale signals that no way leads to an answer (WorkerSolver):
+// ErrNoSolverAnswers signals that no way leads to an answer (WorkerSolver):
 // neither the port of ejs nor ejs itself can solve the challenge with the
 // player's main script or its tv script, and YouTube has no newer one. The
 // usual case is a player that YouTube has just changed and that ejs does not
-// handle yet. The download worker reads it as a failure every format of the
-// player shares, too, not as one format's.
-var ErrPlayerJSStale = errors.New("cipher: player JS is stale or unsupported")
+// handle yet. But where memory is short, the worker can also end over each of
+// the ways, so the text does not say that the player is at fault. The download
+// worker reads it as a failure every format of the player shares, too, not as
+// one format's.
+var ErrNoSolverAnswers = errors.New("cipher: no solver has an answer for YouTube's player")
 
 // ErrNUnsolved signals a stream URL that carries an n challenge without a valid
 // answer: the solver failed, or answered with something that is not an answer
