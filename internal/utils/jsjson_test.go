@@ -125,6 +125,18 @@ func TestJSLiteralToJSONBangPrefix(t *testing.T) {
 	}
 }
 
+// TestJSLiteralToJSONLeavesTextAlone: a string comes out as it is, whatever it looks like.
+// yt-dlp turns each of these into JSON first, all over the text, strings included. Nobody
+// would notice: YouTube would only refuse the tokens of a challenge that has changed.
+//
+// Mutants: any one of yt-dlp's replacements.
+func TestJSLiteralToJSONLeavesTextAlone(t *testing.T) {
+	const text = `["Array(1)","new Map([[1,2]])","new Date('x')","new Foo(bar)","parseInt(' 12 ')","(function(a){return a})('x')"]`
+	if got, err := JSLiteralToJSON(text); err != nil || got != text {
+		t.Errorf("JSLiteralToJSON gives\n%s, %v, want\n%s", got, err, text)
+	}
+}
+
 // TestWhatIsNoPlainLiteral: a string or a comment that never closes is an error, and so is
 // a template string that computes something. Python makes something of them that is no JSON,
 // or that says something else.
