@@ -387,6 +387,8 @@ func TestATimestampDoesNotOutliveItsBody(t *testing.T) {
 	t.Run("Recheck was faster", func(t *testing.T) {
 		yt := serveScripts(t, old)
 		s := newRawPlayers(t)
+		var heard []string
+		s.OnScriptChanged(func(_, sha256 string) { heard = append(heard, sha256) })
 		wantBody(t, s, bodyID, VariantMain, old)
 		synctest.Test(t, func(t *testing.T) {
 			arrive := underWay(t, yt, getSts(s))
@@ -405,6 +407,9 @@ func TestATimestampDoesNotOutliveItsBody(t *testing.T) {
 			}
 			arrive()
 			wantTimestamp(t, s, "20002")
+			if want := []string{old.SHA256, now.SHA256}; !slices.Equal(heard, want) {
+				t.Errorf("the solver has heard of %q, want %q: the old one that comes late is no news", heard, want)
+			}
 		})
 	})
 

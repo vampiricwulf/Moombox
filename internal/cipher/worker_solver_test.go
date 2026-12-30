@@ -204,6 +204,39 @@ func TestEjsIsRefusedInThePortsPlace(t *testing.T) {
 	})
 }
 
+// Without a folder, a player that is lost while ejs prepares it has to be prepared by the
+// port again. That one is done later than ejs, and must not take its place.
+func TestThePortDoesNotUndoWhatEjsDid(t *testing.T) {
+	inSolverBubble(t, func(t *testing.T) {
+		const odd = "anOddChallenge16"
+		w := newSolverWorld("", &solverSpecs{})
+		w.wantN(t, "at first", "port main#1")
+		w.failing(func(n solverNote) error {
+			switch {
+			case n.challenge == odd && n.what != "ejs main#1" && n.doing == "solve":
+				return wire.NewError(wire.KindScript, "no solutions")
+			case n.doing == "prepare" && n.what == "ejs main#1":
+				time.Sleep(10 * time.Second)
+			case n.doing == "prepare":
+				time.Sleep(2 * time.Second)
+			}
+			return nil
+		})
+		askOdd := func() {
+			if got, err := w.solver.N(t.Context(), solverPlayerID, odd); err != nil || got != odd+" by ejs main#1" {
+				t.Errorf("the odd challenge gives %q, %v, want the answer of ejs main#1", got, err)
+			}
+		}
+		done := solverGo(t, askOdd)
+		time.Sleep(11 * time.Second) // the port needs 2 for tv, and then it is ejs's turn
+		w.workerEnds()
+		w.wantN(t, "while ejs prepares", "ejs main#1")
+		<-done
+		askOdd()
+		w.wantDid(t, "in the end", "prepare", "port main#1", "port tv#1", "ejs main#1", "port main#1")
+	})
+}
+
 func TestAPlayerNobodySolves(t *testing.T) {
 	inSolverWorld(t, func(t *testing.T, w *solverWorld) {
 		w.failing(func(n solverNote) error {

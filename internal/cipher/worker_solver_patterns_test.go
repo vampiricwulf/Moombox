@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/jshost"
+	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
 )
 
 // inPatternWorld runs a test in a bubble with patterns that are kept where Moombox keeps
@@ -97,11 +98,19 @@ func TestAPatternThatCannotBeLearned(t *testing.T) {
 				t.Errorf("the log says %q, want nothing", lines)
 			}
 			w.wantPattern(t, "after four signatures", solverSigB, false)
+
+			// A new script may do better.
+			w.failing(nil)
+			w.youTubeChanges(VariantMain)
+			w.somebodyFetches()
+			w.wantSig(t, "with a new script", solverSigA)
+			w.wantPattern(t, "with a new script", solverSigB, true)
 		})
 	}
 }
 
-// A caller that leaves says nothing about the pattern: the next signature tries again.
+// A caller that leaves says nothing about the pattern, nor does a worker that is not there
+// or does not have the player any more: the next signature tries again.
 func TestAPatternThatWasNotDecided(t *testing.T) {
 	inPatternWorld(t, func(t *testing.T, w *solverWorld) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -117,6 +126,15 @@ func TestAPatternThatWasNotDecided(t *testing.T) {
 			t.Errorf("Sig = %q, %v, want the answer that was there already", got, err)
 		}
 		w.wantPattern(t, "after a caller that left", solverSigB, false)
+		for _, undecided := range []error{errSolverNoWorker, wire.NewError(wire.KindNotLoaded, "the player is not loaded")} {
+			w.failing(func(n solverNote) error {
+				if n.doing == "probe" {
+					return undecided
+				}
+				return nil
+			})
+			w.wantSig(t, "while the pattern cannot be learned", solverSigA)
+		}
 		w.failing(nil)
 		w.wantSig(t, "from the next caller", solverSigA)
 		w.wantPattern(t, "after the next caller", solverSigB, true)

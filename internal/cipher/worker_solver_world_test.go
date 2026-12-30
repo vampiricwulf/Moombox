@@ -65,7 +65,7 @@ type solverWorld struct {
 type solverNote struct {
 	// fetch and recheck are for YouTube; prepare, load and solve for the worker. A miss
 	// is a solve with a player that is not loaded, a probe one with the synthetic
-	// signature. A solve is sent before it is one of them.
+	// signature. A solve is sent before it is one of them, and heard afterwards.
 	doing     string
 	what      string
 	challenge string
@@ -672,6 +672,7 @@ func (w *solverWorld) SolvePlayer(ctx context.Context, name string, sigs, ns []s
 		}
 		return nil
 	})
+	_ = w.note("heard", "", strings.Join(append(sigs, ns...), " "))
 	if err != nil {
 		return wire.SolveOut{}, err
 	}
