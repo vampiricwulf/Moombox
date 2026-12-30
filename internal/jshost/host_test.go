@@ -1393,6 +1393,11 @@ func TestTheRealWorker(t *testing.T) {
 			t.Errorf("prepared by %s the player gives %v, %v, want %v", by, got, err, want)
 		}
 	}
+	if runtime.GOOS == "linux" { // which ends the largest process when memory runs out
+		if score, err := os.ReadFile(fmt.Sprintf("/proc/%d/oom_score_adj", s.left()[0])); string(score) != "1000\n" {
+			t.Errorf("the worker's oom_score_adj is %q, %v, want 1000, so that it goes before Moombox", score, err)
+		}
+	}
 	if raceEnabled {
 		return // the page is too slow there
 	}

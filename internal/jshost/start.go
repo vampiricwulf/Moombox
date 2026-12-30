@@ -67,6 +67,9 @@ func (o Options) start(stderr io.Writer) (*process, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	if err := goesFirst(cmd.Process.Pid); err != nil {
+		o.Logger.Debug("[YouTubeHelper] if memory runs out, the system may end Moombox and not the script worker", "err", err)
+	}
 	return &process{
 		Stdin:  stdin,
 		Stdout: stdout,
