@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"io"
 	"maps"
 	"math"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
@@ -101,6 +103,42 @@ func TestTheFiguresOfAPhase(t *testing.T) {
 	}
 	if got != want {
 		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+// A look that fails is no sample, whatever it has seen: somebody is missing in it, or
+// somebody's memory. It is tried again, because a process may just have been ending. After
+// a second of that too much is missing, and nothing that comes later makes up for it.
+//
+// Mutants: the error of a look ignored; the second forgotten when looks work again.
+func TestLooksThatAreRefused(t *testing.T) {
+	program, helper := member{id: 7, name: "moombox", memory: 20}, member{id: 8, name: "moombox", memory: 30}
+	for _, c := range []struct {
+		name  string
+		fail  int // so many looks, after the first
+		blind bool
+	}{
+		{"for a moment", samplesPerSecond - 1, false},
+		{"for a second", samplesPerSecond, true},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			looks := 0
+			w := watch(program.id, func() ([]member, error) {
+				if looks++; 1 < looks && looks <= 1+c.fail {
+					return []member{program}, errors.New("refused")
+				}
+				return []member{program, helper}, nil
+			})
+			defer w.stop()
+			time.Sleep(3 * time.Second)
+			samples, err := w.take()
+			if (err != nil) != c.blind {
+				t.Errorf("%s: the error is %v", c.name, err)
+			}
+			if len(samples) == 0 || slices.ContainsFunc(samples, func(s sample) bool { return s.helpers != 1 }) {
+				t.Errorf("%s: got the samples %+v, want only those with the helper", c.name, samples)
+			}
+		})
 	}
 }
 
@@ -466,6 +504,14 @@ func TestThePlayerAlone(t *testing.T) {
 	if _, err := os.Stat(r.folder); err != nil {
 		t.Errorf("the folder was not kept: %v", err)
 	}
+}
+
+// A worker that fails is not merely one that nobody has measured.
+func TestAPlayerThatIsNone(t *testing.T) {
+	a := newAudience(t, "")
+	r := reportOn(t, t.Context(), "-player", "main_test.go")
+	r.has(t, "Went wrong\n\na player from a cold start: the script worker refuses player.prepare (script)")
+	a.wantNobody(t)
 }
 
 // The folder is deleted in the end, so it must not be somebody's.
