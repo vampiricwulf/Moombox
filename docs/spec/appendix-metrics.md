@@ -97,7 +97,6 @@ Source lines exclude `_test.go` files; the test-file count is listed separately.
 | treeguard/ | ~200 | 1 | 1 | Test-only: every tested package's `TestMain` runs through `Run`, which fails a run that leaves files in the package directory |
 | keepawake/ | ~180 | 3 | 2 | Asks Windows not to sleep on its idle timer while a capture or mux is running (`downloader.keep_awake`); a no-op on Linux. |
 | notifications/notificationtest/ | ~180 | 1 | 2 | Shared fakes for the notification manager's tests |
-| goja/ | ~170 | 2 | 3 | Test-only: runs the dashboard's modules in Go tests |
 | httpx/httpxtest/ | ~160 | 2 | 2 | Test-only: an http.Client that serves a handler in the test's own process, so a request can run inside a `testing/synctest` bubble (the updater's stall tests, the engine's idle-deadline and ceiling tests) |
 | jobverbs/ | ~120 | 1 | 1 | One status predicate per job verb (Cancel, Resume, Reinitialize, Mux, Delete, Watched, Trim, chapter import) — called by the REST routes, the TUI and the worker; imports only `database` |
 | ffmpegtest/ | ~100 | 1 | 0 | Test-only: the stand-in FFmpeg of the trim tests in `worker` and `web/routes` and of the worker tests that hold a mux open — the test binary run again as the encoder (`RunIfStandIn` first in `TestMain`), so the tests that stop a running trim run on Windows too |
@@ -105,13 +104,14 @@ Source lines exclude `_test.go` files; the test-file count is listed separately.
 | stats/ | ~80 | 1 | 2 | Figures shared by the Web Stats tab and the TUI's E T overlay — job aggregates, disk reading |
 | webtest/ | ~70 | 1 | 2 | Shared goja harness for evaluating shipped Web UI JS (`settings.js`) from Go tests |
 | sqliteuri/ | ~30 | 1 | 2 | The `file:` URI every SQLite open goes through — the job database and the browsers' cookie databases |
+| goja/ | ~20 | 1 | 2 | Test-only: runs the dashboard's modules in Go tests |
 
 ### Totals
 
-- **cmd/:** ~15,630 lines across 49 source files (48 in `cmd/moombox` — entry/launcher/adapters/wiring — plus the sign tool), plus 150 test files (~25,400 lines)
-- **internal/ packages:** ~208,140 lines across 528 source files in 46 packages
-- **Test code:** ~337,660 lines across 1,283 test files under `internal/` (`internal/docs`'s 5 included)
-- **tools/:** ~2,830 lines across 18 source files, plus 11 test files (~2,960 lines): `jspage-compile` (makes the files in `internal/jsassets`), `live-tests` (the live test runner's helper), `session-report` (measures a session of the finished program)
+- **cmd/:** ~15,690 lines across 49 source files (48 in `cmd/moombox` — entry/launcher/adapters/wiring — plus the sign tool), plus 152 test files (~25,630 lines)
+- **internal/ packages:** ~207,990 lines across 527 source files in 46 packages
+- **Test code:** ~337,410 lines across 1,282 test files under `internal/` (`internal/docs`'s 5 included)
+- **tools/:** ~2,820 lines across 18 source files, plus 11 test files (~2,940 lines): `jspage-compile` (makes the files in `internal/jsassets`), `live-tests` (the live test runner's helper), `session-report` (measures a session of the finished program)
 - **Frontend:** ~29,350 lines across 29 files (~1,250 KB) — `app.js`, `boot-theme.js`, `favicon.svg`, `index.html`, `login.html`, `login.js`, `moombox.css`, plus 22 ES modules under `web/public/modules/` (`chapter-import.js`, `chat-timeline.js`, `cookie-setup-session.js`, `files.js`, `filter-bar.js`, `filter-engine.js`, `filter-parser.js`, `imports.js`, `job-details.js`, `log-panel.js`, `logout.js`, `nico-geometry.js`, `nico-lanes.js`, `nico-scheduler.js`, `player.js`, `segments.js`, `settings.js`, `setup.js`, `stats.js`, `trimmer.js`, `update-indicator.js`, `utils.js`)
 
 ## Entry Points

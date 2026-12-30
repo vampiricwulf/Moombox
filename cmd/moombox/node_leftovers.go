@@ -25,7 +25,7 @@ func removeNodeLeftovers(userCacheDir string, playersInTemp bool, logger interfa
 	Warn(msg string, args ...any)
 	Error(msg string, args ...any)
 }) {
-	if userCacheDir != "" { // the path would else begin in the working directory
+	if userCacheDir != "" { // the path would otherwise begin in the working directory
 		// Only this folder: beside it are the players and, on Windows, the lock of the
 		// running Moombox.
 		node := filepath.Join(userCacheDir, "Moombox", "sidecar")
