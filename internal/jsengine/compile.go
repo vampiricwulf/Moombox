@@ -14,7 +14,6 @@ import (
 type Strip int
 
 const (
-	KeepSource  Strip = 0 // nothing
 	StripSource Strip = 1 // the text of functions: toString does not show it
 	StripAll    Strip = 3 // also where in the text an error happened
 )
