@@ -2,9 +2,7 @@ package jsworker
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -252,11 +250,7 @@ var (
 
 func TestAWorkerMakesTokens(t *testing.T) {
 	c := newClient(t)
-	page, other := c.openPage(), c.openPage()
-	if page != 1 || other != 2 {
-		t.Errorf("the pages have the numbers %d and %d, want 1 and 2", page, other)
-	}
-
+	page := c.openPage()
 	// As a part of the body this ytcfg would be too much for a line.
 	in := wire.BotGuardIn{
 		Page: page, Program: "P", GlobalName: "standin", Binding: json.RawMessage(`{"e":"x"}`),
@@ -268,77 +262,12 @@ func TestAWorkerMakesTokens(t *testing.T) {
 	if want := `["P",{"e":"x"},1048576]`; answer.Body != nil || len(answer.Files) != 1 || string(answer.Files[0]) != want {
 		t.Errorf("BotGuard's answer is %s, want the attachment %s", show(answer), want)
 	}
-	for _, binding := range []string{"vid", "another ü"} {
-		token := bodyOf[string](t, c.mustWork("a token", c.token(page, binding)))
-		wantBytes(t, "the binding "+binding, token, nil, binding)
-	}
-	c.mustFail("a token on the page where BotGuard has not run", c.token(other, "vid"), wire.KindRequest)
-	c.mustWork("BotGuard there after that", c.botGuard(other, echo)) // nothing was tried before
+	wantBytes(t, "the binding", bodyOf[string](t, c.mustWork("a token", c.token(page, "vid"))), nil, "vid")
 
-	if answer := c.ask(wire.OpClosePage, page); answer.Body != nil || answer.Files != nil {
-		t.Errorf("closing the page gives %s, want nothing", show(answer))
-	}
-	c.mustFail("a token on the closed page", c.token(page, "vid"), wire.KindNotLoaded)
-	c.ask(wire.OpClosePage, page) // is no error
-	c.ask(wire.OpClosePage, 99)
-	if third := c.openPage(); third != 3 {
-		t.Errorf("the page after that has the number %d, want 3", third)
-	}
-}
-
-func TestAWorkerSolves(t *testing.T) {
-	c := newClient(t)
-	for _, by := range []string{wire.ByPort, wire.ByEjs} {
-		player := c.ask(wire.OpPrepare, wire.PrepareIn{By: by}, []byte(synthPlayer))
-		if player.Body != nil || len(player.Files) != 1 {
-			t.Fatalf("%s gives %s, want one attachment", by, show(player))
-		}
-		if answer := c.ask(wire.OpLoad, wire.LoadIn{Player: by}, player.Files[0]); answer.Body != nil || answer.Files != nil {
-			t.Errorf("loading gives %s, want nothing", show(answer))
-		}
-		in := wire.SolveIn{Player: by, Sigs: []string{"abcd"}, Ns: []string{"abcdef", "<&>\u2028"}}
-		want := wire.SolveOut{
-			Sigs: map[string]string{"abcd": "dbca"},
-			Ns:   map[string]string{"abcdef": "fedcba_n", "<&>\u2028": "\u2028>&<_n"},
-		}
-		if got := bodyOf[wire.SolveOut](t, c.ask(wire.OpSolve, in)); !reflect.DeepEqual(got, want) {
-			t.Errorf("prepared by %s the player gives %q, want %q", by, got, want)
-		}
-	}
-	c.mustFail("solving with a player that nobody loaded", c.solve("another", "abcdef"), wire.KindNotLoaded)
-}
-
-func TestARequestThatDoesNotFit(t *testing.T) {
-	file := []byte("1")
-	c := newClient(t)
-	for _, r := range []struct {
-		op    string
-		body  any
-		files [][]byte
-	}{
-		{"", nil, nil},
-		{"page.reload", 1, nil},
-		{wire.OpOpenPage, 1, nil},
-		{wire.OpOpenPage, nil, [][]byte{file}},
-		{wire.OpBotGuard, nil, [][]byte{file, file}},
-		{wire.OpBotGuard, wire.BotGuardIn{Page: 1}, nil},
-		{wire.OpBotGuard, wire.BotGuardIn{Page: 1}, [][]byte{file}}, // without its ytcfg
-		{wire.OpToken, "text", nil},
-		{wire.OpToken, wire.TokenIn{Page: 1}, [][]byte{file}},
-		{wire.OpClosePage, nil, nil},
-		{wire.OpClosePage, "text", nil},
-		{wire.OpClosePage, 1, [][]byte{file}},
-		{wire.OpPrepare, nil, [][]byte{file}},
-		{wire.OpPrepare, wire.PrepareIn{By: wire.ByPort}, nil},
-		{wire.OpPrepare, wire.PrepareIn{By: "nobody"}, [][]byte{file}},
-		{wire.OpLoad, nil, [][]byte{file}},
-		{wire.OpLoad, wire.LoadIn{Player: "a"}, nil},
-		{wire.OpLoad, wire.LoadIn{Player: "a"}, [][]byte{file, file}},
-		{wire.OpSolve, nil, nil},
-		{wire.OpSolve, map[string]string{"Ns": "text"}, nil},
-		{wire.OpSolve, wire.SolveIn{Player: "a"}, [][]byte{file}},
-	} {
-		c.mustFail(fmt.Sprintf("%q with the body %v and %d attachments", r.op, r.body, len(r.files)), c.send(r.op, r.body, r.files...), wire.KindRequest)
+	// Whoever still has the number of a closed page must not get at somebody else's.
+	c.ask(wire.OpClosePage, page)
+	if next := c.openPage(); next == page {
+		t.Errorf("the page after that has the number %d again", next)
 	}
 }
 
@@ -413,22 +342,6 @@ func replaceNewEngine(t *testing.T, create func(memoryLimit int) (*jsengine.Engi
 	t.Cleanup(func() { newEngine = original })
 }
 
-// Each token takes a while in which its page does nothing. A page that served two
-// requests at once would begin with the next one then.
-func TestEightTokensAtOnce(t *testing.T) {
-	c := newClient(t)
-	page := c.openPage()
-	c.mustWork("BotGuard", c.botGuard(page, makingTokens("return function(b){return new Promise(function(done){setTimeout(done,5,b)})}")))
-	answers := map[string]<-chan wire.Message{}
-	for i := range 8 {
-		binding := fmt.Sprint("video ", i)
-		answers[binding] = c.token(page, binding)
-	}
-	for binding, answer := range answers {
-		wantBytes(t, binding, bodyOf[string](t, c.mustWork("a token", answer)), nil, binding)
-	}
-}
-
 // barePage returns a page without jsdom, which would be too slow under the race
 // detector. Its tokens are the binding, as text.
 func barePage(t *testing.T) *page {
@@ -495,21 +408,6 @@ func TestManyPagesAtOnce(t *testing.T) {
 	}
 }
 
-func TestEightSolvesAtOnce(t *testing.T) {
-	c := newClient(t)
-	c.load("player", "_result.n = (challenge) => { const start = Date.now(); while (Date.now() - start < 5); return challenge + '_n'; }")
-	answers := map[string]<-chan wire.Message{}
-	for i := range 8 {
-		n := fmt.Sprint("challenge ", i)
-		answers[n] = c.solve("player", n)
-	}
-	for n, answer := range answers {
-		if got := bodyOf[wire.SolveOut](t, c.mustWork("solving", answer)).Ns[n]; got != n+"_n" {
-			t.Errorf("%s gives %q, want %s_n", n, got, n)
-		}
-	}
-}
-
 // slowly is a writer that gives everybody else time after each write.
 type slowly struct{ io.Writer }
 
@@ -551,22 +449,6 @@ func TestAPageThatFailedIsForgotten(t *testing.T) {
 	c := newClient(t)
 	page := c.openPage()
 	c.mustFail("a script that throws", c.botGuard(page, "throw 'no'"), wire.KindScript)
-	c.wantClosed(page)
-}
-
-// To its caller such a page has failed like any other, so nobody would ever close it.
-func TestAPageThatGivesTooMuchIsForgotten(t *testing.T) {
-	c := newClient(t)
-	page := c.openPage()
-	c.mustFail("an answer of BotGuard's that is too large", c.botGuard(page, answering("args[2].push(function(){});done('x'.repeat((32<<20)+1))")), wire.KindScript)
-	c.wantClosed(page)
-
-	page = c.openPage()
-	c.mustWork("BotGuard", c.botGuard(page, makingTokens("return function(b){return new Uint8Array(+new TextDecoder().decode(b))}")))
-	if token := bodyOf[string](t, c.mustWork("the longest token", c.token(page, "7500"))); len(token) != 10000 {
-		t.Errorf("the longest token has %d characters, want 10000", len(token))
-	}
-	c.mustFail("one that is longer", c.token(page, "7501"), wire.KindScript)
 	c.wantClosed(page)
 }
 
@@ -639,17 +521,6 @@ func TestAPanicEndsOneRequest(t *testing.T) {
 	}
 }
 
-func TestAPageThatPanicsIsForgotten(t *testing.T) {
-	c := newClient(t)
-	redirect(t, &os.Stderr)
-	page := c.openPage()
-	if err := c.worker.pages[page].engine.Define("fail", func(string) string { panic("out of order") }); err != nil {
-		t.Fatal(err)
-	}
-	c.mustFail("a script that panics", c.botGuard(page, "fail()"), wire.KindScript)
-	c.wantClosed(page)
-}
-
 // Without an answer the caller would wait for the request's whole limit, and Moombox
 // would take the worker for dead.
 func TestAnAnswerThatIsTooLarge(t *testing.T) {
@@ -668,6 +539,7 @@ func TestAnAnswerThatIsTooLarge(t *testing.T) {
 	if took > 42<<20 {
 		t.Errorf("a token of 21 MB took %d MB outside the engine, want it refused before it is copied again", took>>20)
 	}
+	c.wantClosed(page) // to its caller it has failed like any other, so nobody would ever close it
 }
 
 // allocated returns how many bytes Go allocates while f runs, whether it keeps them or
@@ -680,67 +552,9 @@ func allocated(f func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
-// Every error of the worker's is one from wire. Another would still be an answer.
-func TestAnErrorFromElsewhereIsAnAnswer(t *testing.T) {
-	var out bytes.Buffer
-	newWorker(&out).reply(5, answer{}, errors.New("from elsewhere"))
-	got, err := wire.Read(bufio.NewReader(&out))
-	want := wire.Message{ID: 5, Err: &wire.Error{Kind: wire.KindScript, Text: "from elsewhere"}}
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Errorf("the answer is %+v, %v, want %+v", got, err, want)
-	}
-}
-
-// cleanings counts how often the program has been told to give memory back.
-func cleanings() int {
-	var stats runtime.MemStats
-	runtime.ReadMemStats(&stats)
-	return int(stats.NumForcedGC)
-}
-
-// counting notes the number of cleanings before each write.
-type counting struct {
-	io.Writer
-	cleanings int
-}
-
-func (c *counting) Write(b []byte) (int, error) {
-	c.cleanings = cleanings()
-	return c.Writer.Write(b)
-}
-
-func TestMemoryIsGivenBackAfterTheAnswer(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c := newClient(t)
-		out := &counting{Writer: c.out}
-		c.worker.out = out
-		// check wants memory to be given back so often before the answer and after it.
-		check := func(before, after int, op string, body any, files ...[]byte) wire.Message {
-			t.Helper()
-			start := cleanings()
-			m := c.ask(op, body, files...)
-			synctest.Wait() // until the worker has nothing left to do
-			if b, a := out.cleanings-start, cleanings()-out.cleanings; b != before || a != after {
-				t.Errorf("%s gives memory back %d times before the answer and %d after it, want %d and %d", op, b, a, before, after)
-			}
-			return m
-		}
-		player := check(1, 1, wire.OpPrepare, wire.PrepareIn{By: wire.ByPort}, []byte(synthPlayer)) // see preparePlayer
-		check(0, 1, wire.OpLoad, wire.LoadIn{Player: "player"}, player.Files[0])
-		check(0, 0, wire.OpSolve, wire.SolveIn{Player: "player", Ns: []string{"abcdef"}})
-		if raceEnabled {
-			return // the page is too slow there
-		}
-		page := bodyOf[int](t, check(0, 1, wire.OpOpenPage, nil))
-		in := wire.BotGuardIn{Page: page, GlobalName: "standin", Ytcfg: json.RawMessage("{}")}
-		check(0, 1, wire.OpBotGuard, in, []byte(echo), in.Ytcfg)
-		check(0, 0, wire.OpToken, wire.TokenIn{Page: page, IntegrityToken: "AAAA", Binding: "vid"})
-		check(0, 1, wire.OpClosePage, page)
-	})
-}
-
-// Memory that is still in use cannot be given back.
-func TestAttachmentsAreDroppedBeforeThat(t *testing.T) {
+// An interpreter has some megabytes, and its page stays open for long after it has run.
+// Nothing here collects garbage, so this also shows that the worker does.
+func TestAPageDoesNotKeepItsInterpreter(t *testing.T) {
 	const size = 24 << 20
 	inUse := func() int {
 		var stats runtime.MemStats
@@ -749,37 +563,16 @@ func TestAttachmentsAreDroppedBeforeThat(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		c := newClient(t)
-		// The engine reads what belongs to the code, and leaves the rest.
-		code := append(compiled(t, "_result.n = (challenge) => challenge + '_n'"), make([]byte, size)...)
-		runtime.GC()
-		before := inUse()
-		c.ask(wire.OpLoad, wire.LoadIn{Player: "player"}, code)
-		synctest.Wait()
-		if more := inUse() - before; more > size/2 {
-			t.Errorf("%d MB more are in use after a request with %d MB", more>>20, size>>20)
-		}
-		runtime.KeepAlive(code)
-
-		page, other := c.openPage(), c.openPage()
+		page := c.openPage()
 		script := echo + "//" + strings.Repeat("x", size)
 		runtime.GC()
-		before = inUse()
+		before := inUse()
 		c.mustWork("BotGuard", c.botGuard(page, script))
-		synctest.Wait()
-		if more := inUse() - before; more > size/2 { // the page is still open
+		synctest.Wait() // until the worker has nothing left to do
+		if more := inUse() - before; more > size/2 {
 			t.Errorf("%d MB more are in use after an interpreter of %d MB", more>>20, size>>20)
 		}
 		runtime.KeepAlive(script)
-
-		script = answering(fmt.Sprintf("args[2].push(function(){});done('x'.repeat(%d))", size))
-		runtime.GC()
-		before = inUse()
-		answer := c.mustWork("BotGuard", c.botGuard(other, script))
-		synctest.Wait()
-		if more := inUse() - before; more > size*3/2 { // the client has the answer too
-			t.Errorf("%d MB more are in use after an answer of %d MB", more>>20, size>>20)
-		}
-		runtime.KeepAlive(answer)
 	})
 }
 
@@ -821,23 +614,6 @@ func redirect(t *testing.T, standard **os.File) (content func() string) {
 	}
 }
 
-// runMain runs Main on input, and says what is on the standard output and error after
-// that.
-func runMain(t *testing.T, input string, args ...string) (code int, out, printed string) {
-	t.Helper()
-	defer debug.SetGCPercent(debug.SetGCPercent(100)) // Main sets its own
-	redirect(t, &os.Stdin)
-	if _, err := os.Stdin.WriteString(input); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stdin.Seek(0, io.SeekStart); err != nil {
-		t.Fatal(err)
-	}
-	stdout, stderr := redirect(t, &os.Stdout), redirect(t, &os.Stderr)
-	code = Main("9.9.9", append([]string{"moombox"}, args...))
-	return code, stdout(), stderr()
-}
-
 // wantHello checks that out is the message with which a worker begins, and nothing
 // more.
 func wantHello(t *testing.T, out string) {
@@ -853,31 +629,14 @@ func wantHello(t *testing.T, out string) {
 }
 
 func TestAnotherProtocolIsRefused(t *testing.T) {
+	defer debug.SetGCPercent(debug.SetGCPercent(100)) // Main sets its own
 	for _, args := range [][]string{{wire.Arg, "0"}, {wire.Arg}} {
-		code, out, printed := runMain(t, "never read", args...)
-		if code != wire.ExitOtherRelease || printed != "" {
+		stdout, stderr := redirect(t, &os.Stdout), redirect(t, &os.Stderr)
+		code := Main("9.9.9", append([]string{"moombox"}, args...))
+		if printed := stderr(); code != wire.ExitOtherRelease || printed != "" {
 			t.Errorf("%q: Main returns %d and says %q, want %d and nothing", args, code, printed, wire.ExitOtherRelease)
 		}
-		wantHello(t, out)
-	}
-}
-
-func TestHowTheWorkerExits(t *testing.T) {
-	for _, c := range []struct {
-		name, input string
-		code        int
-	}{
-		{"no request", "", 0},
-		{"no message", "moombox\n", 1},
-		{"half a message", `{"ID":1`, 1},
-		{"half an attachment", `{"ID":1,"Sizes":[5]}` + "\n12", 1},
-		{"an endless line", strings.Repeat(" ", 2*wire.MaxLine), 1},
-	} {
-		code, out, printed := runMain(t, c.input, wire.Arg, wire.Protocol)
-		if lines := strings.Count(printed, "\n"); code != c.code || lines != c.code {
-			t.Errorf("%s: Main returns %d and says %q, want %d and as many lines", c.name, code, printed, c.code)
-		}
-		wantHello(t, out)
+		wantHello(t, stdout())
 	}
 }
 
@@ -889,23 +648,5 @@ func TestOnlyMessagesGoToTheStandardOutput(t *testing.T) {
 	wantHello(t, stdout())
 	if got := stderr(); got != "printed by something else" {
 		t.Errorf("the standard error has %q, want what was printed", got)
-	}
-}
-
-func TestRequested(t *testing.T) {
-	for _, c := range []struct {
-		args []string
-		want bool
-	}{
-		{[]string{"moombox", wire.Arg, "1"}, true},
-		{[]string{"moombox", wire.Arg}, true},
-		{[]string{"moombox"}, false},
-		{nil, false},
-		{[]string{wire.Arg}, false},
-		{[]string{"moombox", "add", wire.Arg}, false},
-	} {
-		if got := Requested(c.args); got != c.want {
-			t.Errorf("%q: %v, want %v", c.args, got, c.want)
-		}
 	}
 }

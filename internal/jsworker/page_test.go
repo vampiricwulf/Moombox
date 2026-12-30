@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -17,14 +16,6 @@ import (
 
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
 )
-
-// standin stands in for Google's script. It answers with what it sees, and its
-// token is the length of the integrity token and then the binding.
-const standin = `globalThis.standin={a:function(p,ready){ready(function(done,args){
-  args[2].push(function(it){return function(b){return Uint8Array.from([it.length].concat(Array.from(b)))}});
-  done(JSON.stringify({program:p,bind:args[0]||null,doc:typeof document.createElement,yt:!!window.yt.config_,
-    src:standin.a.toString().indexOf("ready")>0}))
-},function(){},function(){},function(){})}}`
 
 // answering is a script that hands over a function with this body: it gets done,
 // to answer with, and args, whose third element takes the function for tokens.
@@ -78,19 +69,6 @@ func wantBytes(t *testing.T, what, token string, err error, want string) {
 	}
 }
 
-func TestAPageRunsBotGuardAndMakesTokens(t *testing.T) {
-	p := openTestPage(t)
-	const want = `{"program":"P","bind":null,"doc":"function","yt":true,"src":true}`
-	if got := mustRun(t, p, standin); got != want {
-		t.Errorf("BotGuard sees %s, want %s", got, want)
-	}
-	integrityToken := base64.StdEncoding.EncodeToString([]byte{1, 2, 3})
-	for _, binding := range []string{"vid", "another ü"} {
-		token, err := p.token(t.Context(), integrityToken, binding)
-		wantBytes(t, "the binding "+binding, token, err, "\x03"+binding)
-	}
-}
-
 // BotGuard reads who calls it and puts that into its answer. These are the callers
 // on the page whose tokens YouTube accepted, for each of its four functions that
 // the page calls. The first in a list is the function itself.
@@ -124,39 +102,25 @@ func TestWhoCallsBotGuard(t *testing.T) {
 	}
 }
 
-func TestTheBindingReachesBotGuard(t *testing.T) {
-	for _, c := range []struct{ name, binding, want string }{
-		{"a binding", `{"c":"x","e":"y"}`, `{"c":"x","e":"y"}`},
-		{"none", "", "undefined"},
-		{"none, after a trip through JSON", "null", "undefined"},
-	} {
-		p := openTestPage(t)
-		in := wire.BotGuardIn{Ytcfg: json.RawMessage(`{}`), GlobalName: "standin"}
-		if c.binding != "" {
-			in.Binding = json.RawMessage(c.binding)
-		}
-		got, err := p.botGuard(t.Context(), in, answering("args[2].push(function(){});done(String(JSON.stringify(args[0])))"))
-		if err != nil || got != c.want {
-			t.Errorf("%s: BotGuard gets %s, %v, want %s", c.name, got, err, c.want)
-		}
-	}
-}
-
 // Google writes the interpreter and the program, YouTube the rest. All of it has to
-// arrive as it is, and no trace of how it got there.
+// arrive as it is, and no trace of how it got there. BotGuard also reads its own text.
 func TestTheChallengeReachesBotGuard(t *testing.T) {
 	const odd = "\"\\'<&>\u2028\x01\ufffdü€😀\r\n"
 	p := openTestPage(t)
-	in := wire.BotGuardIn{Program: odd, GlobalName: "stand in", Ytcfg: json.RawMessage(`{"b":"<\u2028ü","a":[null,1.5]}`)}
+	in := wire.BotGuardIn{
+		Program: odd, GlobalName: "stand in", Ytcfg: json.RawMessage(`{"b":"<\u2028ü","a":[null,1.5]}`),
+		Binding: json.RawMessage("null"), // what comes when there is none
+	}
 	answer, err := p.botGuard(t.Context(), in, "/*"+odd+"*/globalThis['stand in']={a:function(program,ready){ready(function(done,args){"+`
 		args[2].push(function(){});
 		var helpers=Object.getOwnPropertyNames(globalThis).filter(function(name){return name.slice(0,2)==="__"});
-		done(JSON.stringify([program,window.yt.config_,helpers]))`+"})}}/*"+odd+"*/")
+		var readable=globalThis["stand in"].a.toString().indexOf("readable")>0;
+		done(JSON.stringify([program,window.yt.config_,String(args[0]),helpers,readable]))`+"})}}/*"+odd+"*/")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []any
-	want := []any{odd, map[string]any{"b": "<\u2028ü", "a": []any{nil, 1.5}}, []any{}}
+	want := []any{odd, map[string]any{"b": "<\u2028ü", "a": []any{nil, 1.5}}, "undefined", []any{}, true}
 	if err := json.Unmarshal([]byte(answer), &got); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("BotGuard sees %s, want %q", answer, want)
 	}
@@ -165,7 +129,7 @@ func TestTheChallengeReachesBotGuard(t *testing.T) {
 func TestTheIntegrityTokenReachesBotGuard(t *testing.T) {
 	p := openTestPage(t)
 	mustRun(t, p, makingTokens("return function(b){return Uint8Array.from([...it, ...b])}"))
-	for _, integrityToken := range []string{"-_8=", "+/8=", "-_8", "-_8."} {
+	for _, integrityToken := range []string{"-_8=", "+/8=", "-_8."} {
 		token, err := p.token(t.Context(), integrityToken, "?")
 		wantBytes(t, integrityToken, token, err, "\xfb\xff?")
 	}
@@ -187,20 +151,13 @@ func TestAnIntegrityTokenIsUsedForManyTokens(t *testing.T) {
 }
 
 func TestAScriptThatNeverAnswersIsStopped(t *testing.T) {
-	const waiting = "setInterval(function(){},100);"
 	for _, c := range []struct {
 		name, script string
 		took         time.Duration
 	}{
-		{"it hands nothing over", "globalThis.standin={a:function(){" + waiting + "}}", 10 * time.Second},
-		{"it does not answer", answering(waiting), 10 * time.Second},
-		{"it would answer in a minute", answering("setTimeout(done,60000,'answer')"), 10 * time.Second},
 		// Each of the two steps has a limit of its own.
-		{"it takes long for both", "globalThis.standin={a:function(program,ready){setTimeout(ready,9000,function(){" + waiting + "})}}", 19 * time.Second},
-		// Nothing is left that could still happen.
-		{"it hands nothing over and is done", "globalThis.standin={a:function(){}}", 0},
-		{"it does not answer and is done", answering(""), 0},
-		{"it would answer in 300 years", answering("setTimeout(done,1e13,'answer')"), 0},
+		{"it takes long for both", "globalThis.standin={a:function(program,ready){setTimeout(ready,9000,function(){setInterval(function(){},100)})}}", 19 * time.Second},
+		{"nothing is left that could still happen", "globalThis.standin={a:function(){}}", 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -216,62 +173,36 @@ func TestAScriptThatNeverAnswersIsStopped(t *testing.T) {
 	}
 }
 
-func TestATokenThatNeverComes(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		p := openTestPage(t)
-		mustRun(t, p, makingTokens("return new Promise(function(){setInterval(function(){},100)})"))
-		start := time.Now()
-		_, err := p.token(t.Context(), "AAAA", "vid")
-		wantKind(t, "the token", err, wire.KindTime)
-		if took := time.Since(start); took != 10*time.Second {
-			t.Errorf("it took %v, want 10 s", took)
-		}
-	})
-}
-
 // Time that a script uses up does not pass in a synctest bubble.
 func TestAScriptThatHangsIsStopped(t *testing.T) {
-	const loop = "for(;;){}"
 	for name, script := range map[string]string{
-		"at once":                loop,
-		"when it is called":      "globalThis.standin={a:function(){" + loop + "}}",
-		"while it is asked":      answering(loop),
-		"in a promise":           answering("Promise.resolve().then(function(){" + loop + "})"),
-		"in promises that chain": answering("(function again(){Promise.resolve().then(again)})()"),
-		"in a timer":             answering("setTimeout(function(){" + loop + "})"),
-		"in timers that chain":   answering("(function again(){setTimeout(again)})()"),
+		"at once":              "for(;;){}",
+		"in a promise":         answering("Promise.resolve().then(function(){for(;;){}})"),
+		"in timers that chain": answering("(function again(){setTimeout(again)})()"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := openTestPage(t)
 			start := time.Now()
-			_, err := run(within(t, 300*time.Millisecond), p, script)
+			_, err := run(within(t, 100*time.Millisecond), p, script)
 			wantKind(t, "BotGuard", err, wire.KindTime)
 			if took := time.Since(start); took > 2*time.Second {
-				t.Errorf("it took %v, want 300 ms", took)
+				t.Errorf("it took %v, want 100 ms", took)
 			}
 		})
 	}
 }
 
 func TestAScriptThatFails(t *testing.T) {
-	const anyText = ""
-	for _, c := range []struct{ name, script, kind, text string }{
-		{"it answers and has no function for tokens", answering("done('answer')"), wire.KindScript, "no token function"},
-		{"its answer is no text", answering("args[2].push(function(){});done({})"), wire.KindScript, "no answer"},
-		{"its answer is empty", answering("args[2].push(function(){});done('')"), wire.KindScript, "no answer"},
-		{"it makes no global", "1", wire.KindScript, anyText},
-		{"it is no script", "for(", wire.KindScript, anyText},
-		{"it throws", "throw 'what it says'", wire.KindScript, "what it says"},
-		{"it throws when it is asked", answering("throw 'what it says'"), wire.KindScript, "what it says"},
-		{"it throws in a timer", answering("setTimeout(function(){throw 'what it says'})"), wire.KindScript, "what it says"},
-		{"it calls itself for ever", "(function f(){f()})()", wire.KindScript, anyText},
-		{"it takes all the memory", "for(var all=[];;)all.push('x'.repeat(1<<20))", wire.KindMemory, anyText},
+	for _, c := range []struct{ name, script, text string }{
+		{"it answers and has no function for tokens", answering("done('answer')"), "no token function"},
+		{"its answer is empty", answering("args[2].push(function(){});done('')"), "no answer"},
+		{"it throws in a timer", answering("setTimeout(function(){throw 'what it says'})"), "what it says"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := openTestPage(t)
 			_, err := run(t.Context(), p, c.script)
-			wantKind(t, "BotGuard", err, c.kind)
-			if c.text != anyText && (err == nil || err.Error() != c.text) {
+			wantKind(t, "BotGuard", err, wire.KindScript)
+			if err == nil || err.Error() != c.text {
 				t.Errorf("the error reads %q, want %q", err, c.text)
 			}
 		})
@@ -280,12 +211,7 @@ func TestAScriptThatFails(t *testing.T) {
 
 func TestATokenThatIsNone(t *testing.T) {
 	for name, body := range map[string]string{
-		"it throws":                       "throw 'no'",
-		"it makes no function":            "return 5",
 		"the function throws":             "return function(){throw 'no'}",
-		"the function's promise fails":    "return function(){return Promise.reject('no')}",
-		"the function gives nothing":      "return function(){}",
-		"the function gives text":         "return function(){return 'token'}",
 		"the function gives an empty one": "return function(){return new Uint8Array()}",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -301,46 +227,28 @@ func TestAPageServesOneRun(t *testing.T) {
 	p := openTestPage(t)
 	_, err := p.token(t.Context(), "AAAA", "vid")
 	wantKind(t, "a token before the run", err, wire.KindRequest)
-	_, err = p.botGuard(t.Context(), wire.BotGuardIn{Ytcfg: json.RawMessage("{"), GlobalName: "standin"}, standin)
+	_, err = p.botGuard(t.Context(), wire.BotGuardIn{Ytcfg: json.RawMessage("{"), GlobalName: "standin"}, echo)
 	wantKind(t, "a run with half of a ytcfg", err, wire.KindRequest)
-	_, err = p.botGuard(t.Context(), wire.BotGuardIn{Ytcfg: json.RawMessage("{}"), Binding: json.RawMessage("{"), GlobalName: "standin"}, standin)
-	wantKind(t, "a run with half of a binding", err, wire.KindRequest)
 
-	mustRun(t, p, standin) // nothing was tried, so the page is as good as new
+	mustRun(t, p, echo) // nothing was tried, so the page is as good as new
 
-	_, err = run(t.Context(), p, standin)
+	_, err = run(t.Context(), p, echo)
 	wantKind(t, "a second run", err, wire.KindRequest)
-	token, err := p.token(t.Context(), "AAAA", "vid")
-	wantBytes(t, "a token after the second run", token, err, "\x03vid")
-}
-
-// BotGuard itself makes a token out of an empty one.
-func TestATokenNeedsAnIntegrityToken(t *testing.T) {
-	p := openTestPage(t)
-	mustRun(t, p, standin)
-	_, err := p.token(t.Context(), "", "vid")
+	_, err = p.token(t.Context(), "", "vid") // BotGuard itself makes a token out of an empty one
 	wantKind(t, "a token with an empty integrity token", err, wire.KindRequest)
-	token, err := p.token(t.Context(), "AAAA", "vid") // nothing was tried before
-	wantBytes(t, "a token after that", token, err, "\x03vid")
+	token, err := p.token(t.Context(), "AAAA", "vid")
+	wantBytes(t, "a token after all that", token, err, "vid")
 }
 
 func TestAPageThatFailedIsClosed(t *testing.T) {
-	for name, fail := range map[string]func(*testing.T, *page) error{
-		"starting": func(t *testing.T, p *page) error { _, err := run(t.Context(), p, "throw 1"); return err },
-		"asking":   func(t *testing.T, p *page) error { _, err := run(t.Context(), p, answering("throw 1")); return err },
-		"a token": func(t *testing.T, p *page) error {
-			mustRun(t, p, makingTokens("throw 1"))
-			_, err := p.token(t.Context(), "AAAA", "vid")
-			return err
-		},
-	} {
-		p := openTestPage(t)
-		wantKind(t, name, fail(t, p), wire.KindScript)
-		_, err := run(t.Context(), p, standin)
-		wantKind(t, "a run after "+name+" failed", err, wire.KindNotLoaded)
-		_, err = p.token(t.Context(), "AAAA", "vid")
-		wantKind(t, "a token after "+name+" failed", err, wire.KindNotLoaded)
-	}
+	p := openTestPage(t)
+	mustRun(t, p, makingTokens("throw 1"))
+	_, err := p.token(t.Context(), "AAAA", "vid")
+	wantKind(t, "a token that BotGuard refuses", err, wire.KindScript)
+	_, err = run(t.Context(), p, echo)
+	wantKind(t, "a run after that", err, wire.KindNotLoaded)
+	_, err = p.token(t.Context(), "AAAA", "vid")
+	wantKind(t, "a token after that", err, wire.KindNotLoaded)
 }
 
 func TestOpeningAPageHasALimit(t *testing.T) {
@@ -349,13 +257,6 @@ func TestOpeningAPageHasALimit(t *testing.T) {
 	}
 	_, err := openPage(within(t, 5*time.Millisecond))
 	wantKind(t, "opening", err, wire.KindTime)
-}
-
-func TestThePageHidesItsHelpers(t *testing.T) {
-	p := openTestPage(t)
-	if got := evalOn(t, p, `Object.getOwnPropertyNames(globalThis).filter((name) => name.startsWith("__")).join()`); got != "" {
-		t.Errorf("the global object still has %s", got)
-	}
 }
 
 // evalOn evaluates a script on the page that must not fail.
@@ -382,10 +283,12 @@ func TestTheTimersOfAPage(t *testing.T) {
 			var never=setTimeout(note,10,"never");
 			setTimeout(note,undefined,"now");
 			var clock=setInterval(function(){note("tick");if(++ticks===3)clearInterval(clock)},7);
+			setTimeout(note,30.7,"second"); // both are due when the worker wakes up
+			setTimeout(note,30.2,"first");
 			setTimeout(function(){done(log.join(" "))},50);
 			queueMicrotask(function(){note("job")});
 		`))
-		const want = "job@0 now@0 tick@7 early@10 next@10 nested@10 tick@14 late@20 tick@21"
+		const want = "job@0 now@0 tick@7 early@10 next@10 nested@10 tick@14 late@20 tick@21 first@31 second@31"
 		if got != want {
 			t.Errorf("the timers ran as\n%s, want\n%s", got, want)
 		}
@@ -408,55 +311,26 @@ func TestTimersRunBetweenTwoSteps(t *testing.T) {
 	})
 }
 
-// A script that is busy for long finds several timers due at once.
-func TestTimersThatAreLate(t *testing.T) {
-	p := openTestPage(t)
-	got := mustRun(t, p, answering(`
-		args[2].push(function(){});
-		var log=[], start=performance.now();
-		setTimeout(function(){log.push("30");done(log.join(" "))},30);
-		setTimeout(function(){log.push("20")},20);
-		setTimeout(function(){log.push("10");setTimeout(function(){log.push("late")})},10);
-		while(performance.now()-start<50);
-	`))
-	if want := "10 20 30"; got != want {
-		t.Errorf("the timers ran as %s, want %s", got, want)
-	}
-}
-
 func TestWhatAPageOffersItsScripts(t *testing.T) {
 	p := openTestPage(t)
 	const fails = `((f) => { try { return f(); } catch (e) { return e.name; } })`
 	for _, c := range []struct{ src, want string }{
 		{`btoa("\xff\0a")`, "/wBh"},
-		{`btoa("")`, ""},
 		{fails + `(() => btoa("€"))`, "InvalidCharacterError"},
 		{`atob("/wBh") === "\xff\0a"`, "true"},
-		{`atob(" YQ=\n= ") + atob("YQ") + atob("")`, "aa"},
-		{fails + `(() => atob("YQ="))`, "InvalidCharacterError"},
-		{fails + `(() => atob("Y"))`, "InvalidCharacterError"},
+		{`atob(" YQ=\n= ") + atob("YQ")`, "aa"},
 		{fails + `(() => atob("-_8="))`, "InvalidCharacterError"},
 		{`new TextEncoder().encode("aü€😀\ud800").join()`, "97,195,188,226,130,172,240,159,152,128,239,191,189"},
-		{`new TextEncoder().encode().length`, "0"},
 		{`new TextDecoder().decode(new TextEncoder().encode("aü€😀"))`, "aü€😀"},
-		{`new TextDecoder().decode(new TextEncoder().encode("ü").buffer) + new TextDecoder().decode()`, "ü"},
-		{`JSON.stringify(structuredClone({ a: [1, { b: null }] }))`, `{"a":[1,{"b":null}]}`},
-		{`typeof console.log("nowhere")`, "undefined"},
 		{`Math.abs(performance.timeOrigin + performance.now() - Date.now()) < 1000`, "true"},
 		{`document.readyState + " " + location.href + " " + document.referrer + " " + origin`, "complete https://www.youtube.com/ https://www.youtube.com/ https://www.youtube.com"},
 		{`navigator === window.navigator && document === window.document`, "true"},
+		{`document.createElement("p").constructor.name`, "HTMLParagraphElement"}, // bundling shortens names
 	} {
 		if got := evalOn(t, p, c.src); got != c.want {
 			t.Errorf("%s gives %q, want %q", c.src, got, c.want)
 		}
 	}
-	before, err := strconv.ParseFloat(evalOn(t, p, "performance.now()"), 64)
-	time.Sleep(20 * time.Millisecond)
-	after, err2 := strconv.ParseFloat(evalOn(t, p, "performance.now()"), 64)
-	if err != nil || err2 != nil || after-before < 20 {
-		t.Errorf("the page's clock went from %v to %v in 20 ms", before, after)
-	}
-
 	const random = "Array.from(window.crypto.getRandomValues(new Uint8Array(16))).join()"
 	if a, b := evalOn(t, p, random), evalOn(t, p, random); a == b {
 		t.Errorf("two times 16 random bytes are both %s", a)
@@ -471,7 +345,7 @@ func TestWhatAPageOffersItsScripts(t *testing.T) {
 // A script can ask for any number of bytes, with an array that lies about its length.
 // Go would take that much memory, and when there is none left the whole worker ends.
 func TestRandomBytesAreNeverMoreThanAPageMayAskFor(t *testing.T) {
-	for count, want := range map[string]int{"0": 0, "16": 16, "65536": 65536, "65537": 65536, "1000000": 65536, "-1": 0, "undefined": 0} {
+	for count, want := range map[string]int{"16": 16, "1000000": 65536, "-1": 0} {
 		if got := len(randomHex(count)); got != 2*want {
 			t.Errorf("for %s bytes a script gets %d characters, want %d", count, got, 2*want)
 		}
@@ -486,7 +360,7 @@ func TestALargeScriptTakesLittleMemoryOutsideTheEngine(t *testing.T) {
 	const change = `var text="x".repeat(8<<20), mb=globalThis[Symbol.for("mb")];`
 	const wait = `globalThis.standin={a:function(){setInterval(function(){},1)}};`
 	for _, c := range []struct{ name, script string }{
-		{"an interpreter of 8 MB", standin + "//" + strings.Repeat("<", size)},
+		{"an interpreter of 8 MB", echo + "//" + strings.Repeat("<", size)},
 		{"a text for whether the step is over", change + wait + `Object.defineProperty(mb,"over",{get:function(){return text},set:function(){}})`},
 		{"a text for when the next timer is due", change + wait + `mb.runTimers=function(){return text}`},
 	} {

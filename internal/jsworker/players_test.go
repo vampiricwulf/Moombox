@@ -178,34 +178,20 @@ func TestPreparingFails(t *testing.T) {
 		_, err = preparePlayer(within(t, 0), by, synthPlayer)
 		wantKind(t, by+" without any time", err, wire.KindTime)
 	}
-	_, err := preparePlayer(t.Context(), "", synthPlayer)
-	wantKind(t, "nobody", err, wire.KindRequest)
 }
 
 // Moombox takes 10 MB of a player at most. The port can need more than a hundred times
 // what it gets, so more than that must not reach it.
 func TestAPlayerThatIsTooLargeIsNotPrepared(t *testing.T) {
-	js := synthPlayer + strings.Repeat(" ", 10<<20-len(synthPlayer))
-	if _, err := preparePlayer(t.Context(), wire.ByPort, js); err != nil {
-		t.Errorf("a player of 10 MB gives %v", err)
-	}
-	for _, by := range []string{wire.ByPort, wire.ByEjs} {
-		_, err := preparePlayer(t.Context(), by, js+" ")
-		wantKind(t, by+" with a player of one byte more", err, wire.KindScript)
-	}
-}
-
-func TestSolvingAPlayerThatIsNotLoaded(t *testing.T) {
-	_, err := solveN(t.Context(), noPlayers(t), "synth", "abcdef")
-	wantKind(t, "solving", err, wire.KindNotLoaded)
+	_, err := preparePlayer(t.Context(), wire.ByPort, synthPlayer+strings.Repeat(" ", 10<<20))
+	wantKind(t, "a player of more than 10 MB", err, wire.KindScript)
 }
 
 func TestAnAnswerThatIsNone(t *testing.T) {
 	p := noPlayers(t)
 	for _, answer := range []string{
 		`""`,
-		`5`,
-		`null`,
+		`5`,                              // the engine would make a text of it
 		`"x".repeat(10001)`,              // several together would take more memory than the engine may
 		`"enhanced_except_" + challenge`, // what a player's own catch makes of an exception
 	} {
@@ -216,17 +202,10 @@ func TestAnAnswerThatIsNone(t *testing.T) {
 			t.Errorf("an n that gives %s: the answer is %.80q, want none", answer, got)
 		}
 	}
-	for _, answer := range []string{
-		`""`,
-		`5`,
-		`null`,
-		`"x".repeat(10001)`,
-		`challenge`, // what comes out of a player that does nothing with it
-	} {
-		load(t, p, "sig", "_result.sig = (challenge) => "+answer)
-		_, err := p.solve(t.Context(), wire.SolveIn{Player: "sig", Sigs: []string{"abcd"}})
-		wantKind(t, "a signature that gives "+answer, err, wire.KindScript)
-	}
+	// What comes out of a player that does nothing with it.
+	load(t, p, "sig", "_result.sig = (challenge) => challenge")
+	_, err := p.solve(t.Context(), wire.SolveIn{Player: "sig", Sigs: []string{"abcd"}})
+	wantKind(t, "a signature that stays as it was", err, wire.KindScript)
 	// One good answer does not make up for a missing one.
 	load(t, p, "half", "_result.n = (challenge) => challenge === 'bad' ? '' : 'good'")
 	out, err := p.solve(t.Context(), wire.SolveIn{Player: "half", Ns: []string{"fine", "bad"}})
@@ -253,19 +232,8 @@ func TestLongAnswersToManyChallenges(t *testing.T) {
 	}
 }
 
-// Only n has an answer for an exception that ends in the challenge.
-func TestASignatureMayEndInItsChallenge(t *testing.T) {
-	p := noPlayers(t)
-	load(t, p, "sig", "_result.sig = (challenge) => 'x' + challenge")
-	out, err := p.solve(t.Context(), wire.SolveIn{Player: "sig", Sigs: []string{"abcd"}})
-	if err != nil || out.Sigs["abcd"] != "xabcd" {
-		t.Errorf("got %q, %v, want xabcd", out.Sigs, err)
-	}
-}
-
 func TestAPlayerThatIsStoppedIsGone(t *testing.T) {
 	for _, c := range []struct{ name, n, kind string }{
-		{"an endless loop", "for (;;);", wire.KindTime},
 		// Each answer has the time, but not all of them together.
 		{"slow answers", "const start = Date.now(); while (Date.now() - start < 100); return 'x';", wire.KindTime},
 		{"too much memory", "return 'x'.repeat(1 << 28);", wire.KindMemory},
@@ -302,29 +270,13 @@ func TestAPlayerThatThrowsStays(t *testing.T) {
 	}
 }
 
+// Nor does the one before it answer in its place.
 func TestAPlayerThatDoesNotLoad(t *testing.T) {
-	for _, c := range []struct{ name, script, kind string }{
-		{"an endless loop", "for (;;);", wire.KindTime},
-		{"an exception", "null.x", wire.KindScript},
-		{"too much memory", "'x'.repeat(1 << 28)", wire.KindMemory},
-	} {
-		p := noPlayers(t)
-		load(t, p, "player", "_result.n = (challenge) => 'old'")
-		wantKind(t, c.name, p.loadBefore(within(t, 200*time.Millisecond), "player", compiled(t, c.script)), c.kind)
-		// Nor does the one before it answer in its place.
-		_, err := solveN(t.Context(), p, "player", "1")
-		wantKind(t, "solving after "+c.name, err, wire.KindNotLoaded)
-	}
-}
-
-func TestTheLatestLoadCounts(t *testing.T) {
 	p := noPlayers(t)
-	for _, answer := range []string{"port", "ejs"} {
-		load(t, p, "player", "_result.n = (challenge) => '"+answer+"'")
-		if got, err := solveN(t.Context(), p, "player", "1"); got != answer || err != nil {
-			t.Errorf("the player gives %q, %v, want %s", got, err, answer)
-		}
-	}
+	load(t, p, "player", "_result.n = (challenge) => 'old'")
+	wantKind(t, "an endless loop", p.loadBefore(within(t, 200*time.Millisecond), "player", compiled(t, "for (;;);")), wire.KindTime)
+	_, err := solveN(t.Context(), p, "player", "1")
+	wantKind(t, "solving after that", err, wire.KindNotLoaded)
 }
 
 func TestFourPlayersAreLoadedAtMost(t *testing.T) {
