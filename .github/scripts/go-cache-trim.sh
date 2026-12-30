@@ -14,8 +14,7 @@
 # not used for five days goes. actions/cache restores a cache with the mtimes
 # and the trim.txt it was saved with, so in a cache saved a week ago every
 # entry looks unused for five days, and the job's first build (`go install
-# staticcheck` in lint, `go run ./tools/fetch-node` in a test job whose Node
-# cache missed) deleted all that the later steps were about to reuse.
+# staticcheck` in lint) deleted all that the later steps were about to reuse.
 #
 # hold writes the current time into trim.txt: neither go nor staticcheck then
 # trims for 24 hours. Without a trim a cache would only grow, since each

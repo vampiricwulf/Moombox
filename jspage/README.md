@@ -25,7 +25,7 @@ The same sources give the same files on every system. If something in here chang
 
 ## Updating
 
-After every update, run `npm test` in this folder and `go test ./internal/js...` in the one above.
+After every update, run `npm test` in this folder and `go test ./internal/js...` in the one above. A library that is bundled has to stand under `dependencies` in `package.json`, or the weekly audit does not see it.
 
 ### jsdom
 

@@ -5,7 +5,7 @@ on:
     tags:
       - 'v*'
   # Dry run. "Run workflow" on any ref runs every job below exactly as a
-  # tag would — the test suite, the embed blobs, the three cross-builds, the
+  # tag would — the test suite, the three cross-builds, the
   # signing with its self-check, the signed release manifest, the
   # multi-arch image build — and publishes
   # nothing: the image is not pushed, and the release upload goes to a
@@ -48,17 +48,9 @@ permissions:
 #
 # The release job is a single ubuntu-latest job that does everything:
 #
-#   1. Checkout + setup Go + setup Node
-#   2. Build the embed blobs from the tagged commit, every time: the
-#      sidecar payload (npm ci + build.mjs, ~3s) and the 3 pinned Node
-#      binaries (fetch-node, SHA-256 verified, ~35s). Deliberately NOT
-#      behind actions/cache. The cache this job used to carry never hit
-#      (a cache saved by one tag's run is not readable from another
-#      tag's — v2.8.3 through v2.8.10 all missed), and its key left out
-#      bgutil-sidecar/src and vendor/ejs, so the day it did hit, a
-#      release would have shipped the previous sidecar JS under a new
-#      version number. A signed artifact is built from what the tag
-#      contains, not from what an earlier run left behind.
+#   1. Checkout + setup Go
+#   2. Check that the compiled scripts in internal/jsassets, which every
+#      binary embeds, fit the sources and the script engine of this commit.
 #   3. go-winres setup — generates Windows .syso resources from
 #      bash + jq + go-winres (which works on any host OS).
 #   4. Cross-compile all 3 binaries SEQUENTIALLY, each in its own
@@ -175,31 +167,29 @@ jobs:
             echo "LDFLAGS=-s -w -X main.version=$VERSION -X main.commit=$COMMIT"
           } >> "$GITHUB_ENV"
 
-      # No `cache: npm`: its key never matched the one ci.yml saves on main
-      # (that one hashes two lockfiles), so every release missed and then
-      # saved a copy under its own tag ref that nothing could read.
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-
-      - name: Build BotGuard sidecar payload
-        # --ignore-scripts: a compromised dep's postinstall could
-        # exfiltrate GITHUB_TOKEN; jsdom + bgutils-js have no install
-        # scripts we depend on, so ignoring is safe.
+      - name: Check the compiled scripts
+        # The binaries ship page.qbc.gz and ejs.qbc.gz from internal/jsassets
+        # as they were committed, and the script engine runs compiled code
+        # without checking it. If an update of jsdom, ejs or the engine was
+        # committed without new files, that would show first at the people
+        # who install the release. ci.yml has these tests too, but nothing
+        # here waits for it. They need no Node: one compares the files with
+        # the record of what they were made from, and the record with the
+        # sources and the engine's version as this commit has them; the other
+        # compares that version with the engine that is linked in.
         timeout-minutes: 10
         run: |
-          cd bgutil-sidecar
-          bash ../.github/scripts/retry.sh 3 300 npm ci --no-audit --no-fund --ignore-scripts
-          node build.mjs
-          cd ..
-
-      - name: Fetch embedded Node binaries (all platforms)
-        # Downloads pinned Node v24 LTS binaries for Windows x64, Linux x64,
-        # and Linux arm64; verifies SHA-256; gzips to per-platform embed
-        # files. Idempotent: skips re-download when the stamp fetch-node writes
-        # beside the blobs (node-blobs.stamp) matches and every blob is present.
-        timeout-minutes: 10
-        run: bash .github/scripts/retry.sh 3 300 go run ./tools/fetch-node
+          set -euo pipefail
+          out=$(go test -count=1 -v -run '^(TestTheCompiledFilesMatchTheirSources|TestVersionIsTheEngineLinkedIn)$' ./internal/jsassets/ ./internal/jsengine/) || {
+            echo "$out"
+            exit 1
+          }
+          echo "$out"
+          # go test also passes when no test has the name.
+          if [ "$(grep -c '^--- PASS: ' <<<"$out")" -ne 2 ]; then
+            echo "expected both tests to run"
+            exit 1
+          fi
 
       - name: Generate Windows resources
         # go-winres works on any host OS — it produces a Windows .syso

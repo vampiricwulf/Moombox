@@ -191,7 +191,7 @@ the [YouTube helper](../guide/youtube.md#po-tokens-and-the-youtube-helper), one
 more copy of Moombox that lives only while it works. Update as usual; there is
 nothing to prepare. This is what you will notice:
 
-- **Moombox is smaller.** On Windows the program file is about 50 MB instead
+- **Moombox is smaller.** On Windows the program file is about 43 MB instead
   of 84, and Moombox takes less memory while nothing is downloading.
 - **One more `moombox` process shows up for moments.** That is the YouTube
   helper, and normal. It ends by itself about 30 seconds after its last task.

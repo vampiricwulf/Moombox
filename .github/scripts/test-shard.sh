@@ -12,9 +12,13 @@
 # anyone touching this file, and moving a package out of rest is one edit here.
 #
 # Shards hold whole packages. The named ones exist because one package's tests
-# take most of a job on their own (internal/worker is the longest everywhere);
-# a flavour names only the shards that would otherwise push its rest past
-# about two minutes on a 4-vCPU runner, so linux names one and windows four.
+# take most of a job on their own (internal/worker is the longest everywhere).
+# linux names one of them, race three and windows four. Their rest is long even
+# so: on a 4-vCPU runner `go test` takes 2 to 3 minutes for it on linux and
+# windows, and 4 to 5 for race. web is a shard of several: its packages take 8
+# to 45 s each, about a minute side by side on four CPUs, and would make rest
+# longer still. The two halves of the script worker, internal/jshost and
+# internal/jsworker, are both in it for that reason; neither needs the other.
 #
 # --check fails unless, for every flavour: every package it names exists, no
 # package is in two of its shards, no shard is empty, the shards together are
@@ -28,7 +32,7 @@ shard_table='
 worker     internal/worker
 engine     internal/engine
 cookies    internal/cookies
-web        internal/bgutils/sidecar cmd/moombox internal/web/routes
+web        internal/jshost internal/jsworker cmd/moombox internal/web/routes
 '
 
 # flavour  GOOS     the named shards it runs besides rest
