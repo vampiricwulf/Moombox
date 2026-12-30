@@ -112,7 +112,7 @@ func TestAPhaseThatSaysTooLittle(t *testing.T) {
 		samples []sample
 		fine    bool
 	}{
-		{"half the samples", phase{took: 25 * time.Second}, slices.Repeat([]sample{alone}, 250), true},
+		{"half the samples, with a helper that makes no tokens", phase{took: 25 * time.Second}, slices.Repeat([]sample{helped}, 250), true},
 		{"hardly any", phase{took: 25 * time.Second}, slices.Repeat([]sample{alone}, 25), false},
 		{"tokens", phase{took: time.Second, tokens: 3}, []sample{alone, helped, alone}, true},
 		{"tokens without a helper", phase{took: time.Second, tokens: 3}, []sample{alone, alone, alone}, false},
