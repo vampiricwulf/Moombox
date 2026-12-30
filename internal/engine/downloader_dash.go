@@ -42,10 +42,10 @@ const (
 	goneRetryBeforeFirstSegment = 20
 
 	// postBytes403CipherThreshold is the number of consecutive post-bytes-
-	// written 403s that trips a cipher-solver invalidation. YouTube can
-	// rotate its cipher solver mid-download; if we keep getting 403s in a
-	// row after bytes have flowed, re-solving is cheaper than continuing
-	// the ErrQualityLost → refresh cycle (audit reports/worker.md F11).
+	// written 403s that trips OnCipherFailure. YouTube can rotate its
+	// player mid-download; if we keep getting 403s in a row after bytes
+	// have flowed, re-solving is cheaper than continuing the
+	// ErrQualityLost → refresh cycle (audit reports/worker.md F11).
 	postBytes403CipherThreshold = 5
 
 	// genericRetryDelay is the base delay between tries of a fetch that got
@@ -455,7 +455,7 @@ func (d *SegmentDownloader) runDashLoop(ctx context.Context) error {
 // fetchErr carries the body snippet that fetchSegment captured on
 // non-2xx responses; it's inspected here to distinguish cipher-related
 // 403s (empty/generic body) from PO-token / bot-challenge 403s (which
-// invalidating the cipher won't fix). Returns:
+// solving again won't fix). Returns:
 //   - nil: retry (continue the loop)
 //   - errStreamDone: clean exit (stream ended or gave up)
 //   - other error: stop with that error (ErrQualityLost, etc.)
@@ -467,21 +467,18 @@ func (d *SegmentDownloader) handleDashError(ctx context.Context, statusCode int,
 		//   (a) pre-bytes — almost certainly a cipher issue (wrong n-param or sig);
 		//   (b) post-bytes burst — >= postBytes403CipherThreshold consecutive
 		//       403s after bytes were written usually means YouTube rotated the
-		//       cipher solver mid-download; invalidate so the next refresh
-		//       re-solves rather than spinning in ErrQualityLost cycles
+		//       player mid-download; report it so the next refresh solves with
+		//       the current one rather than spinning in ErrQualityLost cycles
 		//       (audit reports/worker.md F11).
-		// CAS rather than Load+Store: video and audio downloaders share a
-		// cipherSolver, so concurrent 403s on both could otherwise both pass
-		// the Load check, both Store(true), and both invoke OnCipherFailure
-		// — duplicating an InvalidateSolver call. CAS guarantees exactly one
-		// fire per downloader instance.
+		// CAS rather than Load+Store: exactly one fire per downloader
+		// instance, whoever else meets a 403 in the same moment.
 		if statusCode == 403 {
 			hasBytes := d.bytesWritten.Load() > 0
 			fireCipher := !hasBytes || rs.consecutiveGoneErrors >= postBytes403CipherThreshold
 			// Audit engine.md #25: gate the cipher fire on body inspection.
 			// A 403 whose body indicates PO-token rejection or bot detection
-			// is NOT a cipher problem, and reinitialising the solver wastes
-			// ~1s of player-JS recompile work that won't fix anything.
+			// is NOT a cipher problem, and the callback would drop what was
+			// learned from a player that is not at fault.
 			if fireCipher && !is403LikelyCipher(fetchErr) {
 				fireCipher = false
 			}
@@ -557,15 +554,15 @@ func (d *SegmentDownloader) handleDashError(ctx context.Context, statusCode int,
 	return err
 }
 
-// non403CipherMarkers lists lower-cased substrings that mean the 403
-// is NOT a cipher failure — invalidating the solver wouldn't help and
-// would waste a ~1s player-JS recompile. Currently covers the PO-token
-// rejection and bot-detection paths YouTube returns when their server
-// classifies the request as untrusted regardless of cipher correctness.
+// non403CipherMarkers lists lower-cased substrings that mean the 403 is NOT a
+// cipher failure — a new answer to the challenge wouldn't help. Currently
+// covers the PO-token rejection and bot-detection paths YouTube returns when
+// their server classifies the request as untrusted regardless of cipher
+// correctness.
 //
 // New patterns get added here as YouTube's anti-bot prose evolves; the
 // cost of a false negative (treat a real non-cipher 403 as cipher) is
-// one extraneous recompile, so missing entries here are recoverable.
+// one extraneous solve, so missing entries here are recoverable.
 var non403CipherMarkers = []string{
 	"missing_pot", // PO token required but absent / rejected
 	"po token",    // upstream prose for the same condition
@@ -578,7 +575,7 @@ var non403CipherMarkers = []string{
 // matches a known non-cipher 403 signature; true otherwise (including
 // nil err, empty body, or unknown patterns — those default to "cipher
 // problem" because that's the historically dominant 403 cause and
-// recompiling the solver fixes them. Audit engine.md #25.
+// solving the challenge again fixes them. Audit engine.md #25.
 func is403LikelyCipher(fetchErr error) bool {
 	if fetchErr == nil {
 		return true
@@ -598,17 +595,17 @@ func (d *SegmentDownloader) handleGoneError(ctx context.Context, statusCode int,
 	// The sequential loop calls fetchSegment directly (runDashLoop), not
 	// fetchSegmentWithRetry, so it never gets that function's behind-head
 	// credential-refresh retry on its own — only the parallel catch-up
-	// worker does. Mirror the recovery here: once a 403 burst has persisted
-	// past postBytes403CipherThreshold — the same threshold that already
-	// gates the cipher-solver invalidation above in handleDashError, so
+	// worker does. Mirror the recovery here: once a 403 burst has
+	// persisted past postBytes403CipherThreshold — the same threshold that
+	// already gates OnCipherFailure above in handleDashError, so
 	// "persisted" means the same thing in both places — AND
-	// behindHeadTailPending() confirms the segments demonstrably exist, ask
-	// for fresh credentials before the existing retry/sleep below.
+	// behindHeadTailPending() confirms the segments demonstrably exist,
+	// ask for fresh credentials before the existing retry/sleep below.
 	// refreshCredentials is cooldown-gated (credentialRefreshCooldown), so
 	// calling it again on every remaining gone iteration in the burst is
 	// safe: at most one player-response round trip actually goes out per
-	// cooldown window. This does not touch the finalize/verdict logic below
-	// — it only runs a side effect before it.
+	// cooldown window. This does not touch the finalize/verdict logic
+	// below — it only runs a side effect before it.
 	//
 	// statusCode == 403 only: handleGoneError is the shared handler for
 	// both 403 and 410 (handleDashError routes both here), but a refresh
@@ -617,8 +614,7 @@ func (d *SegmentDownloader) handleGoneError(ctx context.Context, statusCode int,
 	// real scenario below head, not a credential problem), and firing a
 	// refresh on every 410 in an eviction burst would be a doomed call each
 	// time: a watch-page fetch plus a cold BotGuard mint plus
-	// invalidate403Caches wiping the shared cipher solver (forcing a
-	// player-JS recompile that also hits the sibling downloader), burning
+	// invalidate403Caches dropping the tokens of every other job, burning
 	// the stall budget on retries that cannot possibly help during exactly
 	// the event where retries matter most.
 	if statusCode == 403 && hasStartedDownloading && *consecutiveGoneErrors >= postBytes403CipherThreshold && d.behindHeadTailPending() {

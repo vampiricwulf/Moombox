@@ -338,11 +338,11 @@ func (s *Service) ProbeVideoSchedule(ctx context.Context, videoID string) (*Vide
 // stale value can't pin the POT cache to a dead binding indefinitely.
 //
 // YouTube rotates VisitorData on each watch-page response, but the
-// previously-issued value remains valid for some session window. Pinning
-// one VD per session lets the POT session cache hit and avoids a sidecar
-// mint per probe; the TTL acts as a safety net against pathological
-// stickiness. To force a refresh after a downstream failure (403 burst
-// suggesting POT expiry), call InvalidateVisitorData.
+// previously-issued value remains valid for some session window. Pinning one
+// VD per session lets the POT session cache hit and avoids a mint per probe;
+// the TTL acts as a safety net against pathological stickiness. To force a
+// refresh after a downstream failure (403 burst suggesting POT expiry), call
+// InvalidateVisitorData.
 func (s *Service) SetVisitorData(vd string) {
 	if vd == "" {
 		return

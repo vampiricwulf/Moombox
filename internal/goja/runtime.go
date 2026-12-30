@@ -21,13 +21,10 @@ import (
 //
 // Measured on Windows x64, goja 5e92a7e2 (2026-11-26): the three testdata
 // players compile and solve sig and n with a limit of 20 and fail at 15, so
-// the cipher needs fewer than 20 frames. The BotGuard program's need is not
-// measured: its goja run is declined today (TestBotGuardLiveFingerprint) and
-// fails the same way with this limit, with none and with a limit of 30, so it
-// never gets deep enough to tell. Hence the wide headroom.
-// At this limit an endless recursion aborts in about 3 ms having allocated
-// about 9 MB; recursing through a native call (Array.prototype.forEach) stops
-// at depth 5,000, since each round costs two frames, in about 25 ms and 22 MB.
+// the cipher needs fewer than 20 frames. The wide headroom costs little: at
+// this limit an endless recursion aborts in about 3 ms having allocated about
+// 9 MB; recursing through a native call (Array.prototype.forEach) stops at
+// depth 5,000, since each round costs two frames, in about 25 ms and 22 MB.
 const MaxCallStackSize = 10000
 
 // NewPlainRuntime creates a bare goja runtime that has the call-stack bound
@@ -38,37 +35,6 @@ func NewPlainRuntime() *goja.Runtime {
 	vm := goja.New()
 	vm.SetMaxCallStackSize(MaxCallStackSize)
 	return vm
-}
-
-// NewRuntime creates a new Goja runtime with common setup (encoding, timers, etc.).
-func NewRuntime() *goja.Runtime {
-	vm := NewPlainRuntime()
-	vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
-	return vm
-}
-
-// NewRuntimeWithShims creates a new Goja runtime with DOM shims, encoding,
-// and timer support. The ctx is threaded into the TimerManager so that
-// when ctx cancels, in-flight timer/interval goroutines exit promptly
-// rather than waiting for an explicit CancelAll() call. Returns the
-// runtime and the TimerManager (caller still owns Shutdown / CancelAll).
-//
-// Audit reports/goja.md TD-5 — ctx threading.
-func NewRuntimeWithShims(ctx context.Context, userAgent string) (*goja.Runtime, *TimerManager, error) {
-	vm := NewRuntime()
-	tm := NewTimerManagerCtx(ctx, vm)
-
-	if err := RegisterEncoding(vm); err != nil {
-		return nil, nil, fmt.Errorf("register encoding: %w", err)
-	}
-	if err := RegisterTimers(vm, tm); err != nil {
-		return nil, nil, fmt.Errorf("register timers: %w", err)
-	}
-	if err := RegisterDOMShim(vm, userAgent); err != nil {
-		return nil, nil, fmt.Errorf("register DOM shim: %w", err)
-	}
-
-	return vm, tm, nil
 }
 
 // ErrExecutionTimeout is what RunStringWithTimeout's error wraps when the

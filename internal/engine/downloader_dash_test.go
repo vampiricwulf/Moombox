@@ -72,7 +72,7 @@ func TestIs403LikelyCipher(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "unknown anti-bot prose → cipher (false negative cost is one recompile)",
+			name: "unknown anti-bot prose → cipher (a wrong guess costs one question about the player's script)",
 			err:  errors.New("HTTP 403: We've detected unusual traffic"),
 			want: true,
 		},

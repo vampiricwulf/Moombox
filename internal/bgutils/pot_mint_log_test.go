@@ -157,7 +157,7 @@ func TestTheProviderLogsNoTokenAndNoBinding(t *testing.T) {
 		<-ask(context.Background(), t, pp, visitor, false) // from the cache
 		fail = true
 		<-ask(context.Background(), t, pp, visitor, true)
-		pp.LinkRefused()
+		reportLink(pp)
 		pp.InvalidateIntegrityTokens()
 		pp.InvalidateCaches()
 

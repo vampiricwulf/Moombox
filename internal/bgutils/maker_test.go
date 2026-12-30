@@ -2,12 +2,23 @@ package bgutils
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// reportLink reports a refused link to the provider. It has carried "a-token" since
+// half past ten, and began at ten.
+func reportLink(pp *PotProvider) {
+	began := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	pp.LinkRefused("a-token", began.Add(30*time.Minute), began)
+}
+
+// linkReported is what the maker is told then.
+const linkReported = "link refused a-token 10:30:00 10:00:00"
 
 // fakeMaker is a TokenMaker that answers as a test wants and records what it was
 // told, in order.
@@ -51,8 +62,8 @@ func (m *fakeMaker) Mint(ctx context.Context, binding string, fresh bool) (strin
 	return "token-for-" + binding, nil
 }
 
-func (m *fakeMaker) LinkRefused() {
-	m.note("link refused")
+func (m *fakeMaker) LinkRefused(token string, since, linkSince time.Time) {
+	m.note(fmt.Sprintf("link refused %s %s %s", token, since.Format(time.TimeOnly), linkSince.Format(time.TimeOnly)))
 	if m.whileTold != nil {
 		m.whileTold()
 	}

@@ -17,9 +17,9 @@ import (
 // challenge then the js function returned with an exception"
 // (jsc/_director.py:265-278, 6224a3898), and its bulk_solve records nothing
 // for (_director.py:117-124). ejs itself returns whatever the function did
-// (src/yt/solver/main.ts), and both of Moombox's solvers used to install it:
-// the CDN refuses such an n as it refuses an unsolved one. Neither value is
-// quoted: an n is one of the media-URL values redact.MediaURL cuts.
+// (src/yt/solver/main.ts), and the CDN refuses such an n as it refuses an
+// unsolved one. Neither value is quoted: an n is one of the media-URL values
+// redact.MediaURL cuts.
 func checkNResult(challenge, out string) error {
 	switch {
 	case out == "":

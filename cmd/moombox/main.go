@@ -656,7 +656,6 @@ func run(configPath string, logLevelOverride string, useTUI bool) bool {
 		var prevHeapMB float64
 		diskCheckCounter := 0
 		diskAlerter := newDiskAlerts(notifyMgr, log)
-		memGuard := newSidecarMemGuard(log)
 		// Before the boot reading below, so a disk alert a previous run left
 		// open is closed by the first reading that clears it.
 		diskAlerter.restoreFrom(s.openAlerts)
@@ -743,46 +742,14 @@ func run(configPath string, logLevelOverride string, useTUI bool) bool {
 					delta = fmt.Sprintf(" (%s%.1f)", sign, diff)
 				}
 				prevHeapMB = heapMB
-				// Build the base Go-runtime line.
-				line := fmt.Sprintf(
+				log.Debug(fmt.Sprintf(
 					"[Memory] Sys: %.1fMB, Heap: %.1f%s/%.1fMB, Stack: %.1fMB, GC: %d",
 					float64(m.Sys)/1048576,
 					heapMB, delta,
 					float64(m.HeapSys)/1048576,
 					float64(m.StackInuse)/1048576,
 					m.NumGC,
-				)
-
-				// Append sidecar memory if it's running and reachable. Brief
-				// 1s timeout — if the sidecar is hung or dead we don't want
-				// the every-2-minutes memory log to wedge on it. When the
-				// sidecar is configured but unreachable, append a marker so
-				// the log distinguishes "sidecar disabled" (no suffix) from
-				// "sidecar present but not responding" (suffix says so).
-				if s.bgSidecar != nil && s.bgSidecar.IsHealthy() {
-					sideCtx, sideCancel := context.WithTimeout(ctx, 1*time.Second)
-					sideStats, sideErr := s.bgSidecar.MemoryStats(sideCtx)
-					sideCancel()
-					if sideErr == nil {
-						line += fmt.Sprintf(
-							" | Sidecar: RSS %.1fMB (V8 Heap %.1f/%.1fMB)",
-							float64(sideStats.RSS)/1048576,
-							float64(sideStats.HeapUsed)/1048576,
-							float64(sideStats.HeapTotal)/1048576,
-						)
-						// Soft sidecar memory limit: V8 has no native soft
-						// cap, so the guard asks for a full GC once per
-						// episode over the threshold (again only on real
-						// growth), recycles an idle child that stays over
-						// it, and recycles one whose V8 heap nears the
-						// --max-old-space-size ceiling before it aborts.
-						s.guardSidecarMemory(ctx, memGuard, sideStats)
-					} else {
-						line += " | Sidecar: stats unavailable"
-					}
-				}
-
-				log.Debug(line)
+				))
 
 				// While downloader.keep_awake is on, the hold is checked against
 				// the jobs' statuses in both directions: taken when a capture or

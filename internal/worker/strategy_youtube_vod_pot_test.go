@@ -58,7 +58,7 @@ func vodPotInfo(videoSource, audioSource string) *youtube.VideoInfo {
 
 func runVodPot(t *testing.T, job *JobContext, info *youtube.VideoInfo, pot *bgutils.PotProvider) *DownloadResult {
 	t.Helper()
-	res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, pot, nil)
+	res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, pot, nil)
 	if err != nil {
 		t.Fatalf("DownloadVod = %v, want nil", err)
 	}
@@ -185,9 +185,6 @@ func (failingSigSolver) Sig(_ context.Context, _, _ string) (string, error) {
 func (failingSigSolver) N(_ context.Context, _, _ string) (string, error) {
 	return "", errors.New("n solve failed")
 }
-func (failingSigSolver) Batch(_ context.Context, _ string, _, _ []string) (map[string]string, map[string]string, error) {
-	return nil, nil, errors.New("batch solve failed")
-}
 
 // logLine returns the args of the first log line whose message starts with
 // prefix, as a key/value map (with the message under ""), or nil.
@@ -211,7 +208,7 @@ func logLine(logs *captureLogger, prefix string) map[string]any {
 // resolve the caller's list instead of the filtered pool fails the cipher
 // re-selection case (the alternate becomes the dropped web_creator 303).
 func TestDownloadVodMissingPotDegrades(t *testing.T) {
-	mintErr := errors.New("sidecar down")
+	mintErr := errors.New("no script worker")
 
 	for _, tc := range []struct {
 		name  string
@@ -277,7 +274,7 @@ func TestDownloadVodMissingPotDegrades(t *testing.T) {
 		info.Formats[1].EncryptedSig = "broken"
 		w, h, fps := 854, 480, 30
 		info.Formats = append(info.Formats, youtube.Format{Itag: 244, URL: "http://127.0.0.1:1/videoplayback?itag=244", MimeType: `video/webm; codecs="vp9"`, Bitrate: 800_000, Width: &w, Height: &h, Fps: &fps, Source: "tv_public"})
-		res, err := DownloadVod(context.Background(), job, info, failingSigSolver{}, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, info, failingSigSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if err != nil {
 			t.Fatalf("DownloadVod = %v, want nil", err)
 		}
@@ -292,7 +289,7 @@ func TestDownloadVodMissingPotDegrades(t *testing.T) {
 	t.Run("only web-family formats is an error naming the GVS token", func(t *testing.T) {
 		fakeVodMint(t, "", mintErr)
 		job, _ := vodPotJob(t)
-		res, err := DownloadVod(context.Background(), job, vodPotInfo("web_creator", "web_creator"), stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, vodPotInfo("web_creator", "web_creator"), stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if err == nil {
 			t.Fatalf("DownloadVod = %+v, nil — want an error", res)
 		}
@@ -384,7 +381,7 @@ func withShadow(f youtube.Format, source string) youtube.Format {
 // no swapped count fails both count assertions; keeping the Warn for a
 // swapped manual itag fails the manual row.
 func TestDownloadVodMissingPotSwapsToTheTokenFreeShadow(t *testing.T) {
-	mintErr := errors.New("sidecar down")
+	mintErr := errors.New("no script worker")
 
 	t.Run("web_creator pair with visionos shadows, mint fails", func(t *testing.T) {
 		// A pool of web_creator 302/251, each of which won its stream over a
@@ -570,7 +567,7 @@ func reextractJob(t *testing.T) (*JobContext, *captureLogger) {
 // timed one fails the incident row's deadline check; dropping the ctx.Err()
 // gate fails the cancelled-job row.
 func TestDownloadVodMissingPotReextractsCookieless(t *testing.T) {
-	mintErr := errors.New("sidecar down")
+	mintErr := errors.New("no script worker")
 
 	t.Run("the incident: no shadows, the cookieless copies rescue both streams", func(t *testing.T) {
 		fakeVodMint(t, "", mintErr)
@@ -615,11 +612,11 @@ func TestDownloadVodMissingPotReextractsCookieless(t *testing.T) {
 		rxErr := errors.New("visionos 403")
 		calls := fakeCookieless(t, nil, rxErr)
 		job, logs := reextractJob(t)
-		res, err := DownloadVod(context.Background(), job, incidentInfo(), stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, incidentInfo(), stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if err == nil {
 			t.Fatalf("DownloadVod = %+v, nil — want the terminal error", res)
 		}
-		if want := "VOD: no formats usable without a GVS PO token (mint failed: sidecar down)"; err.Error() != want {
+		if want := "VOD: no formats usable without a GVS PO token (mint failed: no script worker)"; err.Error() != want {
 			t.Errorf("error = %q, want %q", err, want)
 		}
 		if n := calls.Load(); n != 1 {
@@ -637,7 +634,7 @@ func TestDownloadVodMissingPotReextractsCookieless(t *testing.T) {
 		job, logs := reextractJob(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		res, err := DownloadVod(ctx, job, incidentInfo(), stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(ctx, job, incidentInfo(), stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if err == nil {
 			t.Fatalf("DownloadVod = %+v, nil — want the terminal error", res)
 		}
@@ -705,7 +702,7 @@ func TestDownloadVodMissingPotReextractsCookieless(t *testing.T) {
 		info := incidentInfo()
 		calls := fakeCookieless(t, []youtube.Format{cookielessCopy(info.Formats[1])}, nil)
 		job, _ := reextractJob(t)
-		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if !errors.Is(err, errMissingPot) || !errors.Is(err, mintErr) || !strings.Contains(err.Error(), "the video stream has no copy usable without a GVS PO token") {
 			t.Fatalf("DownloadVod = %+v, %v — want the missing_pot failure naming the lost video", res, err)
 		}

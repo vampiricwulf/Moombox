@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 )
@@ -70,7 +71,9 @@ func run(ctx context.Context, args []string, out, errs io.Writer) (exitCode int)
 			r.wrong = append(r.wrong, err.Error())
 		}
 	}
+	r.log = filepath.Base(s.log.Name()) + ", which -keep keeps"
 	if *keep {
+		r.log = s.log.Name()
 		s.log.Close()
 		say("kept " + s.folder)
 	} else if err := s.leave(); err != nil {

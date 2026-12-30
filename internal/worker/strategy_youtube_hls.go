@@ -26,9 +26,8 @@ import (
 // solver answers the `/n/` challenge in the master URL before fetching —
 // yt-dlp does the same in extractor/youtube/_video.py:3684-3690. Without this,
 // YouTube's CDN returns HTTP 403 on every segment for streams whose master URL
-// ships with an encrypted n in its path (cb017549-family players). players is
-// used only by the OnCipherFailure hook, which drops what is kept of the
-// refused URL's player.
+// ships with an encrypted n in its path (cb017549-family players). players only
+// hears of a refused link (reportRefusedLink).
 //
 // So a master URL whose n no solver answers is not fetched, as yt-dlp uses
 // an HLS manifest only `if solved_n or not n_challenge` (_video.py:3692-3713,
@@ -37,7 +36,7 @@ import (
 // (cipher.ErrNUnsolved) only when there is none. It used to be fetched
 // anyway, behind a Warn that downloads "may be throttled" (audit G9). An
 // extraction that carries no master at all asks the same chain.
-func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, solver cipher.Solver, players *cipher.GojaResolver, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
+func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, solver cipher.Solver, players *cipher.Players, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
 	// The extraction's segment cadence, read before a cookieless chain's
 	// extraction may replace it below: that one can carry no adaptive
 	// formats (an HLS-only client), where this one does.
@@ -87,8 +86,9 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 		}
 		videoInfo, hlsURL, decrypted = cf, cf.HlsManifestURL, cf.HlsManifestURL
 	}
+	player := "" // that solved something in the URL
 	if decrypted != hlsURL {
-		hlsURL = decrypted
+		hlsURL, player = decrypted, videoInfo.HlsPlayerURL()
 		job.Logger.Debug("[Cipher] decrypted n-param in HLS manifest URL")
 	}
 
@@ -97,8 +97,7 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	//
 	// GVS PO token: bound per yt-dlp's get_webpo_content_binding rule,
 	// resolved once at extraction (withAttestation) and carried on
-	// videoInfo; minted via the cached /att/get minter (upstream provider
-	// parity). See strategy_youtube_dash.go's mint block for the full
+	// videoInfo. See strategy_youtube_dash.go's mint block for the full
 	// rationale and the 2026-08-16 activation note.
 	//
 	// Only a master playlist from a client whose URLs require the GVS token
@@ -133,6 +132,9 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 		}
 	}
 
+	// Every playlist of this master, and each segment, is the same link to YouTube.
+	link := mediaLink{url: hlsURL, since: madeAt(videoInfo), player: player, token: hlsPoToken, tokenSince: linkNow()}
+
 	// Step 1: Fetch the HLS master playlist
 	job.Logger.Info("fetching HLS master playlist")
 	manifestData, statusCode, err := fetchURL(ctx, hlsURL)
@@ -140,7 +142,9 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 		return nil, fmt.Errorf("fetch HLS manifest: %w", err)
 	}
 	if statusCode == http.StatusForbidden || statusCode == http.StatusGone {
-		reportRefusedLink(job, potProvider, fmt.Sprintf("the HLS master playlist (HTTP %d)", statusCode))
+		refused := link
+		refused.judgedAtOnce = true
+		reportRefusedLink(job, refused, players, potProvider, fmt.Sprintf("the HLS master playlist (HTTP %d)", statusCode))
 	}
 	if statusCode != http.StatusOK {
 		return nil, fmt.Errorf("failed to fetch HLS manifest: HTTP %d", statusCode)
@@ -180,7 +184,7 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	// the PO token, status check and 403 hook every one of them shares.
 	// Reuses hlsPoToken from the master-URL step above; no need to mint
 	// twice.
-	newHlsDownloader := func(playlistURL, outputFile, stream string, startSeq int) *engine.SegmentDownloader {
+	newHlsDownloader := func(playlistURL, outputFile, stream string, startSeq int) (*engine.SegmentDownloader, *linkHolder) {
 		if hlsPoToken != "" {
 			playlistURL = strings.TrimRight(playlistURL, "/") + "/pot/" + hlsPoToken
 			what := "variant"
@@ -208,9 +212,10 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 				return observeYouTubeStatusProbe(job, info, err)
 			},
 		})
-		// Wire OnCipherFailure for HLS so a 403 burst invalidates POT /
-		// visitor data / cipher caches. The playlist URL has POT in its path
-		// so we can't hot-swap it mid-loop; return "" and let the next
+		held := holdLink(link)
+		// Wire OnCipherFailure for HLS so a 403 burst reports the link and drops
+		// the visitor data (invalidate403Caches). The playlist URL has POT in its
+		// path so we can't hot-swap it mid-loop; return "" and let the next
 		// orchestrator-driven refresh rebuild the strategy with fresh values.
 		// Installed whenever a solver is, whatever the extraction's
 		// PlayerURL, as the DASH hooks are: the POT and visitor-data halves
@@ -221,11 +226,11 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 				tag = "HLS audio"
 			}
 			d.OnCipherFailure = func() string {
-				invalidate403Caches(job, videoInfo.HlsPlayerURL(), players, potProvider, tag)
+				invalidate403Caches(job, held.refused(d), players, potProvider, tag)
 				return ""
 			}
 		}
-		return d
+		return d, held
 	}
 
 	result := &DownloadResult{
@@ -249,7 +254,7 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 			result.AdvertisedAudio = true
 			result.AudioItag = hlsItagOf(rendition.URI)
 			result.AudioPath = filepath.Join(job.StagingDir, hlsAudioFile)
-			result.AudioDownloader = newHlsDownloader(rendition.URI, result.AudioPath, "audio", job.AudioStartSeq)
+			result.AudioDownloader, result.AudioLink = newHlsDownloader(rendition.URI, result.AudioPath, "audio", job.AudioStartSeq)
 			noteAdvertisedAudio(result)
 			if err := waitForPlayback(ctx, job, videoInfo, videoInfo.HlsManifestAvailableAt, videoInfo.HlsManifestSource, "HLS"); err != nil {
 				return nil, fmt.Errorf("HLS: waiting out the pre-roll ad: %w", err)
@@ -314,12 +319,12 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 		}
 		videoStart, audioStart = levelFreshHlsPair(job, result.VideoPath, filepath.Join(job.StagingDir, hlsAudioFile), videoStart, audioStart)
 	}
-	result.VideoDownloader = newHlsDownloader(bestVariant.URL, result.VideoPath, "video", videoStart)
+	result.VideoDownloader, result.VideoLink = newHlsDownloader(bestVariant.URL, result.VideoPath, "video", videoStart)
 	if audioRendition != nil {
 		result.HasAudio = true
 		result.AudioItag = hlsItagOf(audioRendition.URI)
 		result.AudioPath = filepath.Join(job.StagingDir, hlsAudioFile)
-		result.AudioDownloader = newHlsDownloader(audioRendition.URI, result.AudioPath, "audio", audioStart)
+		result.AudioDownloader, result.AudioLink = newHlsDownloader(audioRendition.URI, result.AudioPath, "audio", audioStart)
 	}
 
 	// Kept beside the staged files for a finalize that has no result (a

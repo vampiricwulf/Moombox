@@ -18,12 +18,14 @@ var lengths = sessionLengths{
 	video:  45 * time.Second,
 	helper: 40 * time.Second,
 	others: 5 * time.Second,
+	player: 2 * time.Minute,
 }
 
 type sessionLengths struct {
 	idle, live, pause, video time.Duration
 	helper                   time.Duration // for the helper to end by itself; a script worker takes 30 s
 	others                   time.Duration // for whatever the program has started to end after it
+	player                   time.Duration // for a script worker to solve one n; longer than its own limits
 }
 
 // errNeedless ends a part of the session that there is no reason for.

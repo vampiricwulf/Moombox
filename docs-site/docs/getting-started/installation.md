@@ -210,6 +210,9 @@ TimeoutStopSec=60
 # Stop only Moombox itself, which stops its FFmpeg and helper processes in
 # order; anything still running after TimeoutStopSec is killed.
 KillMode=mixed
+# If the kernel runs out of memory and kills one of the helper processes,
+# keep Moombox running. By default systemd would stop the whole service.
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target

@@ -7,7 +7,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -42,7 +44,8 @@ func newStage(program, folder string) (_ *stage, err error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &stage{folder: folder, program: filepath.Join(folder, filepath.Base(program)), env: environment(os.Environ(), folder)}
+	path, err := programs(folder)
+	s := &stage{folder: folder, program: filepath.Join(folder, filepath.Base(program)), env: append(environment(os.Environ(), folder), "PATH="+path)}
 	for _, sub := range folders {
 		err = cmp.Or(err, os.MkdirAll(filepath.Join(folder, sub), 0o755))
 	}
@@ -59,6 +62,44 @@ func newStage(program, folder string) (_ *stage, err error) {
 	return s, nil
 }
 
+// openers are the programs with which a Moombox opens its dashboard in the user's browser,
+// in any release and on any system. It does that at each start, and no setting keeps it
+// from it. With reg it could get back the whole PATH on Windows.
+var openers = []string{"explorer", "cmd", "xdg-open", "open", "reg"}
+
+// programs returns the PATH for the program: it finds FFmpeg and ffprobe there, and none
+// of the openers.
+func programs(folder string) (path string, err error) {
+	links := filepath.Join(folder, "programs")
+	if err := os.Mkdir(links, 0o755); err != nil {
+		return "", err
+	}
+	places := []string{links}
+	for _, name := range []string{"ffmpeg", "ffprobe"} {
+		file, err := exec.LookPath(name)
+		if err != nil {
+			continue // The program says by itself what it misses.
+		}
+		if runtime.GOOS == "windows" { // where a link takes a privilege
+			places = append(places, filepath.Dir(file))
+		} else if err := os.Symlink(file, filepath.Join(links, name)); err != nil {
+			return "", err
+		}
+	}
+	for _, place := range places {
+		entries, err := os.ReadDir(place)
+		if err != nil {
+			return "", err
+		}
+		for _, e := range entries {
+			if name := strings.ToLower(e.Name()); slices.Contains(openers, strings.TrimSuffix(name, filepath.Ext(name))) {
+				return "", fmt.Errorf("%s is beside FFmpeg: with it the program would open its dashboard in the browser", filepath.Join(place, e.Name()))
+			}
+		}
+	}
+	return strings.Join(places, string(os.PathListSeparator)), nil
+}
+
 // folders are the variables that name a user's folders, on Windows and on Linux, and
 // where in the stage's folder these are.
 var folders = map[string]string{
@@ -69,9 +110,9 @@ var folders = map[string]string{
 // tuning are the variables that change how much memory and time Go and Node need.
 var tuning = []string{"GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GODEBUG", "NODE_OPTIONS"}
 
-// environment returns the environment of the program: ours, without any variable that
-// is Moombox's own or would change the figures, and with every folder inside of the given
-// one.
+// environment returns the environment of the program, without its PATH: ours, without any
+// variable that is Moombox's own or would change the figures, and with every folder inside
+// of the given one.
 func environment(ours []string, folder string) []string {
 	env := []string{"_MOOMBOX_CHILD=1"} // without the launcher, which would take the lock of the user's Moombox
 	for name, sub := range folders {
@@ -81,7 +122,7 @@ func environment(ours []string, folder string) []string {
 		name, _, _ := strings.Cut(strings.ToUpper(v), "=") // Windows takes them in any case
 		own := strings.HasPrefix(name, "MOOMBOX") || strings.HasPrefix(name, "_MOOMBOX")
 		// The XDG ones would be followed instead of HOME.
-		if _, ok := folders[name]; !ok && !own && !strings.HasPrefix(name, "XDG_") && !slices.Contains(tuning, name) {
+		if _, ok := folders[name]; !ok && !own && name != "PATH" && !strings.HasPrefix(name, "XDG_") && !slices.Contains(tuning, name) {
 			env = append(env, v)
 		}
 	}
