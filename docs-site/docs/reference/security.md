@@ -305,7 +305,7 @@ Some actions are allowed only over a direct loopback connection, whatever
 | The cookie login browser (start, finish, cancel) | It opens a browser on this machine's desktop |
 | **Open Folder** for a job | It opens a file manager on this machine |
 | **Update Now** (applying an update); the page's address must also be `localhost`, `127.0.0.1` or `::1` | Replacing the binary is high-impact |
-| The yt-dlp plugin's PO-token endpoints (`/get_pot`, `/invalidate_caches`, `/invalidate_it`, `/minter_cache`, `/pot_stats`) | They mint tokens with your session |
+| The yt-dlp plugin's PO-token endpoints (`/get_pot`, `/invalidate_caches`, `/invalidate_it`, `/minter_cache`, `/pot_stats`) | They make Moombox ask YouTube and Google for tokens, from your address |
 
 In Docker none of these work through a published port, because no connection
 there is loopback. That is why the first password is set in `config.toml`
