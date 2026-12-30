@@ -46,6 +46,11 @@ func TestRoutes(t *testing.T) {
 				if !strings.Contains(err.Error(), "GenerateIT") || !strings.Contains(err.Error(), "att/log") {
 					t.Errorf("the error is %q, want both routes in it", err)
 				}
+
+				// That neither gives one says nothing against the current one.
+				clear(w.web.instead)
+				w.wantToken(t, "when both work again", "video", true)
+				w.wantWeb(t, "when both work again", "GenerateIT")
 			})
 		})
 	}
@@ -189,9 +194,21 @@ func TestTheCurrentRoute(t *testing.T) {
 			w.refused(token, judged)
 			<-done
 			w.wantWeb(t, "the mint", "GenerateIT")
+			fresh(t, w, "the next one", "att/log") // the mint has not brought its route back
 			w.sleep(judged)
 			w.refused(late, judged)
 			fresh(t, w, "after a refusal of its token", "att/log")
+		},
+		"a refusal while the held page makes a token": func(t *testing.T, w *world) {
+			// Then the maker looks up where the refused one comes from while it notes that of the
+			// new one. Without the lock that ends the program, and the race detector sees it.
+			token := fresh(t, w, "at first", "GenerateIT")
+			w.host.takes["token"] = 2 * time.Second
+			done := beside(t, func() { w.wantToken(t, "the mint", "video", false) })
+			time.Sleep(time.Second)
+			w.refused(token, judged)
+			<-done
+			fresh(t, w, "after the refusal", "att/log")
 		},
 
 		"GenerateIT stands in for att/log": func(t *testing.T, w *world) {
@@ -199,10 +216,12 @@ func TestTheCurrentRoute(t *testing.T) {
 			fresh(t, w, "after a refusal", "att/log")
 			w.sleep(3 * time.Hour)
 			w.web.instead["homepage"] = status(500)
-			w.refused(fresh(t, w, "with a homepage that is too old", "GenerateIT"), judged)
+			standIn := fresh(t, w, "with a homepage that is too old", "GenerateIT")
 			clear(w.web.instead)
 			time.Sleep(time.Minute)
-			fresh(t, w, "with a new one, after a refusal of GenerateIT's", "att/log")
+			fresh(t, w, "with a new one", "att/log")
+			w.refused(standIn, judged)
+			fresh(t, w, "after a refusal of GenerateIT's", "att/log")
 		},
 		"a homepage without a challenge": func(t *testing.T, w *world) {
 			w.web.homepage = func(n int) string { return strings.Replace(homepageWith(n, "a"), `"challenge"`, `"other"`, 1) }

@@ -41,6 +41,7 @@ type trial struct {
 	begun time.Time
 	end   func() // ends Run and returns when it has ended
 	moved *atomic.Int64
+	quiet bool // see look
 
 	mu     sync.Mutex
 	does   map[Capability]func(context.Context) error // what a check does; nil: it succeeds
@@ -116,8 +117,17 @@ func (x *trial) moveClock(d time.Duration) {
 	x.moved.Add(int64(d))
 }
 
+// look asks the watch something, which would never end if the watch called us with its lock
+// held. But then all that the watch does around a call is in order, and the race detector
+// does not see where it lacks the lock. So the test for that is quiet.
+func (x *trial) look() {
+	if !x.quiet {
+		x.Status()
+	}
+}
+
 func (x *trial) isPaused() bool {
-	x.Status()
+	x.look()
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	return x.paused
@@ -129,10 +139,9 @@ func (x *trial) pause(on bool) {
 	x.paused = on
 }
 
-// note adds a line to one of the lists. Like isPaused it also asks the watch
-// something, which would never end if the watch called it with its lock held.
+// note adds a line to one of the lists.
 func (x *trial) note(list *[]string, text string) {
-	x.Status()
+	x.look()
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	*list = append(*list, fmt.Sprintf("%v %s", time.Since(x.begun), text))
@@ -192,7 +201,7 @@ type trialLog struct{ x *trial }
 func (l trialLog) line(level, msg string, args []any) {
 	l.x.note(&l.x.logged, strings.TrimSpace(level+" "+msg+" "+fmt.Sprint(args...)))
 }
-func (l trialLog) Debug(string, ...any)          { l.x.Status() }
+func (l trialLog) Debug(string, ...any)          { l.x.look() }
 func (l trialLog) Info(msg string, args ...any)  { l.line("info", msg, args) }
 func (l trialLog) Warn(msg string, args ...any)  { l.line("warn", msg, args) }
 func (l trialLog) Error(msg string, args ...any) { l.line("error", msg, args) }
@@ -427,6 +436,10 @@ func TestAFailureOfItsOwnOutlivesTheOutage(t *testing.T) {
 			"2m0s tokens since 0s, next 6m30s: "+noWorker+"; signatures since 0s, next 6m30s: "+errUnsolved.Error(),
 			"2m0s signatures since 0s, next 6m30s: "+errUnsolved.Error(),
 			"6m30s signatures since 0s, next 11m30s: "+errUnsolved.Error())
+		// The reason of another outage ends with it. The next check can be half an hour away.
+		x.Report(Tokens, "", errNoWorker)
+		x.Report(Tokens, "", nil)
+		x.wantStatus("signatures since 0s, next 11m30s: " + errUnsolved.Error())
 		x.Report(Signatures, "A", nil)
 		synctest.Wait()
 		x.wantStatus("all is well")
@@ -470,6 +483,15 @@ func TestAPlayerThatEndsTheWorker(t *testing.T) {
 		x.Report(Signatures, "B", nil)
 		synctest.Wait()
 		x.wantStatus("all is well")
+
+		// YouTube brings C while B is only suspected. When B then fails for a reason of its own, C
+		// is still the newer one. So it is over when C works, or a warning would stay for a day.
+		x.Report(Signatures, "B", errNoWorker)
+		x.Report(Signatures, "C", errNoWorker)
+		x.Report(Signatures, "B", errNoAnswer)
+		x.Report(Signatures, "C", nil)
+		synctest.Sleep(time.Hour)
+		x.wantChecks("30s tokens", "30s signatures B", "1m30s signatures B", "2m0s tokens")
 	})
 }
 
@@ -703,7 +725,9 @@ func TestSleepCounts(t *testing.T) {
 
 func TestManyAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		x := newTrial(t).run()
+		x := newTrial(t)
+		x.quiet = true
+		x.run()
 		x.finds(Tokens, errNoWorker, time.Second)
 		x.finds(Signatures, errNoAnswer, time.Second)
 		reasons := []error{errNoAnswer, errNoWorker, nil, errors.New("another"), context.Canceled}

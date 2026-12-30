@@ -147,6 +147,9 @@ func TestPotProvider_InflightDedup(t *testing.T) {
 			t.Errorf("InflightWaits = %d, want 2: one leads the mint, the other two join it", got)
 		}
 		close(release)
+		// While the mints end: without the lock around the finished tokens that can end the
+		// program, and the race detector sees it.
+		reportLink(pp)
 
 		for i, c := range append(replies, other) {
 			if r := <-c; r.err != nil || r.token != "dedup-token" {
@@ -155,7 +158,7 @@ func TestPotProvider_InflightDedup(t *testing.T) {
 		}
 		got := maker.told()
 		slices.Sort(got)
-		if want := []string{"mint dedup-binding", "mint other-binding"}; !slices.Equal(got, want) {
+		if want := []string{linkReported, "mint dedup-binding", "mint other-binding"}; !slices.Equal(got, want) {
 			t.Errorf("the maker was told %q, want one mint for each binding", got)
 		}
 	})

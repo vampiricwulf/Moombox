@@ -106,7 +106,8 @@ func TestCanonicalizeChallengeRejectsReflectionEndpoints(t *testing.T) {
 func TestCanonicalizeChallengeRejectsEncodedPaths(t *testing.T) {
 	for _, value := range []string{
 		"//www.google.com/complete/search%3Fclient=firefox&jsonp=payload.js",
-		"//www.google.com/js/th/a%2Fb.js", // decoded, it would do
+		"//www.google.com/js/th/a%2Fb.js",                     // decoded, it would do
+		"//www.google.com/complete/search.js%3Fjsonp=payload", // what comes after the .js counts, too
 	} {
 		wantRefused(t, value, homepage(challengeWith(value)), atnBadInterpPath)
 	}

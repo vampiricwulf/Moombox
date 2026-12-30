@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/vampiricwulf/Moombox/internal/jshost"
 	"github.com/vampiricwulf/Moombox/internal/ythelper"
 )
 
@@ -206,6 +207,22 @@ func TestWhatDownloadsReport(t *testing.T) {
 		x.solved("abcdef12-tcl", errCheckPlayer)
 		synctest.Sleep(time.Minute)
 		x.want(t, "what has failed", "30s token", "31s tokens work", "31s "+checkedTCL, "33s signatures work")
+		// The watch hears of a success as well. Otherwise a warning would stay until its next
+		// check, or for a day if that asks for a player that YouTube has given up.
+		x.minted(errCheckHomepage)
+		x.minted(nil)
+		synctest.Sleep(time.Minute)
+		x.want(t, "what has failed and then works", "1m0s tokens work")
+
+		// And it hears of an outage that no download reports, or it would not check. Such an outage
+		// can begin at any time.
+		host := jshost.New(jshost.Options{Exe: func() (string, error) { return "", errCheckPlayer }, Logger: &nopLogger{}})
+		defer host.Close()
+		x.tellOfOutages(x.ctx, host)
+		synctest.Sleep(90 * time.Second) // the first look finds that all is well
+		host.OpenPage(x.ctx)             // waits a minute for a worker
+		synctest.Sleep(35 * time.Second)
+		x.want(t, "an outage", "5m0s token", "5m1s tokens work", "5m1s homepage", "5m1s "+checkedMain, "5m3s signatures work")
 	})
 }
 
