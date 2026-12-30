@@ -41,7 +41,7 @@ func runPrepared(t *testing.T, code string) (solve func(function, challenge stri
 // TestEjsPortPinMatchesVendoredEjs: the port names the ejs it mirrors, and that is
 // the one that Moombox ships, unless a note says why it is not (checkEjsPin).
 func TestEjsPortPinMatchesVendoredEjs(t *testing.T) {
-	vendored, err := os.ReadFile(filepath.Join("..", "..", "bgutil-sidecar", "vendor", "ejs", "VERSION"))
+	vendored, err := os.ReadFile(filepath.Join("..", "..", "jspage", "vendor", "ejs", "VERSION"))
 	if err != nil {
 		t.Fatalf("read the vendored ejs pin: %v", err)
 	}

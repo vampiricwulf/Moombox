@@ -55,7 +55,7 @@ var specDocs = []string{
 
 // citationPrefixes are the repo-relative roots a path citation may start
 // with. A backticked token starting with anything else is prose.
-var citationPrefixes = []string{"internal/", "cmd/", "web/", "tools/", "docs/", "bgutil-sidecar/", ".github/"}
+var citationPrefixes = []string{"internal/", "cmd/", "web/", "tools/", "docs/", "jspage/", "bgutil-sidecar/", ".github/"}
 
 // buildArtifacts are cited paths that are gitignored BUILD OUTPUTS rather than
 // tracked sources: the per-platform Node blobs `go run ./tools/fetch-node`
