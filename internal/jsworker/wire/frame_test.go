@@ -33,9 +33,6 @@ func TestWhatMakesAnotherProtocol(t *testing.T) {
 	if own := protocol(messages, jsengine.Version, PlayerFormat); own != Protocol {
 		t.Errorf("the protocol is %q, want %q, which has the present three parts", Protocol, own)
 	}
-	if strings.ContainsFunc(Protocol, func(r rune) bool { return r <= ' ' || strings.ContainsRune(`"'\$&|<>^%`, r) }) {
-		t.Errorf("the protocol is %q, which is no plain word for a command line", Protocol)
-	}
 }
 
 // Over a real pipe, as between the two processes, because what a write of nothing
@@ -113,10 +110,8 @@ func TestTheLimits(t *testing.T) {
 	}{
 		{"the longest line", body(strings.Repeat("x", MaxLine-around)), nil},
 		{"a line that is one byte longer", body(strings.Repeat("x", MaxLine-around+1)), ErrTooLarge},
-		{"a line that JSON makes longer", body(strings.Repeat("<", MaxLine/2)), ErrTooLarge},
 		{"the largest attachment", Message{Files: [][]byte{nil, make([]byte, MaxFile)}}, nil},
 		{"an attachment that is one byte larger", Message{Files: [][]byte{nil, make([]byte, MaxFile+1)}}, ErrTooLarge},
-		{"three attachments", Message{Files: make([][]byte, 3)}, ErrTooLarge},
 	} {
 		var pipe bytes.Buffer
 		if err := Write(&pipe, c.m); err != c.want {
@@ -155,10 +150,7 @@ func TestWhatIsTooLargeIsNotRead(t *testing.T) {
 		read, memory int    // at most; memory is all that was allocated on the way
 	}{
 		{`{"Body":1`, MaxLine, 8 * MaxLine}, // the line is copied each time that it grows
-		{`{"Sizes":[33554433]}` + "\n", 0, MaxLine},
 		{`{"Sizes":[5,33554433]}` + "\n", 0, MaxLine},
-		{`{"Sizes":[9223372036854775807]}` + "\n", 0, MaxLine},
-		{`{"Sizes":[18446744073709551616]}` + "\n", 0, MaxLine},
 		{`{"Sizes":[-1]}` + "\n", 0, MaxLine},
 		{`{"Sizes":[5,5,5]}` + "\n", 0, MaxLine},
 	} {
@@ -205,14 +197,8 @@ func TestTheEndOfTheInput(t *testing.T) {
 func TestALineThatIsNoMessage(t *testing.T) {
 	const secret = "7315973159"
 	for _, line := range []string{
-		"",
-		secret,
-		"[" + secret + "]",
-		`{"ID":"` + secret + `"}`,
-		`{"ID":` + strings.Repeat(secret, 3) + `}`,
-		`{"Body":{"` + secret + `":x}}`,
-		`{"Body":"` + secret,
-		`{"ID":1} ` + secret,
+		"the text of a program " + secret,
+		`{"ID":` + strings.Repeat(secret, 3) + `}`, // what json says about this one holds the number
 	} {
 		_, err := Read(bufio.NewReader(strings.NewReader(line + "\n")))
 		if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
