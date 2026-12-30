@@ -101,6 +101,13 @@ pot_provider_url = "http://127.0.0.1:4416"
 segment_retry_delay_cap = 30
 segment_live_check_retries = 3
 
+[bgutils]
+use_sidecar = true
+
+[memory]
+sidecar_soft_limit_mb = 200
+sidecar_hard_limit_mb = 512
+
 [auto_cookies]
 enabled = true
 browser_profile_dir = "./profile"
@@ -134,6 +141,23 @@ tags = ["a"]
 	if cfg.Network.Port != 8080 || cfg.Paths.OutputDirectory != "./out" || !cfg.Cookies.AutoEnabled {
 		t.Errorf("the legacy file did not migrate: port %d, output %q, auto cookies %v",
 			cfg.Network.Port, cfg.Paths.OutputDirectory, cfg.Cookies.AutoEnabled)
+	}
+}
+
+// migrateOldFormat reads its keys by their exact name. In another letter case they
+// have no effect, unlike a key that the struct decode takes or once took, so
+// "not recognised" is true there and has to be said.
+//
+// Mutant: every one of legacyKeys known in any letter case (both keys are ignored
+// without a word).
+func TestAMigratedKeyInAnotherLetterCaseIsReportedUnknown(t *testing.T) {
+	cfg := loadBody(t, "Allow_Lan = true\n\n[Downloader]\nOutput_Directory = \"./out\"\n")
+	if d := Defaults(); cfg.Network.NetworkAccess != d.Network.NetworkAccess || cfg.Paths.OutputDirectory != d.Paths.OutputDirectory {
+		t.Fatalf("premise lost: the migration takes its keys in any letter case (network_access %q, output_directory %q)",
+			cfg.Network.NetworkAccess, cfg.Paths.OutputDirectory)
+	}
+	if want := []string{"Allow_Lan", "Downloader.Output_Directory"}; !slices.Equal(cfg.UnknownOnLoad, want) {
+		t.Errorf("UnknownOnLoad = %q, want %q", cfg.UnknownOnLoad, want)
 	}
 }
 

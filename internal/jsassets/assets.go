@@ -71,7 +71,7 @@ func unpack(file string) (io.Reader, int) {
 
 // ejsFolder is where ejs is in the repository. jspage/bundle/build-ejs.mjs names
 // it too.
-const ejsFolder = "bgutil-sidecar/vendor/ejs"
+const ejsFolder = "jspage/vendor/ejs"
 
 // InputsHash identifies everything that the two scripts are made from, in the
 // repository whose root is given. The build records it, and a test compares it

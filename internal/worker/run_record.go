@@ -114,7 +114,7 @@ func (r *runRecord) canSwitchBack() bool {
 // It re-arms one fallback (owner decision PE-3): the mid-stream switch that
 // put the capture on the path it leaves (fallbackKey) is given back, so a
 // second systemic failure later in the run — the same transient cause
-// again, a sidecar restart, a player CDN outage — can fall back once more,
+// again: no script worker, a player CDN outage — can fall back once more,
 // in a new part with the recordings so far kept, where it found the switch
 // spent and the capture stopped on the failure. One use only, the switch
 // the capture is leaving: a no-JS attempt that found no pair before the HLS

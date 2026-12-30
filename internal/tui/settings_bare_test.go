@@ -360,7 +360,7 @@ func TestBareSettingsFrames(t *testing.T) {
 		want  []string
 	}{
 		{"network", nil, []string{
-			"Settings 1/13 Network",
+			"Settings 1/12 Network",
 			"> Port",
 			"  774",
 			"  Network access  [localhost]",
@@ -368,7 +368,7 @@ func TestBareSettingsFrames(t *testing.T) {
 			"Tab:section Esc:close ↑↓:field",
 		}},
 		{"network, a toggle row", []string{"right"}, []string{
-			"Settings 1/13 Network        *",
+			"Settings 1/12 Network        *",
 			"  Network access  [localhost]",
 			"*>HTTPS enabled",
 			"  [Yes] / No",
@@ -376,7 +376,7 @@ func TestBareSettingsFrames(t *testing.T) {
 			"pw:none  `:set",
 		}},
 		{"save prompt", nil, []string{
-			"Settings 1/13 Network        *",
+			"Settings 1/12 Network        *",
 			"*>Port",
 			"  7741",
 			"  Network access  [localhost]",
@@ -408,7 +408,7 @@ func TestBareSettingsFrames(t *testing.T) {
 			"Enter:confirm  Esc:cancel",
 		}},
 		{"the installer refused", nil, []string{
-			"Settings 2/13 Paths",
+			"Settings 2/12 Paths",
 			"> FFmpeg path",
 			"",
 			"Enlarge the terminal to 60x20",
@@ -416,7 +416,7 @@ func TestBareSettingsFrames(t *testing.T) {
 			"Tab:section Esc:close ↑↓:field",
 		}},
 		{"channels", []string{"down"}, []string{
-			"Settings 12/13 Channels",
+			"Settings 11/12 Channels",
 			"  YT Some Channel Name That I…",
 			"> TW streamer_name (disabled)",
 			"  YT Channel 0",
@@ -440,7 +440,7 @@ func TestBareSettingsFrames(t *testing.T) {
 			"",
 		}},
 		{"integrations", []string{"down"}, []string{
-			"Settings 13/13 Integrations",
+			"Settings 12/12 Integrations",
 			"  …/1234567890123456789",
 			"> https://hooks.example… Muted",
 			"  …/5555555555555555555",
@@ -448,7 +448,7 @@ func TestBareSettingsFrames(t *testing.T) {
 			"A:add  Ent:edit  D:del  T:test",
 		}},
 		{"integrations, a test sent, delete armed", nil, []string{
-			"Settings 13/13 Integrations",
+			"Settings 12/12 Integrations",
 			"> …/1234567890123456789",
 			"  https://hooks.example… Muted",
 			"  …/5555555555555555555",

@@ -75,7 +75,7 @@ type DownloadOrchestrator struct {
 	db          *database.Database
 	queue       *JobQueue
 	solver      cipher.Solver
-	players     *cipher.GojaResolver
+	players     *cipher.Players
 	potProvider *bgutils.PotProvider
 	notifier    notifications.Sender
 	// gapFillKick wakes the worker's gap-fill sweep (runTwitchGapFills) when
@@ -152,7 +152,7 @@ type DownloadOrchestrator struct {
 
 // NewDownloadOrchestrator creates a new orchestrator. players, solver and pp
 // are what it hands the download strategies (StrategyDeps).
-func NewDownloadOrchestrator(db *database.Database, queue *JobQueue, ffmpegPath string, logger logger, players *cipher.GojaResolver, solver cipher.Solver, pp *bgutils.PotProvider, nm notifications.Sender, conn Connectivity) *DownloadOrchestrator {
+func NewDownloadOrchestrator(db *database.Database, queue *JobQueue, ffmpegPath string, logger logger, players *cipher.Players, solver cipher.Solver, pp *bgutils.PotProvider, nm notifications.Sender, conn Connectivity) *DownloadOrchestrator {
 	muxRootCtx, muxRootCancel := context.WithCancel(context.Background())
 	return &DownloadOrchestrator{
 		muxer:         engine.NewMuxer(ffmpegPath, logger),
@@ -418,10 +418,10 @@ func (o *DownloadOrchestrator) ExecuteWithChat(ctx context.Context, jobCtx *JobC
 		"strategy", strategy.Kind())
 	if videoInfo.JSLess {
 		// yt-dlp's own warning when it extracts without a JS runtime
-		// (_video.py:2994-3000); here no solver could answer the player
+		// (_video.py:2994-3000); here nobody could answer the player
 		// (owner ruling RV-16): the extraction ranked visionos first, and
 		// the renditions only a JS-solving client serves are not there.
-		jobCtx.Logger.Warn("[Cipher] no solver can answer this player's JS challenges (the cipher sidecar is disabled or not running, and the goja fallback refuses the player or there is no player to solve with) — YouTube formats were ranked for a download without player JS (visionos first), and some formats may be missing",
+		jobCtx.Logger.Warn("[Cipher] nobody can answer this player's JS challenges (the YouTube helper cannot start, or it cannot solve this player) — YouTube formats were ranked for a download without player JS (visionos first), and some formats may be missing",
 			"jobID", jobCtx.Job.ID)
 	}
 	deps := o.strategyDeps()
@@ -962,6 +962,7 @@ func (o *DownloadOrchestrator) runVodDownloadWithRefresh(ctx context.Context, jo
 	for attempt := 1; ; attempt++ {
 		preVideo, preAudio := downloaderSeq(result.VideoDownloader), downloaderSeq(result.AudioDownloader)
 		if err := o.runDownloaders(ctx, result); err != nil {
+			o.reportRefusedLinks(jobCtx, result)
 			return result, err
 		}
 		if jobCtx.Job.Platform != "youtube" || ctx.Err() != nil {
@@ -972,6 +973,7 @@ func (o *DownloadOrchestrator) runVodDownloadWithRefresh(ctx context.Context, jo
 		if !behindHead {
 			return result, nil
 		}
+		o.reportRefusedLinks(jobCtx, result)
 		freshInfo, err := jobCtx.YT.GetVideoInfo(ctx, jobCtx.Job.VideoID)
 		if err != nil || freshInfo == nil {
 			o.logger.Warn("VOD refresh: re-extraction failed; keeping incomplete result", "err", err, "jobID", jobCtx.Job.ID)

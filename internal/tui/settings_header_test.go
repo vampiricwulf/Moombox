@@ -21,7 +21,7 @@ func newHeaderTestSettings() *SettingsModel {
 }
 
 // TestSettingsHeaderKeepsActiveSectionVisible: the twelve section names need
-// about 140 cells, and the header used to be one line cut at the box edge, so
+// about 120 cells, and the header used to be one line cut at the box edge, so
 // on an 80-column terminal Updates through Integrations were off screen even
 // while active, and the "N/12" counter always was. Now every section, stepped
 // to from the left and back from the right, is on screen when active, and the
@@ -73,30 +73,39 @@ func TestSettingsHeaderShowsEveryTabWhenTheyFit(t *testing.T) {
 }
 
 // TestSettingsHeaderWindowSlidesOneStep: moving one section past the window's
-// edge slides it by one, not to a re-centred position — the tabs a user just
-// passed stay where they were.
+// edge gives up only the tabs whose room the new one needs, and does not go to a
+// re-centred position — the tabs a user just passed stay where they were. Room
+// that is left over goes to the next tab on the right. Every width from a single
+// tab to the whole strip, as the names decide where a step passes the edge and
+// where room is left.
 //
-// Mutant: ignore prevStart (start from the active tab every render) — stepping
-// right from Network drops every tab left of the active one.
+// Mutants: ignore prevStart (start from the active tab every render) — stepping
+// right from Network drops every tab left of the active one; leave the left
+// side, or the right one, unfilled after a step past the edge.
 func TestSettingsHeaderWindowSlidesOneStep(t *testing.T) {
-	const avail = 60
-	start, end := settingsTabWindow(0, 0, avail)
-	if start != 0 {
-		t.Fatalf("first window starts at %d, want 0", start)
-	}
-	for active := 1; active < len(sections); active++ {
-		prevStart, prevEnd := start, end
-		start, end = settingsTabWindow(prevStart, active, avail)
-		if active < start || active >= end {
-			t.Fatalf("active %d outside window [%d,%d)", active, start, end)
+	for avail := 20; avail <= settingsTabStripWidth(0, len(sections)); avail++ {
+		start, end := settingsTabWindow(0, 0, avail)
+		if start != 0 {
+			t.Fatalf("%d cells: first window starts at %d, want 0", avail, start)
 		}
-		if active < prevEnd && start != prevStart {
-			t.Errorf("active %d was already visible in [%d,%d) but the window moved to [%d,%d)",
-				active, prevStart, prevEnd, start, end)
-		}
-		if active == prevEnd && end != active+1 && end != len(sections) {
-			t.Errorf("stepping past the edge to %d gave [%d,%d); want it to be the last tab shown",
-				active, start, end)
+		for active := 1; active < len(sections); active++ {
+			prevStart, prevEnd := start, end
+			start, end = settingsTabWindow(prevStart, active, avail)
+			if active < start || active >= end {
+				t.Fatalf("%d cells: active %d outside window [%d,%d)", avail, active, start, end)
+			}
+			if active < prevEnd && start != prevStart {
+				t.Errorf("%d cells: active %d was already visible in [%d,%d) but the window moved to [%d,%d)",
+					avail, active, prevStart, prevEnd, start, end)
+			}
+			if active == prevEnd && start > 0 && settingsTabStripWidth(start-1, active+1) <= avail {
+				t.Errorf("%d cells: stepping past the edge to %d gave [%d,%d), which gives up a tab that still fits",
+					avail, active, start, end)
+			}
+			if end < len(sections) && settingsTabStripWidth(start, end+1) <= avail {
+				t.Errorf("%d cells: active %d gave [%d,%d), which leaves room for one more tab on the right",
+					avail, active, start, end)
+			}
 		}
 	}
 }

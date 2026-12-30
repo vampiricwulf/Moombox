@@ -126,7 +126,7 @@ const (
 )
 
 // renderHeader draws "Settings ─ <tabs>   N/M". All twelve section names
-// need about 140 cells, more than most terminals give, and the single
+// need about 120 cells, more than most terminals give, and the single
 // truncated line it used to be cut the later sections off — the active one
 // included — and the counter with them. The strip now shows the window of
 // tabs that fits, slid to keep the active one on screen, with ‹ / › where
@@ -184,10 +184,11 @@ func settingsTabStripWidth(start, end int) int {
 
 // settingsTabWindow picks the sections [start, end) the header shows in
 // avail cells: all of them when they fit, otherwise a window holding the
-// active section. The window starts where it last did (prevStart), so moving
-// one section slides it by one instead of re-centring it, and it is filled
-// from both sides as far as it fits. A window too narrow for even the active
-// tab still returns it; renderHeader's MaxWidth cuts the line.
+// active section. The window starts where it last did (prevStart), so a step
+// past its edge gives up only the tabs whose room the new one needs instead of
+// re-centring it, and it is filled from both sides as far as it fits. A window
+// too narrow for even the active tab still returns it; renderHeader's MaxWidth
+// cuts the line.
 func settingsTabWindow(prevStart, active, avail int) (start, end int) {
 	n := len(sections)
 	if settingsTabStripWidth(0, n) <= avail {
@@ -199,7 +200,8 @@ func settingsTabWindow(prevStart, active, avail int) (start, end int) {
 		end++
 	}
 	if active >= end {
-		// Moved past the right edge: the active tab becomes the last one.
+		// Moved past the right edge: the active tab, then as many before it as
+		// fit, and after it only what still has room.
 		start, end = active, active+1
 	}
 	for start > 0 && settingsTabStripWidth(start-1, end) <= avail {
@@ -1152,7 +1154,7 @@ func (m *SettingsModel) renderRestartOverlay() string {
 	// a list naming four things they did not touch reads this as a prompt about
 	// something else and dismisses it — which is the failure the whole entry
 	// exists to prevent.
-	content.WriteString(DimStyle.Render("port, network access, connectivity probe targets, database path, log settings, cookie settings, sidecar settings, Twitch Client-ID"))
+	content.WriteString(DimStyle.Render("port, network access, connectivity probe targets, database path, log settings, cookie settings, Twitch Client-ID"))
 	content.WriteString("\n\n")
 	// The warning the update restart gives (restart_warning.go): this is the
 	// same process restart.

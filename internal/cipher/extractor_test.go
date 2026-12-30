@@ -1,27 +1,92 @@
 package cipher
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/dop251/goja/ast"
 	"github.com/dop251/goja/parser"
+
+	"github.com/vampiricwulf/Moombox/internal/jsengine"
 )
 
-// TestEjsPortPinMatchesVendoredEjs: the port names the ejs it mirrors, and
-// that must be the ejs the sidecar runs. Bumping the vendored ejs without
-// bringing the port in line (and checking it with TestEjsPortVectors in
-// internal/jsworker) fails here.
+// runPrepared runs a prepared player the way the script worker does, in the same engine.
+// solve asks its function n or sig.
+func runPrepared(t *testing.T, code string) (solve func(function, challenge string) (string, error)) {
+	t.Helper()
+	engine, err := jsengine.New(256 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(engine.Close)
+	if _, err := engine.Eval("var solvers={};!function(_result){" + code + "\n}(solvers)"); err != nil {
+		t.Fatalf("the prepared player does not run: %v", err)
+	}
+	return func(function, challenge string) (string, error) {
+		quoted, err := json.Marshal(challenge)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return engine.Eval(fmt.Sprintf("solvers.%s(%s)", function, quoted))
+	}
+}
+
+// TestEjsPortPinMatchesVendoredEjs: the port names the ejs it mirrors, and that is
+// the one that Moombox ships, unless a note says why it is not (checkEjsPin).
 func TestEjsPortPinMatchesVendoredEjs(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "bgutil-sidecar", "vendor", "ejs", "VERSION"))
+	vendored, err := os.ReadFile(filepath.Join("..", "..", "jspage", "vendor", "ejs", "VERSION"))
 	if err != nil {
 		t.Fatalf("read the vendored ejs pin: %v", err)
 	}
-	if got := strings.TrimSpace(string(b)); got != ejsPortVersion {
-		t.Errorf("bgutil-sidecar/vendor/ejs/VERSION is %s, the Go port mirrors %s: port the ejs change (internal/cipher/extractor.go), run TestEjsPortVectors (internal/jsworker), then move ejsPortVersion",
-			got, ejsPortVersion)
+	note, err := os.ReadFile("ejs_ahead.txt")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("read the note about it: %v", err)
+	}
+	if err := checkEjsPin(string(vendored), ejsPortVersion, string(note)); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCheckEjsPin(t *testing.T) {
+	const (
+		port   = "1111111111111111111111111111111111111111"
+		newer  = "2222222222222222222222222222222222222222"
+		reason = "YouTube has a new kind of player, and upstream solves it"
+	)
+	for _, c := range []struct {
+		name, vendored, note string
+		want                 []string // what the error has to say, nil for no error
+	}{
+		{"the port has followed", port, "", nil},
+		{"it has not", newer, "", []string{newer, port, "extractor.go", "ejs_ahead.txt"}},
+		{"it has not, and a note says why", newer, newer + "\n" + reason, nil},
+		{"with the line ends of Windows", newer + "\r\n", newer + "\r\n\r\n" + reason + "\r\n", nil},
+		{"the note is about another ejs", newer, port + "\n" + reason, []string{newer, "ejs_ahead.txt", "first line"}},
+		{"the note does not name it in full", newer, newer[:7] + "\n" + reason, []string{newer, "ejs_ahead.txt", "first line"}},
+		{"the note does not begin with it", newer, "\n" + newer + "\n" + reason, []string{newer, "ejs_ahead.txt", "first line"}},
+		{"the note gives no reason", newer, newer + "\n \n", []string{"ejs_ahead.txt", "why"}},
+		{"the note is left over", port, port + "\n" + reason, []string{"delete", "ejs_ahead.txt"}},
+		{"the note is left over from the one before", port, newer + "\n" + reason, []string{"delete", "ejs_ahead.txt"}},
+		{"nobody knows what is vendored", "\n", "\n" + reason, []string{"VERSION"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := checkEjsPin(c.vendored, port, c.note)
+			if (err != nil) != (c.want != nil) {
+				t.Fatalf("checkEjsPin = %v, want an error: %v", err, c.want != nil)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the error reads %q, want it to say %q", err, want)
+				}
+			}
+		})
 	}
 }
 
@@ -109,7 +174,7 @@ func bigArrayPool() string {
 // Mutants: createSolver not escaping the signature (the '%' rows fail);
 // the prototype-helper call dropped (no fin, so nothing transforms); the
 // side-effect calls kept (boom() throws); any route's match broken (no
-// solver, ErrExtractorMismatch); findArgs or resolveOp computing another key
+// solver, an error); findArgs or resolveOp computing another key
 // (the pool call sets no alr, so the URL has no s and n is unchanged);
 // findArgs' two-argument branch dropped, or one of its operators (the
 // pool-args rows of two literals); one of resolveOp's operator cases or its
@@ -143,11 +208,8 @@ func TestPreprocessPlayerRoutes(t *testing.T) {
 			if st.routes != tc.route {
 				t.Errorf("matched by %q, want %q", st.routes, tc.route)
 			}
-			solvers, err := getFromPrepared(code)
-			if err != nil {
-				t.Fatalf("getFromPrepared: %v", err)
-			}
-			if got, err := solvers.DecryptN("abc"); err != nil || got != "cba_n" {
+			solve := runPrepared(t, code)
+			if got, err := solve("n", "abc"); err != nil || got != "cba_n" {
 				t.Errorf("n(abc) = %q, %v; want cba_n", got, err)
 			}
 			for in, want := range map[string]string{
@@ -155,7 +217,7 @@ func TestPreprocessPlayerRoutes(t *testing.T) {
 				"A%B=C&D%": "%%B=C&DA",
 				"%2":       "2%",
 			} {
-				if got, err := solvers.DecryptSig(in); err != nil || got != want {
+				if got, err := solve("sig", in); err != nil || got != want {
 					t.Errorf("sig(%q) = %q, %v; want %q", in, got, err, want)
 				}
 			}
@@ -164,17 +226,23 @@ func TestPreprocessPlayerRoutes(t *testing.T) {
 }
 
 // TestPreprocessPlayerFindsNoBuilder: a player of the right shape with no
-// URL-builder function, and a player of another shape, are refused with
-// ErrExtractorMismatch rather than prepared into a copy that cannot answer.
+// URL-builder function, and a player of another shape, are refused rather than
+// prepared into a copy that cannot answer.
 func TestPreprocessPlayerFindsNoBuilder(t *testing.T) {
-	for name, src := range map[string]string{
-		"no builder":    synthPlayer(`var B=function(a){return a};`),
-		"another shape": `var a=1;var b=2;var c=3;`,
-		"unparsable":    `(function(){`,
+	for name, c := range map[string]struct{ src, want string }{
+		"no builder":    {synthPlayer(`var B=function(a){return a};`), "no URL-builder function"},
+		"another shape": {`var a=1;var b=2;var c=3;`, "unexpected structure"},
+		"unparsable":    {`(function(){`, "parse player"},
 	} {
-		if _, _, err := preprocessPlayer(src); !errors.Is(err, ErrExtractorMismatch) {
-			t.Errorf("%s: err = %v, want ErrExtractorMismatch", name, err)
-		}
+		wantRefused(t, name, c.src, c.want)
+	}
+}
+
+// wantRefused checks that the port does not prepare a player, and says why.
+func wantRefused(t *testing.T, name, src, why string) {
+	t.Helper()
+	if _, _, err := preprocessPlayer(src); err == nil || !strings.Contains(err.Error(), why) {
+		t.Errorf("%s: %v, want an error with %q", name, err, why)
 	}
 }
 
@@ -190,11 +258,7 @@ func TestPreprocessPlayerSolversMustAgree(t *testing.T) {
 	if st.solvers != 2 {
 		t.Fatalf("solvers = %d, want 2", st.solvers)
 	}
-	solvers, err := getFromPrepared(code)
-	if err != nil {
-		t.Fatalf("getFromPrepared: %v", err)
-	}
-	if got, err := solvers.DecryptN("abc"); err != nil || got != "cba_n" {
+	if got, err := runPrepared(t, code)("n", "abc"); err != nil || got != "cba_n" {
 		t.Errorf("two agreeing builders: n(abc) = %q, %v; want cba_n", got, err)
 	}
 
@@ -204,46 +268,22 @@ func TestPreprocessPlayerSolversMustAgree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("preprocessPlayer: %v", err)
 	}
-	solvers, err = getFromPrepared(code)
-	if err != nil {
-		t.Fatalf("getFromPrepared: %v", err)
-	}
-	if got, err := solvers.DecryptN("abc"); err == nil || !strings.Contains(err.Error(), "invalid solutions") {
+	if got, err := runPrepared(t, code)("n", "abc"); err == nil || !strings.Contains(err.Error(), "invalid solutions") {
 		t.Errorf("two disagreeing builders: n(abc) = %q, %v; want an invalid-solutions error", got, err)
 	}
 }
 
-// TestGetFromPreparedRunsTheSetupGlobals: the prepared copy runs in a bare
-// runtime, and ejs's setup gives the player the globals it reads at load
-// time: window and self are the global object, and location is YouTube's.
-func TestGetFromPreparedRunsTheSetupGlobals(t *testing.T) {
+// TestTheSetupGivesThePlayerItsGlobals: the engine is a bare one, and ejs's
+// setup gives the player the globals it reads at load time: window and self are
+// the global object, and location is YouTube's.
+func TestTheSetupGivesThePlayerItsGlobals(t *testing.T) {
 	code := ejsSetup + `
 _result.n = function() {
   return [window === globalThis, self === globalThis, self.location.origin, window.location.protocol, typeof document, typeof XMLHttpRequest].join(",");
 };`
-	solvers, err := getFromPrepared(code)
-	if err != nil {
-		t.Fatalf("getFromPrepared: %v", err)
-	}
-	got, err := solvers.DecryptN("")
+	got, err := runPrepared(t, code)("n", "")
 	if want := "true,true,https://www.youtube.com,https:,object,object"; err != nil || got != want {
 		t.Errorf("globals = %q, %v; want %q", got, err, want)
-	}
-}
-
-// TestSolverAnswerNullIsNoAnswer: ejs's solver answers null when the URL it
-// built has no value for the challenge. That is an error, not the text
-// "null" in a URL.
-func TestSolverAnswerNullIsNoAnswer(t *testing.T) {
-	solvers, err := getFromPrepared(`_result.n = function(){ return null }; _result.sig = function(){ return undefined };`)
-	if err != nil {
-		t.Fatalf("getFromPrepared: %v", err)
-	}
-	if got, err := solvers.DecryptN("x"); err == nil {
-		t.Errorf("n answered null: got %q, want an error", got)
-	}
-	if got, err := solvers.DecryptSig("x"); err == nil {
-		t.Errorf("sig answered undefined: got %q, want an error", got)
 	}
 }
 
@@ -271,6 +311,109 @@ func TestWalkVisitsInESTreeOrder(t *testing.T) {
 	}
 }
 
+// TestWalkLeavesOutWhatIsTooDeep: a sum is a tree as deep as it is long, and
+// the parser's limit for nesting does not count that. A walk to the bottom of
+// one with some millions of terms would need more stack than Go allows, which
+// ends the process. What stands beside such a tree is still visited.
+//
+// Mutant: walkDown without its depth check (it visits all of the sum).
+func TestWalkLeavesOutWhatIsTooDeep(t *testing.T) {
+	const terms = 2 * maxDepth
+	prog, err := parser.ParseFile(nil, "", "f("+strings.Repeat("a+", terms)+"a, beside)", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	visited, beside := 0, false
+	walkNodes(prog.Body[0], func(n ast.Node) bool {
+		visited++
+		id, ok := n.(*ast.Identifier)
+		beside = beside || ok && id.Name == "beside"
+		return true
+	})
+	if visited > 3*maxDepth || !beside {
+		t.Errorf("the walk visits %d nodes, and what is beside the sum: %v; want %d at most, and true", visited, beside, 3*maxDepth)
+	}
+}
+
+// TestHelperKeyOfALongName: a player can call a name of any length, and the
+// cost must not grow with the square of it.
+//
+// Mutant: the name put together anew for each part (400 MB for this one).
+func TestHelperKeyOfALongName(t *testing.T) {
+	const parts = 20_000
+	prog, err := parser.ParseFile(nil, "", "a"+strings.Repeat(".b[c]", parts/2), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	name, ok := helperKey(prog.Body[0].(*ast.ExpressionStatement).Expression)
+	runtime.ReadMemStats(&after)
+	if want := "a" + strings.Repeat(".b.c", parts/2); !ok || name != want {
+		t.Errorf("helperKey gives %.40q... with %d characters, %v, want %.40q... with %d", name, len(name), ok, want, len(want))
+	}
+	if took := (after.TotalAlloc - before.TotalAlloc) >> 20; took > 10 {
+		t.Errorf("helperKey took %d MB for a name of %d KB", took, len(name)>>10)
+	}
+}
+
+// TestPreprocessPlayerRefusesWhatWouldTakeTooMuch: the output holds a solver
+// of 1.5 KB for each function that looks like the URL builder, and for one of
+// the string-pool kind the whole player is searched, also when no solver
+// comes of it. A player full of them would take a hundred times its size, or
+// hours. And the parser keeps an error for each byte that is no text.
+//
+// Mutants: maxBuilders not looked at by preprocessPlayer, or not by extract
+// (which can find all of them in one statement); one of the two kinds not
+// counted; the UTF-8 check dropped (the error is the parser's then).
+func TestPreprocessPlayerRefusesWhatWouldTakeTooMuch(t *testing.T) {
+	const builder = `x=function(a){a.b("alr","yes")};`
+	const noSolver = `x=function(k,a){a=new U(a,!0);a[P[k^5]](P[k^6],P[k^7])}`
+	if _, st, err := preprocessPlayer(synthPlayer(strings.Repeat(builder, maxBuilders))); err != nil || st.solvers != maxBuilders {
+		t.Errorf("%d builders give %d solvers, %v, want one for each", maxBuilders, st.solvers, err)
+	}
+	for name, c := range map[string]struct{ src, want string }{
+		"too many builders":              {synthPlayer(strings.Repeat(builder, maxBuilders+1)), "look like"},
+		"too many that give no solver":   {synthPlayer(strings.Repeat(noSolver+";", maxBuilders+1) + builderAlr), "look like"},
+		"some bytes that are not a text": {"\xff" + synthPlayer(builderAlr), "the player is not UTF-8"},
+	} {
+		wantRefused(t, name, c.src, c.want)
+	}
+	prog, err := parser.ParseFile(nil, "", "var "+strings.Repeat(noSolver+",", 2*maxBuilders)+"y", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := new(ejsPort)
+	p.extract(prog.Body[0], []int32{1, 3, 1}, prog.Body)
+	if p.builders != maxBuilders+1 {
+		t.Errorf("extract looks at %d builders in one statement, want no more than %d", p.builders, maxBuilders+1)
+	}
+}
+
+// TestPreprocessPlayerReadsNoFile: the last line of a script can name its
+// source map, and goja's parser reads that file, whichever it is. The script
+// worker must open none, and a player must not choose one.
+//
+// Mutant: ParseFile without parser.WithDisableSourceMaps (it takes the 16 MB
+// of the file).
+func TestPreprocessPlayerReadsNoFile(t *testing.T) {
+	const size = 16 << 20
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("player.map", make([]byte, size), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, _, err := preprocessPlayer(synthPlayer(builderAlr) + "//# sourceMappingURL=player.map")
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Errorf("a player that names a source map: %v", err)
+	}
+	if took := after.TotalAlloc - before.TotalAlloc; took > size/2 {
+		t.Errorf("preparing it took %d MB, want less than the file has", took>>20)
+	}
+}
+
 // TestJSNumber: the numbers the port writes into the solver are printed as
 // JavaScript prints them.
 func TestJSNumber(t *testing.T) {
@@ -291,25 +434,5 @@ func TestToInt32(t *testing.T) {
 		if got := toInt32(f); got != want {
 			t.Errorf("toInt32(%v) = %d, want %d", f, got, want)
 		}
-	}
-}
-
-func TestCacheKey(t *testing.T) {
-	key1 := CacheKey("https://www.youtube.com/s/player/abc123/base.js")
-	key2 := CacheKey("https://www.youtube.com/s/player/abc123/base.js")
-	key3 := CacheKey("https://www.youtube.com/s/player/def456/base.js")
-
-	if key1 != key2 {
-		t.Error("same URL should produce same cache key")
-	}
-	if key1 == key3 {
-		t.Error("different URLs should produce different cache keys")
-	}
-}
-
-func TestPlayerIDFromURL(t *testing.T) {
-	id := PlayerIDFromURL("https://www.youtube.com/s/player/abc123/player_ias.vflset/en_US/base.js")
-	if id != "abc123" {
-		t.Errorf("expected abc123, got %q", id)
 	}
 }

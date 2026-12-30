@@ -1,30 +1,33 @@
 package cipher
 
-// The goja fallback's extractor: a Go port of the ejs solver that the sidecar
-// runs (bgutil-sidecar/vendor/ejs/src/yt/solver, pinned by ejsPortVersion;
-// owner ruling RV-12). ejs parses the player with meriyah, drops the
-// statements that only have side effects, finds the URL-builder function by
-// the shape of its AST, appends `_result.n` and `_result.sig`, and prints the
-// program again with astring. Here the same matching runs on goja's own
+// The Go port of ejs, yt-dlp's solver (jspage/vendor/ejs/src/yt/solver, pinned
+// by ejsPortVersion; owner ruling RV-12). ejs parses the player with meriyah,
+// drops the statements that only have side effects, finds the URL-builder
+// function by the shape of its AST, appends `_result.n` and `_result.sig`, and
+// prints the program again with astring. Here the same matching runs on goja's
 // parser and AST, and the output is made by cutting and inserting source text
-// at node offsets, so neither meriyah nor astring runs in the VM. The answers
-// are ejs's by upstream's own test vectors (TestEjsPortVectors in
+// at node offsets, so neither meriyah nor astring has to run. The answers are
+// ejs's by upstream's own test vectors (TestEjsPortVectors in
 // internal/jsworker); the text is not byte-for-byte what ejs prints.
 //
-// Every function below names the ejs function it ports. A change to the
-// vendored ejs needs the matching change here, gated by the vector test, and
-// a new ejsPortVersion (TestEjsPortPinMatchesVendoredEjs). Any other change
-// to what preprocessPlayer outputs, a fix to the port with the pin where it
-// is, bumps ejsPortRevision.
+// Every function below names the ejs function it ports. When the vendored ejs
+// changes, the port follows, gated by the vector test, with a new
+// ejsPortVersion. A repair by upstream need not wait for that: until then, what
+// the port cannot solve, ejs solves, and ejs_ahead.txt says why the port is
+// behind (checkEjsPin). Any other change to what preprocessPlayer outputs, a
+// fix to the port with the pin where it is, bumps ejsPortRevision.
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/dop251/goja/ast"
 	"github.com/dop251/goja/parser"
@@ -32,19 +35,22 @@ import (
 )
 
 // ejsPortVersion is the ejs commit this port mirrors: the content of
-// bgutil-sidecar/vendor/ejs/VERSION when it was last brought in line. It
-// also names the prepared copies on disk (PlayerCache.FilePathPreprocessed),
-// so a port of a new ejs never runs a copy the old one prepared.
+// jspage/vendor/ejs/VERSION when it was last brought in line. It is part of
+// PortVersion, so nobody uses what the port of another ejs has prepared.
 const ejsPortVersion = "c47fb1b54215afa4f6a3d557ad65bb724022f6ba"
 
 // ejsPortRevision counts the changes to preprocessPlayer's output made with
-// ejsPortVersion where it is (a fix to the port alone). It names the prepared
-// copies on disk beside the pin, so a fixed port never runs a copy the one
-// before it prepared. Bump it with any such change; a new pin may reset it.
+// ejsPortVersion where it is (a fix to the port alone). It is part of
+// PortVersion beside the pin, for the same reason. Bump it with any such
+// change; a new pin may reset it.
 const ejsPortRevision = 1
 
 // PreparePlayer is the port for the script worker (internal/jsworker), which runs
 // the returned text on its own engine: preprocessPlayer says what is in it.
+//
+// Only the worker may call this. A script can be written so that the parser takes
+// gigabytes for it. That ends the worker, and would end Moombox in the main
+// program. So nothing there parses a player: it only searches its text.
 func PreparePlayer(js string) (string, error) {
 	code, _, err := preprocessPlayer(js)
 	return code, err
@@ -57,7 +63,7 @@ func PortVersion() string {
 }
 
 // ejsSetup is ejs's setup.ts, verbatim: the globals the player expects at
-// load time, given in a bare runtime (getFromPrepared) with no DOM shim.
+// load time, given in a bare engine with no DOM shim.
 const ejsSetup = `
 if (typeof globalThis.XMLHttpRequest === "undefined") {
     globalThis.XMLHttpRequest = { prototype: {} };
@@ -94,29 +100,33 @@ if (typeof globalThis.window === "undefined") {
 globalThis.window.location = globalThis.location;
 `
 
-// prepareStats is what preprocessPlayer found, for the compile's Debug line.
+// prepareStats is what preprocessPlayer found.
 type prepareStats struct {
-	kept, dropped int
-	solvers       int
-	routes        string // how each solver was matched: alr, pool-direct, pool-args, pool-op
-	pool          bool   // extractArray found the string pool
+	kept    int // statements
+	solvers int
+	routes  string // how each solver was matched: alr, pool-direct, pool-args, pool-op
+	pool    bool   // extractArray found the string pool
 }
 
 // preprocessPlayer is ejs preprocessPlayer: the returned text runs as the body
-// of function(_result){...} (getFromPrepared) and leaves _result.n and
+// of function(_result){...} (internal/jsworker) and leaves _result.n and
 // _result.sig, each a function of one challenge. A player in which no
-// URL-builder function is found is an error wrapping ErrExtractorMismatch,
-// where ejs would prepare a copy whose every answer throws "no solutions":
-// that copy is not worth a compile or a place on disk.
+// URL-builder function is found is an error, where ejs would prepare a copy
+// whose every answer throws "no solutions": that copy is not worth compiling.
 func preprocessPlayer(src string) (code string, st prepareStats, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			code, err = "", fmt.Errorf("%w: preparing the player panicked: %v", ErrExtractorMismatch, r)
+			code, err = "", fmt.Errorf("preparing the player panicked: %v", r)
 		}
 	}()
-	prog, err := parser.ParseFile(nil, "", src, 0)
+	if !utf8.ValidString(src) { // the parser would keep an error for each bad byte
+		return "", st, errors.New("the player is not UTF-8")
+	}
+	// Without the option the parser would read any file that the player names as
+	// its source map.
+	prog, err := parser.ParseFile(nil, "", src, 0, parser.WithDisableSourceMaps)
 	if err != nil {
-		return "", st, fmt.Errorf("%w: parse player: %v", ErrExtractorMismatch, err)
+		return "", st, fmt.Errorf("parse player: %w", err)
 	}
 	p := &ejsPort{src: src}
 	block, dropFirst, err := modifyPlayerBlock(prog)
@@ -165,7 +175,7 @@ func preprocessPlayer(src string) (code string, st prepareStats, err error) {
 			cuts = append(cuts, cut{starts[i], starts[i+1]})
 		}
 	}
-	st.kept, st.dropped = len(kept), len(cuts)
+	st.kept = len(kept)
 
 	// getSolutions
 	pool := extractArray(kept)
@@ -176,12 +186,14 @@ func preprocessPlayer(src string) (code string, st prepareStats, err error) {
 			solvers = append(solvers, sv)
 			routes = append(routes, route)
 		}
+		if p.builders > maxBuilders {
+			return "", st, fmt.Errorf("more than %d functions look like the URL builder", maxBuilders)
+		}
 	}
 	st.solvers = len(solvers)
 	st.routes = strings.Join(routes, ",")
 	if len(solvers) == 0 {
-		return "", st, fmt.Errorf("%w: no URL-builder function found (%d statements kept, string pool found: %v)",
-			ErrExtractorMismatch, st.kept, st.pool)
+		return "", st, fmt.Errorf("no URL-builder function found (%d statements kept, string pool found: %v)", st.kept, st.pool)
 	}
 
 	var b strings.Builder
@@ -200,9 +212,16 @@ func preprocessPlayer(src string) (code string, st prepareStats, err error) {
 	return b.String(), st, nil
 }
 
+// maxBuilders is how many functions of a player can look like its URL
+// builder. ejs has no such limit, and it asks every one of them for every
+// answer, so a real player has a few at most. One full of them would grow to a
+// hundred times its size here, or take hours.
+const maxBuilders = 100
+
 // ejsPort holds the player's source, which the output is cut from.
 type ejsPort struct {
-	src string
+	src      string
+	builders int // the functions so far that look like the URL builder
 }
 
 // text is the source of an expression, widened over any opening
@@ -274,34 +293,34 @@ func modifyPlayerBlock(prog *ast.Program) (block *ast.BlockStatement, dropFirst 
 			}
 		}
 	}
-	return nil, false, fmt.Errorf("%w: unexpected structure (%d top-level statements)", ErrExtractorMismatch, len(prog.Body))
+	return nil, false, fmt.Errorf("unexpected structure (%d top-level statements)", len(prog.Body))
 }
 
 // helperKey is the shape ejs's matchesStructure compares a prototype helper
 // by: identifiers and members whose property is an identifier, the member's
 // `computed` flag not looked at. ok is false for anything else.
 func helperKey(e ast.Expression) (string, bool) {
-	switch x := e.(type) {
-	case *ast.Identifier:
-		return x.Name.String(), true
-	case *ast.DotExpression:
-		l, ok := helperKey(x.Left)
-		if !ok {
+	var parts []string // the last one first
+	for {
+		switch x := e.(type) {
+		case *ast.Identifier:
+			parts = append(parts, x.Name.String())
+			slices.Reverse(parts)
+			return strings.Join(parts, "."), true
+		case *ast.DotExpression:
+			parts = append(parts, x.Identifier.Name.String())
+			e = x.Left
+		case *ast.BracketExpression:
+			id, ok := x.Member.(*ast.Identifier)
+			if !ok {
+				return "", false
+			}
+			parts = append(parts, id.Name.String())
+			e = x.Left
+		default:
 			return "", false
 		}
-		return l + "." + x.Identifier.Name.String(), true
-	case *ast.BracketExpression:
-		id, ok := x.Member.(*ast.Identifier)
-		if !ok {
-			return "", false
-		}
-		l, ok := helperKey(x.Left)
-		if !ok {
-			return "", false
-		}
-		return l + "." + id.Name.String(), true
 	}
-	return "", false
 }
 
 // findPrototypeHelpers is ejs findPrototypeHelpers: the targets of
@@ -310,9 +329,9 @@ func helperKey(e ast.Expression) (string, bool) {
 // purpose: ejs's makePrototypeHelpersIdentifier returns null for it, the null
 // is pushed, and modifyPlayer's filter then throws in matchesStructure
 // (`"or" in null`) at the first call statement it checks against it, failing
-// the whole player in the sidecar. The port skips the entry instead and goes
-// on, so goja may answer for such a player. An ejs bump that changes this
-// should be matched here.
+// the whole player. The port skips the entry instead and goes on, so it may
+// answer for such a player. An ejs bump that changes this should be matched
+// here.
 func findPrototypeHelpers(body []ast.Statement) map[string]bool {
 	helpers := map[string]bool{}
 	for _, s := range body {
@@ -371,9 +390,17 @@ func isPrototypeMember(e ast.Expression) bool {
 // (goja's put Test first). findXorValue and findArgs take the first match,
 // so the order decides which call answers. fn returning false stops the
 // whole walk. A function's DeclarationList, which repeats bindings already
-// in its body, is not visited.
-func walkNodes(n ast.Node, fn func(ast.Node) bool) bool {
-	if n == nil {
+// in its body, is not visited, and neither is what is more than maxDepth
+// nodes below n.
+func walkNodes(n ast.Node, fn func(ast.Node) bool) bool { return walkDown(n, fn, 0) }
+
+// maxDepth is the parser's own limit for what is nested. a+a+a and a.b.b get
+// deep without that, as deep as they are long, and to go down there would take
+// more stack than Go allows: the process would end.
+const maxDepth = 10_000
+
+func walkDown(n ast.Node, fn func(ast.Node) bool, depth int) bool {
+	if n == nil || depth > maxDepth {
 		return true
 	}
 	rv := reflect.ValueOf(n)
@@ -385,12 +412,12 @@ func walkNodes(n ast.Node, fn func(ast.Node) bool) bool {
 	}
 	switch x := n.(type) {
 	case *ast.ForStatement:
-		return walkNodes(x.Initializer, fn) && walkNodes(x.Test, fn) &&
-			walkNodes(x.Update, fn) && walkNodes(x.Body, fn)
+		return walkDown(x.Initializer, fn, depth+1) && walkDown(x.Test, fn, depth+1) &&
+			walkDown(x.Update, fn, depth+1) && walkDown(x.Body, fn, depth+1)
 	case *ast.DoWhileStatement:
-		return walkNodes(x.Body, fn) && walkNodes(x.Test, fn)
+		return walkDown(x.Body, fn, depth+1) && walkDown(x.Test, fn, depth+1)
 	}
-	return walkStruct(rv, fn)
+	return walkStruct(rv, fn, depth+1)
 }
 
 // walkEach walks each of nodes in turn, as walkNodes walks one.
@@ -403,7 +430,8 @@ func walkEach(nodes []ast.Node, fn func(ast.Node) bool) bool {
 	return true
 }
 
-func walkStruct(rv reflect.Value, fn func(ast.Node) bool) bool {
+// walkStruct and walkField walk what a node holds. depth is that of the nodes in it.
+func walkStruct(rv reflect.Value, fn func(ast.Node) bool, depth int) bool {
 	for rv.Kind() == reflect.Ptr || rv.Kind() == reflect.Interface {
 		if rv.IsNil() {
 			return true
@@ -419,35 +447,35 @@ func walkStruct(rv reflect.Value, fn func(ast.Node) bool) bool {
 		case "DeclarationList", "File":
 			continue
 		}
-		if !walkField(rv.Field(i), fn) {
+		if !walkField(rv.Field(i), fn, depth) {
 			return false
 		}
 	}
 	return true
 }
 
-func walkField(f reflect.Value, fn func(ast.Node) bool) bool {
+func walkField(f reflect.Value, fn func(ast.Node) bool, depth int) bool {
 	switch f.Kind() {
 	case reflect.Interface, reflect.Ptr:
 		if f.IsNil() || !f.CanInterface() {
 			return true
 		}
 		if n, ok := f.Interface().(ast.Node); ok {
-			return walkNodes(n, fn)
+			return walkDown(n, fn, depth)
 		}
 		if f.Kind() == reflect.Ptr && f.Elem().Kind() == reflect.Struct {
-			return walkStruct(f, fn) // *ParameterList and the like
+			return walkStruct(f, fn, depth) // *ParameterList and the like
 		}
 	case reflect.Slice:
 		for i := 0; i < f.Len(); i++ {
-			if !walkField(f.Index(i), fn) {
+			if !walkField(f.Index(i), fn, depth) {
 				return false
 			}
 		}
 	case reflect.Struct:
 		if f.CanAddr() && f.Addr().CanInterface() {
 			if n, ok := f.Addr().Interface().(ast.Node); ok {
-				return walkNodes(n, fn)
+				return walkDown(n, fn, depth)
 			}
 		}
 	}
@@ -965,7 +993,11 @@ func (p *ejsPort) createSolver(name ast.Expression, args []string, code string) 
 // was matched by, or "" when it defines none.
 func (p *ejsPort) extract(s ast.Statement, pool []int32, all []ast.Statement) (solver, route string) {
 	for _, o := range options(s) {
+		if p.builders > maxBuilders {
+			break // preprocessPlayer refuses the player
+		}
 		if hasAlr(o.stmts) {
+			p.builders++
 			return p.createSolver(o.name, nil, ""), "alr"
 		}
 		if pool == nil {
@@ -987,6 +1019,7 @@ func (p *ejsPort) matchPoolSolver(o solverOption, pool []int32, all []ast.Statem
 	if !found {
 		return "", ""
 	}
+	p.builders++
 	if direct {
 		return p.createSolver(o.name, nil, ""), "pool-direct"
 	}

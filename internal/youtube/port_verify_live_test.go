@@ -48,7 +48,7 @@ func TestLivePortVerify(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Minute)
 	defer cancel()
-	_, goja, _, routed := liveSolvers(t, ctx)
+	_, players, solver := liveSolver(t)
 
 	oneSignedOutVisitor(t)
 	rec := &portRecorder{base: apiClient.Transport}
@@ -67,9 +67,9 @@ func TestLivePortVerify(t *testing.T) {
 	if !in.HasAnyAuthCookie() {
 		t.Fatal("that cookie file carries no YouTube auth cookie")
 	}
-	in.PlayerAPI.SetPlayers(goja)
+	in.PlayerAPI.SetPlayers(players)
 	out := NewService(cookies.NewCookieJar(), log)
-	out.PlayerAPI.SetPlayers(goja)
+	out.PlayerAPI.SetPlayers(players)
 
 	// report prints what a scenario sent and logged, then clears both.
 	report := func(t *testing.T) []portCall {
@@ -116,17 +116,8 @@ func TestLivePortVerify(t *testing.T) {
 				continue
 			}
 			seen[f.Source] = true
-			// A response with a pre-roll ad serves no media until the ad may
-			// be skipped (playbackAvailableAt); asked sooner, YouTube
-			// answers 403.
-			if wait := time.Until(f.AvailableAt); wait > 0 {
-				t.Logf("SERVE itag %d (%s): waiting %s for the pre-roll ad", f.Itag, f.Source, wait.Round(time.Second))
-				select {
-				case <-time.After(wait + time.Second):
-				case <-ctx.Done():
-				}
-			}
-			u, err := cipher.ResolveFormatURL(ctx, routed, f.SolverPlayerURL(info.PlayerURL), cipher.ResolveFormatRequest{
+			awaitAd(t, ctx, fmt.Sprintf("SERVE itag %d (%s)", f.Itag, f.Source), f)
+			u, err := cipher.ResolveFormatURL(ctx, solver, f.SolverPlayerURL(info.PlayerURL), cipher.ResolveFormatRequest{
 				URL: f.URL, EncryptedSig: f.EncryptedSig, SigKey: f.SigKey,
 			})
 			if err != nil {

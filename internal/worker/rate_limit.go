@@ -878,6 +878,25 @@ func (a *captchaAlert) clear() {
 	)
 }
 
+// isOpen reports whether a spell is open.
+func (a *captchaAlert) isOpen() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.open
+}
+
+// YouTubeHeld reports whether YouTube holds Moombox off: the scheduler's rate-limit
+// hold stands, or a captcha spell is open. A token or signature that fails meanwhile
+// says nothing about Moombox's own means of making them (ythelper.Watch), and asking
+// YouTube only to find out would not help either. It only reads, and may be called from
+// any goroutine.
+func (w *DownloadWorker) YouTubeHeld() bool {
+	return w.scheduler.RateLimitHeld(time.Now()) || w.captcha.isOpen()
+}
+
 // holdForRateLimit holds every backlog admission for d from now — or past
 // the hold already standing, when that one runs out later. A rate limit is
 // the account's or the address's, not the video's: an admission while it

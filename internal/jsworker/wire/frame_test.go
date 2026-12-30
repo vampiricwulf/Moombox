@@ -11,7 +11,32 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/vampiricwulf/Moombox/internal/jsengine"
 )
+
+// After an update an older Moombox still hands its compiled players to the worker that is
+// there now. One with another engine would believe what it loads, and crash. So each of the
+// three parts makes it a worker of another release.
+func TestWhatMakesAnotherProtocol(t *testing.T) {
+	seen := map[string]string{Protocol: "this release"}
+	for what, other := range map[string]string{
+		"other messages":      protocol(messages+1, jsengine.Version, PlayerFormat),
+		"another engine":      protocol(messages, jsengine.Version+".1", PlayerFormat),
+		"another player text": protocol(messages, jsengine.Version, PlayerFormat+1),
+	} {
+		if same := seen[other]; same != "" {
+			t.Errorf("%s and %s have the same protocol, %s", what, same, other)
+		}
+		seen[other] = what
+	}
+	if own := protocol(messages, jsengine.Version, PlayerFormat); own != Protocol {
+		t.Errorf("the protocol is %q, want %q, which has the present three parts", Protocol, own)
+	}
+	if strings.ContainsFunc(Protocol, func(r rune) bool { return r <= ' ' || strings.ContainsRune(`"'\$&|<>^%`, r) }) {
+		t.Errorf("the protocol is %q, which is no plain word for a command line", Protocol)
+	}
+}
 
 // Over a real pipe, as between the two processes, because what a write of nothing
 // does to the reader of a pipe is up to the system.

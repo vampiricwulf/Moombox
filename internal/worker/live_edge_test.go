@@ -44,7 +44,7 @@ func TestSetupNamesWhyItFellToTheLiveEdge(t *testing.T) {
 		}{
 			{name: "records from the start", start: ago(time.Hour)},
 			{name: "a marathon stream", start: ago(130 * time.Hour), want: liveEdgeMarathon},
-			{name: "missing_pot", err: errors.Join(errMissingPot, errors.New("sidecar down")), want: liveEdgeMissingPot},
+			{name: "missing_pot", err: errors.Join(errMissingPot, errors.New("no script worker")), want: liveEdgeMissingPot},
 			{name: "challenges unsolvable, no no-JS pair", err: systemic, want: liveEdgeNoJS},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -156,7 +156,7 @@ func TestLiveEdgeStartIsRecordedAndNotifiedOnEveryFall(t *testing.T) {
 		t.Fatalf("a from-start capture: reason %q, %d notification(s); want none", row.LiveEdgeReason, len(rec.ByEvent("live_edge")))
 	}
 
-	missing := errors.Join(errMissingPot, errors.New("sidecar down"))
+	missing := errors.Join(errMissingPot, errors.New("no script worker"))
 	run(missing)
 	if row, _ := db.GetJob(job.ID); row.LiveEdgeReason != liveEdgeMissingPot {
 		t.Errorf("live_edge_reason = %q, want %q", row.LiveEdgeReason, liveEdgeMissingPot)
@@ -202,7 +202,7 @@ func TestLiveEdgeFallInALaterPartIsNotALateStart(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	missing := errors.Join(errMissingPot, errors.New("sidecar down"))
+	missing := errors.Join(errMissingPot, errors.New("no script worker"))
 	mf := &cancellingStrategy{fakeStrategy: fakeStrategy{kind: "manifestless_dash", answers: []error{missing}}, cancel: cancel}
 	hls := &cancellingStrategy{fakeStrategy: fakeStrategy{kind: "hls"}, cancel: cancel}
 	origMF, origHLS := ManifestlessDashStrategy, HlsStrategy

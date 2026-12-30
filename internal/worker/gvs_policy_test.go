@@ -53,9 +53,9 @@ func vod18Info() *youtube.VideoInfo {
 // minted row (the 18 rides bare).
 func TestDownloadVodKeepsAWebFamilyItag18(t *testing.T) {
 	t.Run("a failed mint saves the 360p bare", func(t *testing.T) {
-		calls := fakeVodMint(t, "", errors.New("sidecar down"))
+		calls := fakeVodMint(t, "", errors.New("no script worker"))
 		job, logs := vodPotJob(t)
-		res, err := DownloadVod(context.Background(), job, vod18Info(), stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, vod18Info(), stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if err != nil {
 			t.Fatalf("DownloadVod = %v, want the web-family 18 downloaded bare", err)
 		}
@@ -81,7 +81,7 @@ func TestDownloadVodKeepsAWebFamilyItag18(t *testing.T) {
 		job, _ := vodPotJob(t)
 		info := vod18Info()
 		info.Formats = info.Formats[2:]
-		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if err != nil {
 			t.Fatalf("DownloadVod: %v", err)
 		}
@@ -106,7 +106,7 @@ func TestDownloadVodKeepsAWebFamilyItag18(t *testing.T) {
 // to a Premium stream fails the minted row.
 func TestDownloadVodPremiumWaivesTheToken(t *testing.T) {
 	t.Run("a failed mint keeps the web-family pair, bare", func(t *testing.T) {
-		fakeVodMint(t, "", errors.New("sidecar down"))
+		fakeVodMint(t, "", errors.New("no script worker"))
 		job, logs := vodPotJob(t)
 		info := vodMixedInfo()
 		info.IsPremium = true
@@ -288,21 +288,21 @@ func TestDownloadVodGuessedBindingCountsAsMissing(t *testing.T) {
 			wantVideo: "18/tv_public/"},
 		// The guessed token cannot be had: the trusted run degrades on the
 		// mint's own failure, no guess, and the 18 is the fallback.
-		{name: "a failed mint under the guess falls back to the 18", info: guessed(vod18Info()), mintErr: errors.New("sidecar down"), wantMints: 1,
+		{name: "a failed mint under the guess falls back to the 18", info: guessed(vod18Info()), mintErr: errors.New("no script worker"), wantMints: 1,
 			wantVideo: "18/web_creator/", wantRerun: true, wantCause: "no formats usable without a GVS PO token"},
 		{name: "a pinned rendition's own shadow is its token-free copy", info: guessed(shadowed303()), pin: pin(303),
 			wantVideo: "303/tv_public/", wantAudio: "250/tv_public/"},
 		// A real mint failure that loses a stream fails the attempt clearly
 		// (owner decision, wave FC), never archiving the survivor alone.
-		{name: "a failed mint is no guess, and a lost stream fails", info: vodPotInfo("tv_public", "web_creator"), mintErr: errors.New("sidecar down"), wantMints: 1,
+		{name: "a failed mint is no guess, and a lost stream fails", info: vodPotInfo("tv_public", "web_creator"), mintErr: errors.New("no script worker"), wantMints: 1,
 			wantErr: "the audio stream has no copy usable without a GVS PO token"},
-		{name: "a failed mint that loses the video fails too", info: vodPotInfo("web_creator", "tv_public"), mintErr: errors.New("sidecar down"), wantMints: 1,
+		{name: "a failed mint that loses the video fails too", info: vodPotInfo("web_creator", "tv_public"), mintErr: errors.New("no script worker"), wantMints: 1,
 			wantErr: "the video stream has no copy usable without a GVS PO token"},
 		// A stream the job does not want is never lost: a video-only pin's
 		// audio, an audio_only job's video.
-		{name: "an audio_only job keeps a token-free audio", info: vodMixedInfo(), quality: "audio_only", mintErr: errors.New("sidecar down"), wantMints: 1,
+		{name: "an audio_only job keeps a token-free audio", info: vodMixedInfo(), quality: "audio_only", mintErr: errors.New("no script worker"), wantMints: 1,
 			wantVideo: "250/tv_public/"},
-		{name: "a video-only pin keeps a token-free video", info: vodMixedInfo(), audioPin: pin(-1), mintErr: errors.New("sidecar down"), wantMints: 1,
+		{name: "a video-only pin keeps a token-free video", info: vodMixedInfo(), audioPin: pin(-1), mintErr: errors.New("no script worker"), wantMints: 1,
 			wantVideo: "247/tv_public/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -313,7 +313,7 @@ func TestDownloadVodGuessedBindingCountsAsMissing(t *testing.T) {
 			calls := fakeVodMint(t, token, tc.mintErr)
 			job, logs := vodPotJob(t)
 			job.Job.SelectedVideoItag, job.Job.SelectedAudioItag, job.Job.QualityPreference = tc.pin, tc.audioPin, tc.quality
-			res, err := DownloadVod(context.Background(), job, tc.info, stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+			res, err := DownloadVod(context.Background(), job, tc.info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 			if n := int(calls.Load()); n != tc.wantMints {
 				t.Errorf("mint ran %d times, want %d", n, tc.wantMints)
 			}
@@ -372,7 +372,7 @@ func TestDownloadVodGuessedBindingCountsAsMissing(t *testing.T) {
 		info := guessed(vod18TvAudio())
 		rx := fakeCookieless(t, []youtube.Format{cookielessCopy(info.Formats[1])}, nil)
 		job, logs := reextractJob(t)
-		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if err != nil {
 			t.Fatalf("DownloadVod: %v", err)
 		}
@@ -385,10 +385,10 @@ func TestDownloadVodGuessedBindingCountsAsMissing(t *testing.T) {
 	})
 
 	t.Run("a failed mint under the guess fails the job", func(t *testing.T) {
-		mintErr := errors.New("sidecar down")
+		mintErr := errors.New("no script worker")
 		fakeVodMint(t, "", mintErr)
 		job, _ := vodPotJob(t)
-		_, err := DownloadVod(context.Background(), job, guessed(vodPotInfo("web_creator", "web_creator")), stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		_, err := DownloadVod(context.Background(), job, guessed(vodPotInfo("web_creator", "web_creator")), stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if !errors.Is(err, mintErr) || !strings.Contains(err.Error(), "no formats usable without a GVS PO token") {
 			t.Errorf("err = %v, want the degrade's failure, wrapping the mint's own", err)
 		}
@@ -453,7 +453,7 @@ func TestDownloadManifestlessDashMissingPot(t *testing.T) {
 		info.GvsBinding, info.GvsBindingKind, info.GvsBindingGuessed = "vd-guess", youtube.BindingVisitorData, true
 		return info
 	}
-	sidecarDown := errors.New("sidecar down")
+	noWorker := errors.New("no script worker")
 
 	pin299 := 299
 	for _, tc := range []struct {
@@ -467,30 +467,30 @@ func TestDownloadManifestlessDashMissingPot(t *testing.T) {
 		wantToken            string
 		wantLog, forbidLog   string // a log line's prefix
 	}{
-		{name: "shadows swapped in", info: shadowed(manifestlessPotInfo("web_creator", "web_creator")), mintErr: sidecarDown, wantMints: 1,
+		{name: "shadows swapped in", info: shadowed(manifestlessPotInfo("web_creator", "web_creator")), mintErr: noWorker, wantMints: 1,
 			wantVideo: "itag=299&c=tv_auth", wantAudio: "itag=140&c=tv_auth"},
-		{name: "a lesser token-free rendition", info: lesser(manifestlessPotInfo("web_creator", "web_creator")), mintErr: sidecarDown, wantMints: 1,
+		{name: "a lesser token-free rendition", info: lesser(manifestlessPotInfo("web_creator", "web_creator")), mintErr: noWorker, wantMints: 1,
 			wantVideo: "itag=298&c=tv", wantAudio: "itag=139&c=tv"},
-		{name: "only web-family streams", info: manifestlessPotInfo("web_creator", "web_creator"), mintErr: sidecarDown, wantMints: 1, wantErr: true},
-		{name: "Premium rides bare", info: premium(manifestlessPotInfo("web_creator", "web_creator")), mintErr: sidecarDown, wantMints: 1,
+		{name: "only web-family streams", info: manifestlessPotInfo("web_creator", "web_creator"), mintErr: noWorker, wantMints: 1, wantErr: true},
+		{name: "Premium rides bare", info: premium(manifestlessPotInfo("web_creator", "web_creator")), mintErr: noWorker, wantMints: 1,
 			wantVideo: "itag=299", wantAudio: "itag=140"},
 		{name: "a guessed binding degrades without a mint", info: guess(lesser(manifestlessPotInfo("web_creator", "web_creator"))), wantMints: 0,
 			wantVideo: "itag=298&c=tv", wantAudio: "itag=139&c=tv"},
 		{name: "a guessed binding with nothing token-free", info: guess(manifestlessPotInfo("web_creator", "web_creator")), wantMints: 1,
 			wantVideo: "itag=299", wantAudio: "itag=140", wantToken: "tok123",
 			wantLog: "[POT] missing_pot: a chosen stream has no token-free copy — the token minted under the guessed binding rides"},
-		{name: "a web-family audio beside a tv video", info: manifestlessPotInfo("tv_auth", "web_creator"), mintErr: sidecarDown, wantMints: 1, wantErr: true},
-		{name: "a pin the degrade dropped", info: lesser(manifestlessPotInfo("web_creator", "web_creator")), pin: &pin299, mintErr: sidecarDown, wantMints: 1,
+		{name: "a web-family audio beside a tv video", info: manifestlessPotInfo("tv_auth", "web_creator"), mintErr: noWorker, wantMints: 1, wantErr: true},
+		{name: "a pin the degrade dropped", info: lesser(manifestlessPotInfo("web_creator", "web_creator")), pin: &pin299, mintErr: noWorker, wantMints: 1,
 			wantVideo: "itag=298&c=tv", wantAudio: "itag=139&c=tv",
 			wantLog:   "[FormatSelector] Manual video itag 299 requires a GVS token none could be minted; recording itag 298 instead",
 			forbidLog: "[FormatSelector] Manual video itag 299 not offered"},
 		{name: "a guessed binding with a pin that has no token-free copy", info: guess(lesser(manifestlessPotInfo("web_creator", "web_creator"))), pin: &pin299, wantMints: 1,
 			wantVideo: "itag=299", wantAudio: "itag=140", wantToken: "tok123",
 			forbidLog: "[FormatSelector] Manual video itag 299 requires a GVS token"},
-		{name: "a guessed binding's pin when the mint fails too", info: guess(lesser(manifestlessPotInfo("web_creator", "web_creator"))), pin: &pin299, mintErr: sidecarDown, wantMints: 1,
+		{name: "a guessed binding's pin when the mint fails too", info: guess(lesser(manifestlessPotInfo("web_creator", "web_creator"))), pin: &pin299, mintErr: noWorker, wantMints: 1,
 			wantVideo: "itag=298&c=tv", wantAudio: "itag=139&c=tv",
 			wantLog: "[FormatSelector] Manual video itag 299 requires a GVS token none could be minted; recording itag 298 instead"},
-		{name: "a guessed binding with nothing token-free when the mint fails too", info: guess(manifestlessPotInfo("web_creator", "web_creator")), mintErr: sidecarDown, wantMints: 1, wantErr: true},
+		{name: "a guessed binding with nothing token-free when the mint fails too", info: guess(manifestlessPotInfo("web_creator", "web_creator")), mintErr: noWorker, wantMints: 1, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			token := "tok123"
@@ -501,7 +501,7 @@ func TestDownloadManifestlessDashMissingPot(t *testing.T) {
 			built := recordDownloaders(t)
 			job, logs := vodPotJob(t)
 			job.Job.SelectedVideoItag = tc.pin
-			res, err := DownloadManifestlessDash(context.Background(), job, tc.info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
+			res, err := DownloadManifestlessDash(context.Background(), job, tc.info, stubCipherSolver{}, nil, bgutils.NewPotProvider(&recordingMaker{}, discardLogger{}), nil)
 			if n := int(calls.Load()); n != tc.wantMints {
 				t.Errorf("mint ran %d times, want %d", n, tc.wantMints)
 			}
@@ -574,7 +574,7 @@ func TestDownloadManifestlessDashMissingPot(t *testing.T) {
 // minting under the guess for a recommended token fails the Premium-guessed
 // row (a mint, a /pot/ manifest).
 func TestDownloadDashMissingPotSkipsTheManifest(t *testing.T) {
-	sidecarDown := errors.New("sidecar down")
+	noWorker := errors.New("no script worker")
 	for _, tc := range []struct {
 		name      string
 		mintErr   error
@@ -584,8 +584,8 @@ func TestDownloadDashMissingPotSkipsTheManifest(t *testing.T) {
 		wantPot   bool
 		wantMints int
 	}{
-		{name: "a failed mint skips the manifest", mintErr: sidecarDown, wantErr: true, wantMints: 1},
-		{name: "Premium fetches it bare", mintErr: sidecarDown, premium: true, wantMints: 1},
+		{name: "a failed mint skips the manifest", mintErr: noWorker, wantErr: true, wantMints: 1},
+		{name: "Premium fetches it bare", mintErr: noWorker, premium: true, wantMints: 1},
 		{name: "a guessed binding mints under the guess", guessed: true, wantPot: true, wantMints: 1},
 		{name: "Premium with a guessed binding goes bare", premium: true, guessed: true},
 	} {
@@ -612,7 +612,7 @@ func TestDownloadDashMissingPotSkipsTheManifest(t *testing.T) {
 			paths := append([]string(nil), srv.paths...)
 			srv.mu.Unlock()
 			if tc.wantErr {
-				if !errors.Is(err, errMissingPot) || !errors.Is(err, sidecarDown) {
+				if !errors.Is(err, errMissingPot) || !errors.Is(err, noWorker) {
 					t.Errorf("err = %v, want errMissingPot wrapping the mint's failure", err)
 				}
 				if len(paths) != 0 {
@@ -649,7 +649,7 @@ func TestDownloadHlsWithholdsAGuessedToken(t *testing.T) {
 		wantMints int
 	}{
 		{name: "a guessed binding", guessed: true},
-		{name: "a failed mint", mintErr: errors.New("sidecar down"), wantMints: 1},
+		{name: "a failed mint", mintErr: errors.New("no script worker"), wantMints: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			token := ""
@@ -689,7 +689,7 @@ func TestDownloadHlsWithholdsAGuessedToken(t *testing.T) {
 // failure, a VOD or post-live stream, a stream with no HLS manifest, and an
 // HLS or whole-file setup never do.
 func TestMissingPotFallback(t *testing.T) {
-	missing := errors.Join(errMissingPot, errors.New("sidecar down"))
+	missing := errors.Join(errMissingPot, errors.New("no script worker"))
 	live := &youtube.VideoInfo{StreamStatus: youtube.StreamLive, HlsManifestURL: "https://m.example/x.m3u8"}
 	postLive := &youtube.VideoInfo{StreamStatus: youtube.StreamPostLive, HlsManifestURL: "https://m.example/x.m3u8"}
 	noHls := &youtube.VideoInfo{StreamStatus: youtube.StreamLive}
@@ -739,7 +739,7 @@ func TestExecuteWithChatFallsToHlsOnMissingPot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hlsErr := errors.New("hls ran")
-			mf := &fakeStrategy{kind: "manifestless_dash", answers: []error{errors.Join(errMissingPot, errors.New("sidecar down"))}}
+			mf := &fakeStrategy{kind: "manifestless_dash", answers: []error{errors.Join(errMissingPot, errors.New("no script worker"))}}
 			hls := &fakeStrategy{kind: "hls", answers: []error{hlsErr}}
 			origMF, origHLS := ManifestlessDashStrategy, HlsStrategy
 			ManifestlessDashStrategy, HlsStrategy = mf, hls
@@ -794,7 +794,7 @@ func TestExecuteWithChatFallsToHlsOnMissingPot(t *testing.T) {
 // row (the whole-file path for live adaptive segments); dropping the
 // whole-file test fails the segments-only row.
 func TestVodMissingPotFallback(t *testing.T) {
-	missing := errors.Join(errMissingPot, errors.New("sidecar down"))
+	missing := errors.Join(errMissingPot, errors.New("no script worker"))
 	vod := func() *youtube.VideoInfo {
 		info := vodPotInfo("tv_public", "tv_public")
 		info.StreamStatus = youtube.StreamVOD
@@ -860,7 +860,7 @@ func TestVodMissingPotFallback(t *testing.T) {
 // fails the second row's errMissingPot-of-the-DASH-setup test; dropping the
 // cancel guard fails the third row (the whole-file path runs).
 func TestSetupFallsToOtherFormatsOnVodMissingPot(t *testing.T) {
-	sidecarDown := errors.New("sidecar down")
+	noWorker := errors.New("no script worker")
 	for _, tc := range []struct {
 		name      string
 		audio     string // the whole-file audio's client
@@ -873,7 +873,7 @@ func TestSetupFallsToOtherFormatsOnVodMissingPot(t *testing.T) {
 		{name: "a cancelled job sets up nothing more", video: "tv_public", audio: "tv_public", cancelled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls := fakeVodMint(t, "", sidecarDown)
+			calls := fakeVodMint(t, "", noWorker)
 			srv := newManifestServer(t, potTestMPD)
 			job, logs := vodPotJob(t)
 			info := vodPotInfo(tc.video, tc.audio)
@@ -890,7 +890,7 @@ func TestSetupFallsToOtherFormatsOnVodMissingPot(t *testing.T) {
 				orig := mintGvsPoToken
 				mintGvsPoToken = func(context.Context, *bgutils.PotProvider, string) (string, error) {
 					cancel()
-					return "", sidecarDown
+					return "", noWorker
 				}
 				t.Cleanup(func() { mintGvsPoToken = orig })
 			}
@@ -939,7 +939,7 @@ func TestSetupFallsToOtherFormatsOnVodMissingPot(t *testing.T) {
 // no-guess row (HLS for a token that is no guess); not minting under the
 // guess fails the accepted row (no /pot/ path) and the refused row.
 func TestLiveGuessedDashManifestFallsToHls(t *testing.T) {
-	sidecarDown := errors.New("sidecar down")
+	noWorker := errors.New("no script worker")
 	for _, tc := range []struct {
 		name     string
 		guessed  bool
@@ -952,7 +952,7 @@ func TestLiveGuessedDashManifestFallsToHls(t *testing.T) {
 	}{
 		{name: "accepted: the guessed token rides the manifest", guessed: true, wantPot: true, wantDash: true},
 		{name: "refused: HLS takes over", guessed: true, refuse: true, wantPot: true, wantHls: true},
-		{name: "no token under the guess either: HLS", guessed: true, mintErr: sidecarDown, wantHls: true, noFetch: true},
+		{name: "no token under the guess either: HLS", guessed: true, mintErr: noWorker, wantHls: true, noFetch: true},
 		{name: "a refused token that is no guess", refuse: true, wantPot: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -984,7 +984,8 @@ func TestLiveGuessedDashManifestFallsToHls(t *testing.T) {
 				HlsManifestSource:  "web_safari",
 				GvsBindingGuessed:  tc.guessed,
 			}
-			res, err := setupWithFallback(context.Background(), job, DashStrategy, false, info, &StrategyDeps{PotProvider: &bgutils.PotProvider{}})
+			res, err := setupWithFallback(context.Background(), job, DashStrategy, false, info,
+				&StrategyDeps{PotProvider: bgutils.NewPotProvider(&recordingMaker{}, discardLogger{})})
 			ms.mu.Lock()
 			paths := append([]string(nil), ms.paths...)
 			ms.mu.Unlock()

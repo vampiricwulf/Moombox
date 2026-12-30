@@ -39,6 +39,7 @@ func TestNoJSVodStreamRefreshesOnANoJSCopy(t *testing.T) {
 		}
 		return formats
 	}
+	refreshesMintNothing(t)
 	var rx atomic.Int32
 	orig := fetchCookielessFormats
 	fetchCookielessFormats = func(*youtube.Service, context.Context, string) ([]youtube.Format, error) {
@@ -53,9 +54,9 @@ func TestNoJSVodStreamRefreshesOnANoJSCopy(t *testing.T) {
 
 	job, _ := reextractJob(t)
 	job.Logger = discardLogger{} // two downloaders log at once
-	info := &youtube.VideoInfo{PlayerURL: nPlayer, StreamStatus: youtube.StreamVOD,
+	info := &youtube.VideoInfo{PlayerURL: nPlayer, StreamStatus: youtube.StreamVOD, ExtractedAt: time.Now().Add(-6 * time.Hour),
 		Formats: relabel(srv.formats(1), "visionos", youtube.AuthLevelVisionOS, false)}
-	res, err := DownloadVod(context.Background(), job, info, failingSigSolver{}, &bgutils.PotProvider{}, func() bool { return true })
+	res, err := DownloadVod(context.Background(), job, info, failingSigSolver{}, nil, &bgutils.PotProvider{}, func() bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestRefreshVodURLKeepsANoJSStreamNoJS(t *testing.T) {
 			// that needs the JS resolves.
 			solver := &orderedSolver{onN: func(_ context.Context, _, c string) (string, error) { return "solved" + c[:6], nil }}
 			gotURL, _ := refreshVodURL(context.Background(), job, nPlayer, newVodRefreshState(nil, tc.served, tc.served.URL),
-				solver, nil, "", "VOD video")
+				solver, nil, nil, "", "VOD video")
 			if strings.Split(gotURL, "&n=")[0] != strings.Split(tc.wantURL, "&n=")[0] {
 				t.Errorf("refreshVodURL = %q, want %q; log: %v", gotURL, tc.wantURL, logs.lines())
 			}

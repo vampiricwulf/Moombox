@@ -3,71 +3,45 @@ package bgutils
 import (
 	"context"
 	"errors"
-	"net/http"
+	"fmt"
+	"sync/atomic"
 	"testing"
-	"time"
+	"testing/synctest"
 )
 
-// A caller that joined another's mint for the same binding used to get the
-// leader's error verbatim — including the leader's own context ending, while
-// its own context was live. A cancelled monitor probe thus handed "context
-// canceled" to a job's mint for the same video, which went on without a token.
-// The waiter now asks again.
+// A caller that waits for another's mint for the same binding does not get that one's
+// own leaving as its answer: a monitor's probe that is cancelled must not hand
+// "context canceled" to a job's mint for the same video, which would go on without a
+// token and be refused. It asks again for itself.
 //
-// No network here, so the follower's own mint fails too — but with that
-// failure, not the leader's cancellation.
-//
-// Mutant: the isContextErr retry removed — the follower returns
-// context.Canceled.
+// Mutant: the leaderGone retry removed (the waiter returns context.Canceled).
 func TestALeadersCancellationIsNotTheWaitersAnswer(t *testing.T) {
-	prev := bgHTTPClient
-	bgHTTPClient = &http.Client{Transport: refusingTransport{}}
-	t.Cleanup(func() { bgHTTPClient = prev })
+	synctest.Test(t, func(t *testing.T) {
+		var asked atomic.Int32
+		pp := NewPotProvider(&fakeMaker{mint: func(ctx context.Context, _ string, _ bool) (string, error) {
+			if asked.Add(1) == 1 {
+				<-ctx.Done()
+				return "", fmt.Errorf("opening a page: %w", ctx.Err())
+			}
+			return "the-waiters-own", nil
+		}}, &testLogger{})
 
-	pp := NewPotProvider(&BgConfig{}, bypassTestLogger{})
-	release, err := pp.lockMinterCreation(context.Background()) // park the leader before its minter build
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	leaderCtx, cancelLeader := context.WithCancel(context.Background())
-	leaderDone := make(chan error, 1)
-	go func() {
-		_, err := pp.GeneratePoToken(leaderCtx, "SAMEVIDEO", false)
-		leaderDone <- err
-	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		pp.mu.Lock()
-		_, ok := pp.inflight["SAMEVIDEO"]
-		pp.mu.Unlock()
-		if ok {
-			break
+		leaderCtx, cancelLeader := context.WithCancel(context.Background())
+		defer cancelLeader()
+		leader := ask(leaderCtx, t, pp, "SAMEVIDEO", false)
+		synctest.Wait()
+		waiter := ask(context.Background(), t, pp, "SAMEVIDEO", false)
+		synctest.Wait()
+		if got := pp.Stats().InflightWaits; got != 1 {
+			t.Errorf("InflightWaits = %d, want 1: the waiter did not join the leader's mint", got)
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the leader never registered its mint")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
 
-	followerDone := make(chan error, 1)
-	go func() {
-		_, err := pp.GeneratePoToken(context.Background(), "SAMEVIDEO", false)
-		followerDone <- err
-	}()
-	waitInflightWaits(t, pp, 1) // the follower joins the leader's entry
-	cancelLeader()
-	if err := <-leaderDone; !errors.Is(err, context.Canceled) {
-		t.Fatalf("leader: %v, want its own cancellation", err)
-	}
-	release()
-
-	select {
-	case err := <-followerDone:
-		if errors.Is(err, context.Canceled) {
-			t.Errorf("the follower, whose context is live, got the leader's cancellation: %v", err)
+		cancelLeader()
+		if r := <-leader; !errors.Is(r.err, context.Canceled) {
+			t.Errorf("the leader = %q, %v; want its own cancellation", r.token, r.err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the follower never returned")
-	}
+		if r := <-waiter; r.err != nil || r.token != "the-waiters-own" {
+			t.Errorf("the waiter, whose context is live, = %q, %v; want a token of its own", r.token, r.err)
+		}
+	})
 }

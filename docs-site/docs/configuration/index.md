@@ -244,10 +244,11 @@ at once, and the launcher does not restart it.
 !!! tip "Check what was actually loaded"
     After a hand edit, read the first few log lines (the dashboard's **Logs**
     tab, filtered to **Warn**, or `moombox.log`). Every replaced value, every
-    [retired key](#retired-keys) and every misspelled or unknown key is listed
-    there. Moombox ignores a key it does not know, and the next save drops it
-    from the file. If a hand edit seems to have no effect, check the key's
-    spelling and the `[section]` it sits under against the section pages.
+    [retired key](#retired-keys) that you had set yourself and every misspelled
+    or unknown key is listed there. Moombox ignores a key it does not know, and
+    the next save drops it from the file. If a hand edit seems to have no
+    effect, check the key's spelling and the `[section]` it sits under against
+    the section pages.
 
 ## Durations
 
@@ -340,15 +341,19 @@ Some keys of older versions are no longer used:
 | `memory.sidecar_soft_limit_mb`, `memory.sidecar_hard_limit_mb` | Limited the memory of the old helper, which ran all the time. The YouTube helper has fixed limits and ends by itself. |
 | `downloader.po_token`, `downloader.visitor_data` | Were accepted as a manual PO token override. Moombox makes the tokens itself, and a pasted one would expire within hours. |
 
-You do not have to do anything about them. If your file still has one, Moombox
-ignores it, logs
+You do not have to do anything about them. Moombox ignores those that your
+file still has and drops them at the next save. You can also delete the lines
+yourself (with Moombox stopped).
+
+If you had set one yourself, the log says at the start that this has no effect
+any more:
 
 ```text
-Config key is no longer used and is ignored — the next save removes it from the file key=downloader.po_token
+Config key is no longer used and is ignored — the next save removes it from the file key=bgutils.use_sidecar
 ```
 
-and drops it at the next save. You can also delete the lines yourself (with
-Moombox stopped).
+A key that still holds the default of an older version is dropped without a
+word.
 
 ### Keys Moombox writes itself
 

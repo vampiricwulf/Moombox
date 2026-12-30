@@ -8,7 +8,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vampiricwulf/Moombox/internal/bgutils"
-	"github.com/vampiricwulf/Moombox/internal/bgutils/sidecar"
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/connectivity"
 	"github.com/vampiricwulf/Moombox/internal/cookies"
@@ -65,14 +64,13 @@ type runState struct {
 	ytService   *youtube.Service
 	twService   *twitch.Service
 	potProvider *bgutils.PotProvider
-	bgSidecar   *sidecar.Sidecar
-	// bgSupervisor restarts the sidecar after a death and recycles it on
-	// purpose for the stats ticker's memory guard. Nil when use_sidecar is off.
-	bgSupervisor *sidecar.Supervisor
-	// bgSidecarHardMB is the sidecar_hard_limit_mb the sidecar was started with
-	// (its --max-old-space-size). The setting is read once at startup, so
-	// this, not the live config, is the ceiling the running child has.
-	bgSidecarHardMB int
+	// helper runs YouTube's scripts. It is closed at the end of the program, once
+	// nobody is left who could ask something of it (shutdown).
+	helper *youtubeHelper
+	// youtubeChecks is how Moombox notices that the helper fails, and
+	// stopYouTubeChecks ends that (startYouTubeChecks sets both).
+	youtubeChecks     *youtubeChecks
+	stopYouTubeChecks func()
 
 	// --- Worker + notifications ---
 	notifyMgr notifications.Notifier

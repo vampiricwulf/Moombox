@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/vampiricwulf/Moombox/internal/ffmpegtest"
+	"github.com/vampiricwulf/Moombox/internal/jsworker"
 	"github.com/vampiricwulf/Moombox/internal/treeguard"
 )
 
@@ -38,12 +39,16 @@ var (
 // test that wants a thumbnail serves its own (TestCopyAssetsTakesTheFirstUsableThumbnailSize).
 //
 // The trim tests' stand-in FFmpeg is this binary run again
-// (ffmpegtest.RunIfStandIn).
+// (ffmpegtest.RunIfStandIn), and so is the script worker of the live test
+// TestLivePortEndToEnd.
 //
 // The tests run through treeguard.Run, which fails a run that left a file in
 // the package directory.
 func TestMain(m *testing.M) {
-	// First: a process started as the stand-in FFmpeg acts it out and exits.
+	// First: a process started as one of these acts it out and exits.
+	if jsworker.Requested(os.Args) {
+		os.Exit(jsworker.Main("live test", os.Args))
+	}
 	ffmpegtest.RunIfStandIn()
 
 	var mu sync.Mutex

@@ -17,8 +17,8 @@ import (
 
 // resolveFreshDashURL re-decrypts the n-param on the original
 // (pre-decryption) DASH stream URL. Called from the OnCipherFailure
-// callback once invalidate403Caches has dropped what is kept of the
-// player, to pick up a rotated cipher. Returns the new decrypted URL
+// callback once the player has heard of the refusal (invalidate403Caches),
+// to pick up a rotated cipher. Returns the new decrypted URL
 // or "" on failure (which falls through to the engine's legacy
 // ErrQualityLost path so the orchestrator's higher-level retry logic
 // refreshes the manifest).
@@ -58,8 +58,8 @@ func resolveFreshDashURL(ctx context.Context, jobID string, solver cipher.Solver
 // Applies cipher decryption to manifest URL, n-parameter decryption to stream URLs,
 // and injects PO token into the manifest URL path.
 //
-// solver is used for all sig/n-param URL decryption; players only by the
-// OnCipherFailure hook, which drops what is kept of the refused URL's player.
+// solver is used for all sig/n-param URL decryption; players only to hear of
+// a refused link (reportRefusedLink).
 //
 // A manifest whose n challenge no solver answers fails the setup
 // (cipher.ErrNUnsolved): its segment URLs would be refused, every one. yt-dlp
@@ -70,7 +70,7 @@ func resolveFreshDashURL(ctx context.Context, jobID string, solver cipher.Solver
 // block below), which a live capture answers from its HLS manifest
 // (missingPotFallback) and a VOD or post-live stream from its other formats
 // (vodMissingPotFallback).
-func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, solver cipher.Solver, players *cipher.GojaResolver, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
+func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, solver cipher.Solver, players *cipher.Players, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
 	if videoInfo.DashManifestURL == "" {
 		return nil, fmt.Errorf("no DASH manifest URL available")
 	}
@@ -91,6 +91,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 	// answer into a value no CDN accepts. So a path n no solver answers fails
 	// the setup at Step 4, after the token mint and the manifest fetch, where
 	// yt-dlp skips the manifest before either; the job ends the same way.
+	player := "" // that solved something in the manifest's URL, or in those of the streams
 	resolved, err := cipher.RoutedResolveURL(ctx, solver, cipher.ResolveURLRequest{
 		StreamURL: dashURL,
 		PlayerURL: videoInfo.DashPlayerURL(),
@@ -103,7 +104,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		// while the n was being solved.
 		return nil, fmt.Errorf("DASH: resolve the manifest URL: %w", err)
 	case resolved.URL != dashURL:
-		dashURL = resolved.URL
+		dashURL, player = resolved.URL, videoInfo.DashPlayerURL()
 		job.Logger.Debug("[Cipher] decrypted DASH manifest URL")
 	}
 
@@ -114,13 +115,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 	// GVS PO token: bound per yt-dlp's get_webpo_content_binding rule —
 	// experiment flag → videoID, authenticated → datasyncID, otherwise
 	// visitorData — resolved once at extraction (withAttestation) and carried
-	// on videoInfo, so every strategy mints under the same identity. Minted
-	// via the cached /att/get minter, the same sourcing
-	// bgutil-ytdlp-pot-provider uses; the challenge-sourced fresh-per-mint
-	// minters exceed upstream and stay dormant (see GenerateGvsPoToken). If
-	// premieres 403 despite the yt-dlp-parity bindings, those minters are the
-	// next variable to trial, and the provenance log line should then also
-	// say whether a watch-page ytAtN challenge was present ("page"/"none").
+	// on videoInfo, so every strategy mints under the same identity.
 	// Activated 2026-08-16 after the 10c2efd revert's suspect — the bundled
 	// token-policy change — was exonerated (the stall reproduced on baseline;
 	// root cause was the ANDROID_VR client ranking, fixed in e9d1388).
@@ -177,10 +172,18 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		}
 	}
 
+	// The manifest and every segment are the same link to YouTube.
+	link := mediaLink{url: dashURL, since: madeAt(videoInfo), player: player, token: dashPoToken, tokenSince: linkNow()}
+
 	// Step 3: Fetch and parse DASH manifest
 	manifestData, status, err := fetchURL(ctx, dashURL)
 	if err != nil {
 		return nil, fmt.Errorf("fetch DASH manifest: %w", err)
+	}
+	if status == http.StatusForbidden {
+		refused := link
+		refused.judgedAtOnce, refused.guessed = true, guessedPot
+		reportRefusedLink(job, refused, players, potProvider, "the DASH manifest (HTTP 403)")
 	}
 	// A manifest refused (403) the token minted under a guessed binding was
 	// refused for that token, most likely: it is bound to an identity the
@@ -245,6 +248,9 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		// does.
 		if streams[i].Initialization != "" {
 			init, err := cipher.RoutedDecryptNInURL(ctx, solver, videoInfo.DashPlayerURL(), streams[i].Initialization)
+			if err != nil && ctx.Err() != nil {
+				return nil, fmt.Errorf("DASH: resolve the initialization URL for itag %d: %w", streams[i].Itag, err)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("DASH: n challenge unsolved in the initialization URL for itag %d — its init segment would be refused: %w", streams[i].Itag, err)
 			}
@@ -254,11 +260,16 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 			continue
 		}
 		decrypted, err := cipher.RoutedDecryptNInURL(ctx, solver, videoInfo.DashPlayerURL(), streams[i].BaseURL)
+		if err != nil && ctx.Err() != nil {
+			// The setup is over, which says nothing about the challenge.
+			return nil, fmt.Errorf("DASH: resolve the segment URLs for itag %d: %w", streams[i].Itag, err)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("DASH: n challenge unsolved for itag %d — the manifest's segments would be refused: %w", streams[i].Itag, err)
 		}
 		if decrypted != streams[i].BaseURL {
 			streams[i].BaseURL = decrypted
+			link.player = videoInfo.DashPlayerURL()
 			decryptCount++
 		}
 	}
@@ -381,6 +392,8 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 	if videoStream != nil {
 		result.HasVideo = true
 		result.VideoPath = filepath.Join(job.StagingDir, "video_stream")
+		link.url = videoStream.BaseURL
+		result.VideoLink = holdLink(link)
 		result.VideoDownloader = newSegmentDownloader(engine.DownloaderOptions{
 			BaseURL:                  videoStream.BaseURL,
 			OutputFile:               result.VideoPath,
@@ -413,7 +426,9 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		if solver != nil {
 			origURL := originalBaseURLs[videoStream.Itag]
 			result.VideoDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, videoInfo.DashPlayerURL(), players, potProvider, "DASH video")
+				if !invalidate403Caches(job, result.VideoLink.refused(result.VideoDownloader), players, potProvider, "DASH video") {
+					return "" // the rebuild gets another link: an n solved in this one helps nobody
+				}
 				if videoInfo.DashPlayerURL() == "" {
 					return ""
 				}
@@ -426,6 +441,8 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		result.HasAudio = true
 		result.AudioItag = audioStream.Itag
 		result.AudioPath = filepath.Join(job.StagingDir, "audio_stream")
+		link.url = audioStream.BaseURL
+		result.AudioLink = holdLink(link)
 		result.AudioDownloader = newSegmentDownloader(engine.DownloaderOptions{
 			BaseURL:                  audioStream.BaseURL,
 			OutputFile:               result.AudioPath,
@@ -451,7 +468,9 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		if solver != nil {
 			origURL := originalBaseURLs[audioStream.Itag]
 			result.AudioDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, videoInfo.DashPlayerURL(), players, potProvider, "DASH audio")
+				if !invalidate403Caches(job, result.AudioLink.refused(result.AudioDownloader), players, potProvider, "DASH audio") {
+					return ""
+				}
 				if videoInfo.DashPlayerURL() == "" {
 					return ""
 				}

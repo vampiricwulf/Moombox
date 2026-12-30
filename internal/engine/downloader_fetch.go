@@ -423,6 +423,7 @@ func (d *SegmentDownloader) fetchSegment(parent context.Context, segURL string) 
 		reportFetchFailure(parent, "engine/fetch")
 		return nil, 0, fetchDeadlineError(ctx, idle, ceiling, nil, err)
 	}
+	d.forced403(segURL, resp) // nothing, without the build tag of that name
 	reportSuccess("engine/fetch")
 	// Wrap BEFORE the deferred Close: `defer resp.Body.Close()` binds the
 	// receiver at defer time, so wrapping afterwards would close the raw body
@@ -443,12 +444,15 @@ func (d *SegmentDownloader) fetchSegment(parent context.Context, segURL string) 
 		// and HTML on 4xx from the CDN. We cap at errorBodySnippetBytes so
 		// a chatty error page can't blow the log line up.
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodySnippetBytes))
+		err := fmt.Errorf("HTTP %d", resp.StatusCode)
 		if len(snippet) > 0 {
-			return nil, resp.StatusCode, fmt.Errorf("HTTP %d: %s",
+			err = fmt.Errorf("HTTP %d: %s",
 				resp.StatusCode, strings.TrimSpace(string(snippet)))
 		}
-		return nil, resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
+		d.noteAnswer(resp.StatusCode, err)
+		return nil, resp.StatusCode, err
 	}
+	d.noteAnswer(resp.StatusCode, nil)
 
 	data, err := readBody(resp, maxSegmentBodyBytes)
 	if err != nil {
@@ -926,6 +930,7 @@ func (d *SegmentDownloader) probeFileSize(parent context.Context) (int64, int) {
 		return 0, 0
 	}
 	reportSuccess("engine/fetch")
+	d.noteAnswer(resp.StatusCode, nil)
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusPartialContent {
@@ -1234,6 +1239,7 @@ func (d *SegmentDownloader) fetchChunk(parent context.Context, start, end int64)
 		return nil, 0, fetchDeadlineError(ctx, idle, ceiling, nil, err)
 	}
 	reportSuccess("engine/fetch")
+	d.noteAnswer(resp.StatusCode, nil)
 	// Wrap BEFORE the deferred Close, for the reason fetchSegment states.
 	body := &idleBody{rc: resp.Body, timer: idleTimer, idle: idle}
 	resp.Body = body

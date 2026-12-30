@@ -17,10 +17,12 @@ import (
 // answered "The page needs to be reloaded" for (checked signed out,
 // 2026-12-10), a refusal that says nothing about the broadcast. yt-dlp states
 // the STS on every call of a client that takes a JS player; the probes now
-// state the one of the player the last page named, read once per player.
+// state the one of the player the last page named. It is read twice per player
+// at most: the first time the script is a new one, and what is read in that
+// moment is not kept (cipher.Players).
 //
 // Mutants: probePlayer returning 0 (no timestamp in any body); the STS read
-// on every probe (more than one player fetch); a probe with no remembered
+// on every probe (a third player fetch); a probe with no remembered
 // player sending a timestamp from nowhere.
 func TestProbesStateTheRememberedPlayersSTS(t *testing.T) {
 	var fetches atomic.Int32
@@ -29,9 +31,9 @@ func TestProbesStateTheRememberedPlayersSTS(t *testing.T) {
 		_, _ = io.WriteString(w, `var a={signatureTimestamp:20798,b:1};`)
 	}))
 	defer srv.Close()
-	players, err := cipher.NewGojaResolver(t.TempDir(), noopLogger{})
+	players, err := cipher.NewPlayers(t.TempDir(), noopLogger{})
 	if err != nil {
-		t.Fatalf("NewGojaResolver: %v", err)
+		t.Fatalf("NewPlayers: %v", err)
 	}
 
 	tr := serveBodies(t, nil)
@@ -62,8 +64,8 @@ func TestProbesStateTheRememberedPlayersSTS(t *testing.T) {
 	if len(web) != 2 || !hasSTS(web[0], "20798") || !hasSTS(web[1], "20798") {
 		t.Errorf("web probe bodies %q, want both to state signatureTimestamp 20798", web)
 	}
-	if n := fetches.Load(); n != 1 {
-		t.Errorf("player fetched %d times for three probes, want once", n)
+	if n := fetches.Load(); n > 2 {
+		t.Errorf("player fetched %d times for three probes, want at most twice", n)
 	}
 }
 

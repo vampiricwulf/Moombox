@@ -363,22 +363,6 @@
 # and would put the old value there.
 # dpapi_profile_dir = 'C:\PortableChrome\User Data\Default'
 
-# ─── BotGuard PO Token Sidecar ─────────────────────────────────────────────
-# Moombox bundles a Node.js + JSDOM + bgutils-js subprocess that produces
-# real PO tokens for YouTube. The sidecar binds locally only and runs
-# automatically when needed; first launch extracts the embedded
-# payload, roughly 115-150 MB depending on platform, to the user cache
-# directory (one-time, ~3-5s):
-# %LOCALAPPDATA%\Moombox\sidecar on Windows, ~/.cache/Moombox/sidecar on
-# Linux.
-#
-# Disable to run the in-process goja path only. Its DOM stand-in is too
-# incomplete for BotGuard's challenge, so it mints no PO tokens and
-# PO-token-gated formats become unavailable. Signatures and n are still
-# solved in-process (the learned sig specs, then goja's port of ejs).
-# [bgutils]
-# use_sidecar = true                         # Default: true. Set to false to disable.
-
 # ─── Twitch ─────────────────────────────────────────────────────────────────
 # The Client-ID every Twitch GQL call and Usher playlist fetch sends. Empty
 # keeps the built-in one; set it only when Twitch has rotated that one out
@@ -387,19 +371,16 @@
 # [twitch]
 # client_id = ""
 
-# ─── Memory Limits ──────────────────────────────────────────────────────────
-# Soft caps on steady-state memory for the Go process and the BotGuard
-# sidecar. See docs/spec/operations.md "Memory Limits" for the design.
+# ─── Memory Limit ───────────────────────────────────────────────────────────
+# A soft cap on the steady-state memory of the Moombox process. See
+# docs/spec/operations.md "Memory Limits" for the design.
 #
-# Defaults are tuned to sit ABOVE normal operating ranges so GC fires only
-# on real growth, not routine streaming work. Lower these to trade CPU for
-# memory; raise them when GC pressure becomes visible. Set any field to 0
-# to disable that specific cap (Go uses unbounded behaviour; sidecar uses
-# V8's ~512-1500 MB default ceiling).
+# The default is tuned to sit ABOVE the normal operating range so GC fires
+# only on real growth, not routine streaming work. Lower it to trade CPU for
+# memory; raise it when GC pressure becomes visible. Set it to 0 to disable
+# the cap (Go's memory is then unbounded).
 # [memory]
 # go_soft_limit_mb = 256                     # debug.SetMemoryLimit; soft, no OOM.
-# sidecar_soft_limit_mb = 200                # RSS: one GC, then a restart when idle.
-# sidecar_hard_limit_mb = 512                # V8 --max-old-space-size; OOMs on hit.
 
 # ─── Disk Space ─────────────────────────────────────────────────────────────
 # [disk]

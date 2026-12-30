@@ -70,20 +70,20 @@ func TestAColdPlayerFetchCutMidBodyIsTriedAgain(t *testing.T) {
 				orig := playerHTTPClient
 				playerHTTPClient = &http.Client{Transport: ct}
 				defer func() { playerHTTPClient = orig }()
-				pc, err := NewPlayerCache(t.TempDir(), nopPlayerCacheLogger{})
+				pc, err := NewPlayerCache(t.TempDir(), testLogger{})
 				if err != nil {
 					t.Fatal(err)
 				}
-				js, _, err := pc.Fetch(context.Background(), playerURL)
+				got, err := pc.Fetch(context.Background(), playerURL)
 				if tc.wantErr {
 					if !errors.Is(err, ErrPlayerJSFetch) {
 						t.Errorf("Fetch = %v, want ErrPlayerJSFetch once every body broke off", err)
 					}
-					if cached, _ := pc.Get(playerURL); cached != "" {
-						t.Errorf("a broken body was cached: %q", cached)
+					if fileExists(pc.FilePath(playerURL)) {
+						t.Errorf("a broken body was cached: %q", mustRead(t, pc.FilePath(playerURL)))
 					}
-				} else if err != nil || js != ct.body {
-					t.Errorf("Fetch = %q, %v; want the whole player from the second GET", js, err)
+				} else if err != nil || got.JS != ct.body {
+					t.Errorf("Fetch = %q, %v; want the whole player from the second GET", got.JS, err)
 				}
 				if got := ct.gets.Load(); got != tc.wantGets {
 					t.Errorf("GETs = %d, want %d", got, tc.wantGets)
@@ -94,11 +94,11 @@ func TestAColdPlayerFetchCutMidBodyIsTriedAgain(t *testing.T) {
 }
 
 // With a copy of the player already cached, a revalidation whose 200 body
-// breaks off serves that copy, unchanged, as a failed connection does — and
-// leaves it on disk for the next caller.
+// breaks off serves that copy, as a failed connection does — and leaves it on
+// disk for the next caller.
 //
 // Mutants: the cut body failing the Fetch although a copy is cached; the
-// half body replacing the cached copy or reported as a rotation.
+// half body replacing the cached copy.
 func TestAPlayerFetchCutMidBodyServesTheCachedCopy(t *testing.T) {
 	const playerURL = "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js"
 	const cachedJS = "// the player cached earlier"
@@ -106,21 +106,21 @@ func TestAPlayerFetchCutMidBodyServesTheCachedCopy(t *testing.T) {
 	orig := playerHTTPClient
 	playerHTTPClient = &http.Client{Transport: ct}
 	defer func() { playerHTTPClient = orig }()
-	pc, err := NewPlayerCache(t.TempDir(), nopPlayerCacheLogger{})
+	pc, err := NewPlayerCache(t.TempDir(), testLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := pc.Put(playerURL, cachedJS); err != nil {
 		t.Fatal(err)
 	}
-	js, changed, err := pc.Fetch(context.Background(), playerURL)
-	if err != nil || js != cachedJS || changed {
-		t.Errorf("Fetch = %q, changed %v, %v; want the cached copy, unchanged", js, changed, err)
+	got, err := pc.Fetch(context.Background(), playerURL)
+	if err != nil || got.JS != cachedJS {
+		t.Errorf("Fetch = %q, %v; want the cached copy", got.JS, err)
 	}
 	if got := ct.gets.Load(); got != 1 {
 		t.Errorf("GETs = %d, want 1: a cached copy is served, not retried", got)
 	}
-	if onDisk, _ := pc.Get(playerURL); onDisk != cachedJS {
+	if onDisk := string(mustRead(t, pc.FilePath(playerURL))); onDisk != cachedJS {
 		t.Errorf("cache now holds %q, want the copy cached earlier", onDisk)
 	}
 }

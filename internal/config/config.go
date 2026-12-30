@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -219,17 +220,12 @@ func Defaults() *MoomboxConfig {
 		Updates: UpdatesConfig{
 			AutoCheckUpdates: true,
 		},
-		Bgutils: BgutilsConfig{
-			UseSidecar: true,
-		},
 		Memory: MemoryConfig{
-			// Defaults derived from observed steady-state usage in the
-			// field (see docs/spec/operations.md "Memory limits"). Each
-			// threshold sits above the relevant working set so GC only
-			// fires on actual growth, not normal operation.
-			GoSoftLimitMB:      256, // p99 active-download Sys ≈ 238 MB
-			SidecarSoftLimitMB: 200, // post-mint plateau ≈ 150 MB
-			SidecarHardLimitMB: 512, // BotGuard bursts ≈ 400-500 MB
+			// Derived from observed steady-state usage in the field (see
+			// docs/spec/operations.md "Memory limits"). It sits above the
+			// working set so GC only fires on actual growth, not normal
+			// operation.
+			GoSoftLimitMB: 256, // p99 active-download Sys ≈ 238 MB
 		},
 		Connectivity: ConnectivityConfig{
 			// A copy, never DefaultProbeTargets itself: loadFromFile decodes
@@ -355,11 +351,10 @@ func loadFromFile(path string) (*MoomboxConfig, error) {
 	// the user manually saved (since the encoder writes the full struct,
 	// any save would persist defaults). Mark the file as needing a
 	// rewrite; the caller (services.go) issues the actual SaveLocked
-	// after wiring up the configStore.
+	// after wiring up the configStore. Only a section that a save writes
+	// belongs here: the file would never gain another one, and would be
+	// rewritten at every start.
 	if _, hasMemory := raw["memory"]; !hasMemory {
-		cfg.NeedsAutoPersist = true
-	}
-	if _, hasBgutils := raw["bgutils"]; !hasBgutils {
 		cfg.NeedsAutoPersist = true
 	}
 	if _, hasConnectivity := raw["connectivity"]; !hasConnectivity {
@@ -379,40 +374,85 @@ func loadFromFile(path string) (*MoomboxConfig, error) {
 }
 
 // retiredKeys are keys an older config.toml may hold that nothing reads any
-// more, by section. downloader.po_token and downloader.visitor_data were
+// more, by section. bgutils.use_sidecar and the two memory.sidecar_ limits
+// steered a helper that ran YouTube's scripts for as long as Moombox itself
+// ran; the script worker runs only while it is needed, within fixed limits, and
+// has no settings. downloader.po_token and downloader.visitor_data were
 // accepted and saved as a "manual PO token override" that no code path ever
-// consulted; PO tokens are minted per session by the BotGuard integration
-// ([bgutils]), and a pasted one would expire within hours anyway.
-var retiredKeys = map[string][]string{
-	"downloader": {"po_token", "visitor_data"},
+// consulted; Moombox makes the tokens itself, and a pasted one would expire
+// within hours anyway.
+var retiredKeys = map[string][]retiredKey{
+	"bgutils":    {{"use_sidecar", []any{true}}},
+	"downloader": {{"po_token", nil}, {"visitor_data", nil}},
+	"memory": { // 100 and 256 were the defaults of 2.6.20
+		{"sidecar_soft_limit_mb", []any{int64(200), int64(100)}},
+		{"sidecar_hard_limit_mb", []any{int64(512), int64(256)}},
+	},
+}
+
+// retiredKey is one of retiredKeys. written holds the values that Moombox itself
+// put into the files it saved, as TOML decodes them: the default of every release
+// that had the key. A file holds one of them without anybody's doing, so nothing is
+// said about it. Any other value is somebody's choice that has lost its effect, and
+// is named. A key that Moombox never wrote by itself has none and is always named.
+type retiredKey struct {
+	name    string
+	written []any
+}
+
+// changed reports whether v is none of the values that Moombox itself wrote. One
+// of them can be a list, which == cannot compare.
+func (k retiredKey) changed(v any) bool {
+	return !slices.ContainsFunc(k.written, func(own any) bool { return reflect.DeepEqual(own, v) })
 }
 
 // retiredKeysIn returns the retiredKeys present in raw as "section.key",
-// sorted by section then in retiredKeys order.
+// sorted by section then in retiredKeys order, without those that hold a value
+// Moombox itself wrote.
 func retiredKeysIn(raw map[string]any) []string {
 	var found []string
 	for _, section := range slices.Sorted(maps.Keys(retiredKeys)) {
-		table, ok := raw[section].(map[string]any)
-		if !ok {
-			continue
-		}
 		for _, key := range retiredKeys[section] {
-			if _, ok := table[key]; ok {
-				found = append(found, section+"."+key)
+			if slices.ContainsFunc(valuesIn(raw, section, key.name), key.changed) {
+				found = append(found, section+"."+key.name)
 			}
 		}
 	}
 	return found
 }
 
+// valuesIn returns what raw holds as section.name, however the file spells the
+// two: the struct decode matches names in any letter case, so [BgUtils] worked as
+// well as [bgutils], and both could stand in one file.
+func valuesIn(raw map[string]any, section, name string) []any {
+	var values []any
+	for s, table := range raw {
+		if !strings.EqualFold(s, section) {
+			continue
+		}
+		keys, _ := table.(map[string]any)
+		for k, v := range keys {
+			if strings.EqualFold(k, name) {
+				values = append(values, v)
+			}
+		}
+	}
+	return values
+}
+
 // legacyKeys are the keys an older build wrote to config.toml that the struct
 // decode does not take and that are not mistakes: the ones migrateOldFormat
 // reads from the raw map (the flat top-level keys, [tasklist], [auto_cookies],
 // the [downloader] keys that moved), the ones dropped from the struct without
-// a migration, and retiredKeys, which are reported on their own list. They are
+// a migration, and retiredKeys, which have a list of their own. They are
 // never "unknown". A key migrateOldFormat starts reading, and a key removed
 // from the struct after a release carried it, must be added here;
 // TestLegacyKeysAreNotReportedUnknown holds every one of them.
+//
+// The value says whether the key is known in any letter case. One that the struct
+// once took is, because the decode matches names like that. migrateOldFormat reads
+// its keys by their exact name: one in another letter case has no effect, and that
+// has to be said.
 var legacyKeys = func() map[string]bool {
 	keys := map[string]bool{}
 	for _, k := range []string{
@@ -423,20 +463,31 @@ var legacyKeys = func() map[string]bool {
 		"tasklist", "tasklist.hide_finished_age_days",
 		"downloader.output_directory", "downloader.staging_directory", "downloader.ffmpeg_path", "downloader.cookie_file",
 		"auto_cookies", "auto_cookies.enabled", "auto_cookies.browser_profile_dir", "auto_cookies.refresh_interval", "auto_cookies.platforms",
-		// Dropped from the struct, no migration: nothing reads them.
+	} {
+		keys[k] = false
+	}
+	// Dropped from the struct, no migration: nothing reads them. bgutils is the
+	// section itself, which older Docker images seeded empty.
+	for _, k := range []string{
 		"monitors.max_feed_items", "channels.max_feed_items",
 		"downloader.pot_provider_url", "downloader.segment_retry_delay_cap", "downloader.segment_live_check_retries",
-		"notifications.tags",
+		"notifications.tags", "bgutils",
 	} {
 		keys[k] = true
 	}
-	for section, names := range retiredKeys {
-		for _, name := range names {
-			keys[section+"."+name] = true
+	for section, retired := range retiredKeys {
+		for _, key := range retired {
+			keys[section+"."+key.name] = true
 		}
 	}
 	return keys
 }()
+
+// isLegacyKey reports whether name, spelt as the file has it, is one of legacyKeys.
+func isLegacyKey(name string) bool {
+	_, exact := legacyKeys[name]
+	return exact || legacyKeys[strings.ToLower(name)]
+}
 
 // unknownKeysIn returns the keys of a config file that nothing reads: the ones
 // the struct decode left undecoded (a misspelt key or section, a key under the
@@ -450,7 +501,7 @@ func unknownKeysIn(undecoded []toml.Key) []string {
 next:
 	for _, key := range undecoded {
 		name := key.String()
-		if legacyKeys[name] || seen[name] {
+		if isLegacyKey(name) || seen[name] {
 			continue
 		}
 		for i := 1; i < len(key); i++ {
@@ -1125,40 +1176,12 @@ func validateOrNormalize(cfg *MoomboxConfig, reportOnly bool) []error {
 		}
 	}
 
-	// Memory limits: 0 disables each knob; negatives are meaningless and
-	// would invert consumer comparisons (a negative sidecar soft limit makes
-	// the RSS-exceeded check true on every tick, firing TriggerGC every
-	// 2 minutes forever; a negative --max-old-space-size breaks the sidecar
-	// launch). Clamp to 0 = disabled.
+	// The memory limit: 0 disables it, and a negative one means nothing.
+	// Clamp to 0 = disabled.
 	if cfg.Memory.GoSoftLimitMB < 0 {
 		fail("memory.go_soft_limit_mb %d must be >= 0", cfg.Memory.GoSoftLimitMB)
 		if !reportOnly {
 			cfg.Memory.GoSoftLimitMB = 0
-		}
-	}
-	if cfg.Memory.SidecarSoftLimitMB < 0 {
-		fail("memory.sidecar_soft_limit_mb %d must be >= 0", cfg.Memory.SidecarSoftLimitMB)
-		if !reportOnly {
-			cfg.Memory.SidecarSoftLimitMB = 0
-		}
-	}
-	if cfg.Memory.SidecarHardLimitMB < 0 {
-		fail("memory.sidecar_hard_limit_mb %d must be >= 0", cfg.Memory.SidecarHardLimitMB)
-		if !reportOnly {
-			cfg.Memory.SidecarHardLimitMB = 0
-		}
-	}
-	// A hard limit at or below the soft limit means V8 OOM-aborts the
-	// sidecar before (or exactly when) the proactive-GC threshold would
-	// help — the pair is unsatisfiable, so reset both to defaults
-	// (mirrors the disk warn/critical pattern above).
-	if cfg.Memory.SidecarSoftLimitMB > 0 && cfg.Memory.SidecarHardLimitMB > 0 &&
-		cfg.Memory.SidecarHardLimitMB <= cfg.Memory.SidecarSoftLimitMB {
-		fail("memory.sidecar_hard_limit_mb %d must be > sidecar_soft_limit_mb %d",
-			cfg.Memory.SidecarHardLimitMB, cfg.Memory.SidecarSoftLimitMB)
-		if !reportOnly {
-			cfg.Memory.SidecarSoftLimitMB = defaults.Memory.SidecarSoftLimitMB
-			cfg.Memory.SidecarHardLimitMB = defaults.Memory.SidecarHardLimitMB
 		}
 	}
 

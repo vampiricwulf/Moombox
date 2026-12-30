@@ -44,15 +44,11 @@ func TestRestartBadgeIdsAreTheControlsTheirPathsDrive(t *testing.T) {
 	//
 	//   - https_enabled and auto_enabled read `config.x?.y === true`; the
 	//     baseline (unset) is false, so only a literal true moves them.
-	//   - use_sidecar reads the opposite way, `!== false`, and so defaults to
-	//     true when unset — a literal false is the only value that moves it
-	//     off that baseline.
 	//   - probe_targets is rendered with `.join(", ")`; a bare string sentinel
 	//     has no such method, so its probe must already be an array.
 	probeOverrides := map[string]any{
 		"network.https_enabled":      true,
 		"cookies.auto_enabled":       true,
-		"bgutils.use_sidecar":        false,
 		"connectivity.probe_targets": []any{"moombox-restart-probe-connectivity.probe_targets"},
 	}
 

@@ -2,14 +2,18 @@ package bgutils
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/vampiricwulf/Moombox/internal/jshost"
 )
 
 // TestStatsZeroOnFreshProvider verifies a fresh provider returns
-// all-zero counters and no cached minters.
+// all-zero counters.
 func TestStatsZeroOnFreshProvider(t *testing.T) {
-	pp := NewPotProvider(&BgConfig{RequestKey: DefaultRequestKey}, &testLogger{})
+	pp := NewPotProvider(&fakeMaker{}, &testLogger{})
 
 	got := pp.Stats()
 	want := PotStats{}
@@ -18,134 +22,55 @@ func TestStatsZeroOnFreshProvider(t *testing.T) {
 	}
 }
 
-// TestStatsCachedMintersReflectsLiveCount verifies the CachedMinters
-// field is the live cache size (not a counter), and that putting a
-// minter in the cache increments it without touching the counters.
-func TestStatsCachedMintersReflectsLiveCount(t *testing.T) {
-	pp := NewPotProvider(&BgConfig{RequestKey: DefaultRequestKey}, &testLogger{})
+// TestStatsCountEachRequestWhereItEnded runs one request of every kind and checks
+// after each that its own counter moved and no other: a mint, a finished token, a
+// failed mint with one caller waiting for it, and a caller without the time to wait
+// that is turned away because no script worker can be started. The last one never
+// reaches the maker, so it is an error without a failed mint.
+//
+// Mutants: any counter not moved, or moved by another kind of request; the waiter of a
+// failed mint counted as an error of its own.
+func TestStatsCountEachRequestWhereItEnded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		fail := false
+		maker := &fakeMaker{}
+		maker.mint = func(context.Context, string, bool) (string, error) {
+			if fail {
+				<-release
+				return "", errors.New("no token today")
+			}
+			return "token", nil
+		}
+		pp := NewPotProvider(maker, &testLogger{})
+		ctx := context.Background()
+		check := func(after string, want PotStats) {
+			t.Helper()
+			if got := pp.Stats(); got != want {
+				t.Errorf("after %s: %+v, want %+v", after, got, want)
+			}
+		}
 
-	pp.minterCache[defaultMinterKey] = &TokenMinter{ExpiresAt: time.Now().Add(1 * time.Hour)}
+		<-ask(ctx, t, pp, "a", false)
+		check("a mint", PotStats{MintsOK: 1})
+		<-ask(ctx, t, pp, "a", false)
+		check("a finished token", PotStats{MintsOK: 1, SessionHits: 1})
 
-	got := pp.Stats()
-	if got.CachedMinters != 1 {
-		t.Errorf("CachedMinters with one entry: want 1, got %d", got.CachedMinters)
-	}
-	if got.MintersCreated != 0 {
-		t.Errorf("MintersCreated should NOT increment when test seeds the cache directly: got %d", got.MintersCreated)
-	}
-}
-
-// TestStatsInvalidateCachesIncrementsInvalidated verifies the
-// InvalidateCaches counter increments by the number of evicted minters.
-func TestStatsInvalidateCachesIncrementsInvalidated(t *testing.T) {
-	pp := NewPotProvider(&BgConfig{RequestKey: DefaultRequestKey}, &testLogger{})
-	pp.minterCache[defaultMinterKey] = &TokenMinter{ExpiresAt: time.Now().Add(1 * time.Hour)}
-
-	pp.InvalidateCaches()
-
-	got := pp.Stats()
-	if got.MintersInvalidated != 1 {
-		t.Errorf("MintersInvalidated after InvalidateCaches with 1 cached: want 1, got %d", got.MintersInvalidated)
-	}
-	if got.CachedMinters != 0 {
-		t.Errorf("CachedMinters after InvalidateCaches: want 0, got %d", got.CachedMinters)
-	}
-}
-
-// TestStatsInvalidateIntegrityTokensIncrementsInvalidated covers the
-// other invalidation path.
-func TestStatsInvalidateIntegrityTokensIncrementsInvalidated(t *testing.T) {
-	pp := NewPotProvider(&BgConfig{RequestKey: DefaultRequestKey}, &testLogger{})
-	pp.minterCache[defaultMinterKey] = &TokenMinter{ExpiresAt: time.Now().Add(1 * time.Hour)}
-
-	pp.InvalidateIntegrityTokens()
-
-	got := pp.Stats()
-	if got.MintersInvalidated != 1 {
-		t.Errorf("MintersInvalidated after InvalidateIntegrityTokens: want 1, got %d", got.MintersInvalidated)
-	}
-}
-
-// TestStatsInvalidateOnEmptyCacheNoOp verifies that invalidating an
-// empty cache is a no-op for the counters.
-func TestStatsInvalidateOnEmptyCacheNoOp(t *testing.T) {
-	pp := NewPotProvider(&BgConfig{RequestKey: DefaultRequestKey}, &testLogger{})
-
-	pp.InvalidateCaches()
-	pp.InvalidateIntegrityTokens()
-
-	got := pp.Stats()
-	if got.MintersInvalidated != 0 {
-		t.Errorf("MintersInvalidated after invalidating empty cache: want 0, got %d", got.MintersInvalidated)
-	}
-}
-
-// TestStatsSessionHitIncrementsCounter exercises GeneratePoToken's
-// session-cache-hit branch by pre-seeding the session cache and
-// verifying the counter increments. The valid session is returned
-// straight from the cache without touching the minter machinery.
-func TestStatsSessionHitIncrementsCounter(t *testing.T) {
-	pp := NewPotProvider(&BgConfig{RequestKey: DefaultRequestKey}, &testLogger{})
-
-	binding := "test-binding"
-	pp.sessionCache[binding] = &SessionData{
-		PoToken:        "cached-token",
-		ContentBinding: binding,
-		ExpiresAt:      time.Now().Add(1 * time.Hour),
-	}
-
-	session, err := pp.GeneratePoToken(t.Context(), binding, false)
-	if err != nil {
-		t.Fatalf("GeneratePoToken: %v", err)
-	}
-	if session.PoToken != "cached-token" {
-		t.Errorf("returned session: want cached, got %v", session.PoToken)
-	}
-
-	got := pp.Stats()
-	if got.SessionHits != 1 {
-		t.Errorf("SessionHits after cache hit: want 1, got %d", got.SessionHits)
-	}
-	if got.MinterHits != 0 {
-		t.Errorf("MinterHits should NOT increment on session hit: got %d", got.MinterHits)
-	}
-	if got.GenerateErrors != 0 {
-		t.Errorf("GenerateErrors should be 0 on success: got %d", got.GenerateErrors)
-	}
-}
-
-// TestStatsCountersAreMonotonic verifies that counters never decrement
-// across multiple operations of the same kind.
-func TestStatsCountersAreMonotonic(t *testing.T) {
-	pp := NewPotProvider(&BgConfig{RequestKey: DefaultRequestKey}, &testLogger{})
-
-	for range 5 {
-		pp.minterCache[defaultMinterKey] = &TokenMinter{ExpiresAt: time.Now().Add(1 * time.Hour)}
-		pp.InvalidateIntegrityTokens()
-	}
-
-	got := pp.Stats()
-	if got.MintersInvalidated != 5 {
-		t.Errorf("MintersInvalidated after 5 invalidations: want 5, got %d", got.MintersInvalidated)
-	}
-}
-
-// TestGvsMintCounters exercises PotProvider.GenerateGvsPoToken's counters:
-// every call increments GvsMints, and only calls carrying a non-empty
-// watch-page challenge increment GvsMintsChallenge. No sidecar is attached,
-// so both calls fall through to the (network-less, failing) goja path — the
-// counters increment regardless of the mint's outcome.
-func TestGvsMintCounters(t *testing.T) {
-	pp := NewPotProvider(&BgConfig{RequestKey: DefaultRequestKey}, &testLogger{})
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	_, _ = pp.GenerateGvsPoToken(ctx, "b", "")
-	_, _ = pp.GenerateGvsPoToken(ctx, "b", `{"program":"p"}`)
-	s := pp.Stats()
-	if s.GvsMints != 2 {
-		t.Errorf("GvsMints = %d, want 2", s.GvsMints)
-	}
-	if s.GvsMintsChallenge != 1 {
-		t.Errorf("GvsMintsChallenge = %d, want 1", s.GvsMintsChallenge)
-	}
+		fail = true
+		leader := ask(ctx, t, pp, "b", false)
+		synctest.Wait()
+		waiter := ask(ctx, t, pp, "b", false)
+		synctest.Wait()
+		maker.down.Store(true)
+		short, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if r := <-ask(short, t, pp, "b", false); !errors.Is(r.err, jshost.ErrUnavailable) {
+			t.Errorf("a caller without the time to wait = %q, %v; want ErrUnavailable", r.token, r.err)
+		}
+		check("a caller turned away", PotStats{MintsOK: 1, SessionHits: 1, InflightWaits: 1, GenerateErrors: 1})
+		close(release)
+		<-leader
+		<-waiter
+		check("a failed mint", PotStats{MintsOK: 1, SessionHits: 1, InflightWaits: 1, GenerateErrors: 2, MintsFailed: 1})
+	})
 }

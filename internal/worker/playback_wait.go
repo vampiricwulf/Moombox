@@ -75,7 +75,8 @@ func playbackWaitLeft(info *youtube.VideoInfo, at, now time.Time) time.Duration 
 // manifest (if any) fetched — upstream's sleep comes after the extraction,
 // manifest fetches included, and before real_download — so the engine's
 // first request (the VOD size probe, the first segment, the HLS variant
-// playlist) is made after it. The row's progress line says what it waits for
+// playlist) is made after it. Only DownloadVod does one thing more: it asks for
+// its GVS token again. The row's progress line says what it waits for
 // and how long is left, cleared however the wait ends, and one Info line
 // names the seconds and the client. Nothing to wait for does nothing and
 // logs nothing. Returns ctx's error when ctx ends first — a cancel or a

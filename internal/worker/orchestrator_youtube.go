@@ -40,10 +40,12 @@ func stagingPreservedRefusal(err error) bool {
 // so a test can drive the loop's refresh branches — a path switch into a new
 // part, above all — without a network or a running engine: job.YT is the
 // concrete *youtube.Service, and a downloader fetches through the engine's
-// own client. Production never writes them.
+// own client. liveQualityProbe is the same for what the quality monitor asks.
+// Production never writes them.
 var (
 	liveVideoInfo      = (*youtube.Service).GetVideoInfo
 	runLiveDownloaders = (*DownloadOrchestrator).runDownloaders
+	liveQualityProbe   = (*DownloadOrchestrator).buildYouTubeProbeFn
 )
 
 // runLiveStreamDownload runs downloaders with stream-end verification loop (A2, B4).
@@ -184,18 +186,17 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 	if monitoringEnabled {
 		monitorCtx, mc := context.WithCancel(ctx)
 		monitorCancel = mc
-		// Quality probes route through ANDROID_VR by default (cookieless,
-		// no POT, no watch-page fetch — bypasses the visitor-data rotation
-		// that was causing a sidecar mint every 30s). Streams that
-		// genuinely need authentication (members-only, age-restricted,
-		// login-required) route through the authenticated TV_SAMSUNG
-		// probe instead — one cookied player call, not the full cascade
-		// (owner decision O-H) — since ANDROID_VR will 401 on those. Same
-		// predicate observeYouTubeStatusProbe uses to skip arming the
-		// interruption signal on these — kept as one function so the two
-		// checks cannot drift apart.
+		// Quality probes route through ANDROID_VR by default (cookieless, no
+		// POT, no watch-page fetch, whose new visitor data would have a token
+		// minted every 30s). Streams that genuinely need authentication
+		// (members-only, age-restricted, login-required) route through the
+		// authenticated TV_SAMSUNG probe instead — one cookied player call,
+		// not the full cascade (owner decision O-H) — since ANDROID_VR will
+		// 401 on those. Same predicate observeYouTubeStatusProbe uses to skip
+		// arming the interruption signal on these — kept as one function so
+		// the two checks cannot drift apart.
 		requiresAuthProbe := isAuthWalledPlayability(videoInfo.PlayabilityError)
-		probeFn := o.buildYouTubeProbeFn(jobCtx, requiresAuthProbe)
+		probeFn := liveQualityProbe(o, jobCtx, requiresAuthProbe)
 		monitor = NewQualityMonitor(qualityMonitorInterval, currentQuality, probeFn, o.logger)
 		go monitor.Run(monitorCtx, qualityChangeCh)
 	}
@@ -520,9 +521,9 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 	// beside the archive, never written over, never deleted — and a current
 	// part that holds no media yet reused. yt-dlp has nothing to switch back
 	// from: it picks a path once per extraction. Beyond it, as the switches
-	// themselves are: a fallback the run took for a transient cause (a
-	// sidecar restart longer than its grace, a player CDN outage) no longer
-	// costs the rest of a broadcast its from-start, highest-quality path. The
+	// themselves are: a fallback the run took for a transient cause (no
+	// script worker for more than a minute, a player CDN outage) does not
+	// cost the rest of a broadcast its from-start, highest-quality path. The
 	// switch back re-arms the mid-stream switch that put the capture on the
 	// fallback it leaves (runRecord.markSwitchedBack, owner decision PE-3), so
 	// the same cause striking again later falls back again in a new part
@@ -708,6 +709,15 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 			// A resumed part is never "short" — the timer only measures this
 			// session's slice of it.
 			shortSegment := !partResumed && time.Since(time.Unix(segmentStartTime, 0)) < minSegmentDuration
+
+			// Ahead of the re-extraction, which can need a token itself: made
+			// before the report, that would come from what the refusal has used
+			// up, and go with the others. Not when the monitor saw the change,
+			// which is why the old link has nothing more, nor at one segment that
+			// stays refused, where the link is good.
+			if isQualityLost && !qualityChanged {
+				o.reportRefusedLinks(jobCtx, result)
+			}
 
 			// Re-fetch manifest FIRST to determine if quality actually changed.
 			// This must happen before muxing so we can skip the split for same-quality.
@@ -1081,6 +1091,12 @@ func (o *DownloadOrchestrator) runLiveStreamDownload(
 				attachProgress(result)
 				continue
 			}
+			// Not before YouTube's answer above: the stream could have ended, and no
+			// link would follow. Nor after the wait below, which is as long as a
+			// refusal counts (potoken.Maker.LinkRefused). And also when there are no
+			// checks left, or the next job gets the token of the last link.
+			o.reportRefusedLinks(jobCtx, result)
+
 			checks := consecutiveLiveChecks.Add(1)
 			if checks >= maxConsecutiveLiveChecks {
 				o.logger.Warn("YouTube reported live too many times with no segments, forcing end",
@@ -1482,6 +1498,28 @@ func qualityChangeQuiet(waiting bool, sinceLastSeg time.Duration) time.Duration 
 		return 0
 	}
 	return sinceLastSeg
+}
+
+// reportRefusedLinks reports the links on which the downloads of a run have stopped
+// (engine.SegmentDownloader.StoppedOnRefusal), each by reportRefusedLink. It goes
+// before whatever asks for a token next: a rebuild, which the finished token would
+// get refused again, or in the end the next job.
+//
+// Most refusals of a capture are reported on the way. OnCipherFailure does it once
+// for a download, and OnCredentialRefresh of a manifest-free one each time, every
+// 5 s at most. Then the maker hears of the link twice, which costs one more BotGuard
+// run at most. What they miss is an HLS playlist that is refused, because they are
+// for segments, and a second refusal of a DASH or HLS capture.
+func (o *DownloadOrchestrator) reportRefusedLinks(jobCtx *JobContext, stopped *DownloadResult) {
+	for _, s := range []struct {
+		d    *engine.SegmentDownloader
+		link *linkHolder // nil on Twitch
+		what string
+	}{{stopped.VideoDownloader, stopped.VideoLink, "video, at the end of a run"}, {stopped.AudioDownloader, stopped.AudioLink, "audio, at the end of a run"}} {
+		if s.d != nil && s.link != nil && s.d.StoppedOnRefusal() {
+			reportRefusedLink(jobCtx, s.link.refused(s.d), o.players, o.potProvider, s.what)
+		}
+	}
 }
 
 // refreshDownload re-creates downloaders for an in-progress live stream from

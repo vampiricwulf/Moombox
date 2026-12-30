@@ -15,14 +15,22 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
 )
 
-// ejsMemory is how much ejs can hold while it prepares a player.
-const ejsMemory = 256 << 20
+// ejsMemory is how much ejs can hold while it prepares a player. 256 MB are enough for the
+// players of today, which have 2.7 MB, but not for one twice as large.
+const ejsMemory = 512 << 20
+
+// maxPlayer is how large a player can be. Moombox reads no more of one either. The port
+// can need more than a hundred times that, and no engine limits it: see maxGoMemory.
+const maxPlayer = 10 << 20
 
 // preparePlayer turns a player as YouTube sends it into code for players.load.
 // Neither the port nor the compiler can be stopped, so the time is looked at
 // between the two.
 func preparePlayer(ctx context.Context, by, js string) ([]byte, error) {
 	const doing = "preparing the player"
+	if len(js) > maxPlayer {
+		return nil, wire.NewError(wire.KindScript, "the player is too large")
+	}
 	ctx, cancel := context.WithTimeout(ctx, wire.Limit(wire.OpPrepare, by))
 	defer cancel()
 	var prepared string
@@ -70,8 +78,8 @@ func prepareWithEjs(ctx context.Context, js string) (string, error) {
 // body of a function, as in ejs, and leaves two solvers in _result, n and sig.
 // Here they end up in the global variable __solvers.
 //
-// Moombox keeps the code on disk. After a change to the text around the player,
-// code from before it must not be used any more.
+// Moombox keeps the code on disk. When the text around the player changes,
+// wire.PlayerFormat has to change too, or code from before would still be used.
 func compilePlayer(prepared string) ([]byte, error) {
 	// With an opening parenthesis instead of the ! the engine would read everything
 	// up to the closing one twice.
@@ -160,8 +168,16 @@ func (p *players) solve(ctx context.Context, in wire.SolveIn) (wire.SolveOut, er
 
 func (l *player) solve(ctx context.Context, in wire.SolveIn) (wire.SolveOut, error) {
 	out := wire.SolveOut{Sigs: map[string]string{}, Ns: map[string]string{}}
+	room := wire.MaxLine // all answers go into one line, so more than that is for nothing
+	ask := func(solver, challenge string) (string, error) {
+		answer, err := l.answer(ctx, solver, challenge)
+		if room -= len(answer); room < 0 {
+			err = errTooLarge
+		}
+		return answer, err
+	}
 	for _, sig := range in.Sigs {
-		answer, err := l.answer(ctx, "sig", sig)
+		answer, err := ask("sig", sig)
 		// The solver puts it into an address, has the player work on that, and reads
 		// it back. So a player that does nothing gives back what it got.
 		if err == nil && answer == sig {
@@ -173,7 +189,7 @@ func (l *player) solve(ctx context.Context, in wire.SolveIn) (wire.SolveOut, err
 		out.Sigs[sig] = answer
 	}
 	for _, n := range in.Ns {
-		answer, err := l.answer(ctx, "n", n)
+		answer, err := ask("n", n)
 		// The function for n catches its own exceptions. It returns a text then
 		// that ends in the challenge.
 		if err == nil && strings.HasSuffix(answer, n) {

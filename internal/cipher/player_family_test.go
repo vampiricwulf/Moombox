@@ -77,11 +77,11 @@ func TestPlayerVariantFamilies(t *testing.T) {
 }
 
 // TestEachFamilyFetchesItsOwnBodies: every fetch made for a `tcl` player asks
-// for a `tcl` file — the STS read, the body the sidecar is sent, the tv body
-// of its retry — and a regular player's for a regular one. The two bodies of
-// one player id are cached apart, so each family reads its own signature
-// timestamp: the eight-digit one a `tcl` response's challenges belong to, or
-// the five-digit one.
+// for a `tcl` file — the STS read, and the two bodies a solver works with —
+// and a regular player's for a regular one. The two bodies of one player id
+// are cached apart, so each family reads its own signature timestamp: the
+// eight-digit one a `tcl` response's challenges belong to, or the five-digit
+// one.
 //
 // Mutants: the STS or disk cache keyed by the bare id (the second read
 // returns the first family's STS); fetchTVPlayerJS asking tv-player-ias for a
@@ -102,7 +102,7 @@ func TestEachFamilyFetchesItsOwnBodies(t *testing.T) {
 	}))
 	t.Cleanup(func() { playerHTTPClient = orig })
 
-	g, err := NewGojaResolver(t.TempDir(), &testLogger{})
+	g, err := NewPlayers(t.TempDir(), &testLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,14 +117,14 @@ func TestEachFamilyFetchesItsOwnBodies(t *testing.T) {
 			t.Errorf("GetSts(%s) = %q, %v; want %q", tc.url, got, err, tc.want)
 		}
 	}
-	if js, err := g.PlayerJS("abcdef12" + tclIDSuffix); err != nil || !strings.HasSuffix(js, "/player_ias_tcl.vflset/en_US/base.js") {
-		t.Errorf("PlayerJS of the tcl player = %q, %v; want the tcl body", js, err)
-	}
-	if js, err := g.TVPlayerJS(ctx, "abcdef12"+tclIDSuffix); err != nil || !strings.HasSuffix(js, "/tv-player-ias-tcl.vflset/tv-player-ias-tcl.js") {
-		t.Errorf("TVPlayerJS of the tcl player = %q, %v; want the tv_tcl body", js, err)
-	}
-	if js, err := g.TVPlayerJS(ctx, "abcdef12"); err != nil || !strings.HasSuffix(js, "/tv-player-ias.vflset/tv-player-ias.js") {
-		t.Errorf("TVPlayerJS of the regular player = %q, %v; want the tv body", js, err)
+	for _, tc := range []struct{ id, variant, want string }{
+		{"abcdef12" + tclIDSuffix, VariantMain, "/player_ias_tcl.vflset/en_US/base.js"},
+		{"abcdef12" + tclIDSuffix, VariantTV, "/tv-player-ias-tcl.vflset/tv-player-ias-tcl.js"},
+		{"abcdef12", VariantTV, "/tv-player-ias.vflset/tv-player-ias.js"},
+	} {
+		if body, err := g.PlayerBody(ctx, tc.id, tc.variant); err != nil || !strings.HasSuffix(body.JS, tc.want) {
+			t.Errorf("PlayerBody(%s, %s) = %q, %v; want the body from %s", tc.id, tc.variant, body.JS, err, tc.want)
+		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
