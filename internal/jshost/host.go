@@ -468,6 +468,10 @@ func (t *trouble) foundOtherRelease(now time.Time, reason string) {
 	t.reason = reason
 }
 
+// repeats reports whether a failure has the reason of the last one, and nothing has worked
+// since. Then the log has said it already.
+func (t *trouble) repeats(reason string) bool { return reason == t.reason }
+
 // wait puts the next start off, for longer each time.
 func (t *trouble) wait(now time.Time) {
 	t.pause = min(max(2*t.pause, firstPause), lastPause)

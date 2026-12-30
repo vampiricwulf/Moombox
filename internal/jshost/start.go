@@ -298,7 +298,13 @@ func (h *Host) read(w *worker, stdout io.Reader) (e ending) {
 		version := oneLine(m.Hello.Version)
 		if m.Hello.Protocol != wire.Protocol {
 			const reason = "the program file belongs to another release, so Moombox has to be restarted"
-			h.o.Logger.Info("[YouTubeHelper] "+reason, "version", version)
+			h.mu.Lock()
+			log := h.o.Logger.Info
+			if h.trouble.repeats(reason) {
+				log = h.o.Logger.Debug
+			}
+			h.mu.Unlock()
+			log("[YouTubeHelper] "+reason, "version", version)
 			return ending{otherRelease: true, reason: reason}
 		}
 		h.o.Logger.Debug("[YouTubeHelper] the script worker is ready", "version", version)
@@ -351,11 +357,13 @@ func (h *Host) nextMessage(w *worker) (m wire.Message, more bool) {
 }
 
 // report puts the end of a worker into the log. That is worth a warning, unless it was
-// to end, or an update explains it. The interfaces call the worker the YouTube helper.
+// to end, an update explains it, or the log has said the same of the one before: in an
+// outage, which can last for days, somebody asks for a worker every minute. The interfaces
+// call the worker the YouTube helper.
 func (h *Host) report(w *worker, e ending) {
 	h.mu.Lock()
 	log, what := h.o.Logger.Warn, ErrGone
-	if h.wanted(w) || e.otherRelease {
+	if h.wanted(w) || e.otherRelease || h.trouble.repeats(e.reason) {
 		log = h.o.Logger.Debug
 	}
 	if w.process == nil {
