@@ -107,6 +107,8 @@ func TestHelperAlertsOneAfterTheOther(t *testing.T) {
 		{ythelper.Status{Tokens: tokens}, []string{"YouTube Tokens Failing"}, true, false},
 		{ythelper.Status{Tokens: helperSays("another reason"), Signatures: signatures}, []string{"YouTube Signatures Failing"}, true, true},
 		{ythelper.Status{Signatures: signatures}, []string{"YouTube Tokens Working Again"}, false, true},
+		{ythelper.Status{Tokens: tokens, Signatures: signatures}, []string{"YouTube Tokens Failing"}, true, true},
+		{ythelper.Status{Signatures: signatures}, []string{"YouTube Tokens Working Again"}, false, true},
 		// The one ends in the same change in which the other begins. What is wrong now comes last.
 		{ythelper.Status{Tokens: tokens}, []string{"YouTube Signatures Working Again", "YouTube Tokens Failing"}, true, false},
 		{ythelper.Status{}, []string{"YouTube Tokens Working Again"}, false, false},
@@ -176,7 +178,8 @@ func inBackground(t *testing.T, f func()) <-chan struct{} {
 // last message has to be the one that is true.
 func TestHelperMessagesComeInTheOrderOfWhatHappens(t *testing.T) {
 	s := &slowSender{Recorder: notificationtest.New(), asked: make(chan struct{}), take: make(chan struct{})}
-	a := newHelperAlerts(s, nil, &nopLogger{})
+	path := filepath.Join(t.TempDir(), openAlertsFileName)
+	a := newHelperAlerts(s, restart(t, path), &nopLogger{})
 	a.tokens.open = true // from a run before this one
 	made := inBackground(t, func() { a.succeeded(ythelper.Tokens) })
 	select {
@@ -193,6 +196,9 @@ func TestHelperMessagesComeInTheOrderOfWhatHappens(t *testing.T) {
 	<-made
 	<-failed
 	wantTitles(t, s.Recorder, "YouTube Tokens Working Again", "YouTube Tokens Failing")
+	// Both have written the file at the same moment. All alerts share it, so without its lock
+	// that can end the program, and the race detector sees it.
+	wantOpen(t, path, true, false)
 }
 
 // panickySender panics at one of its messages, and loses it.
@@ -233,4 +239,9 @@ func TestAPanicInAHelperMessage(t *testing.T) {
 			wantTitles(t, s.Recorder, c.sent...)
 		})
 	}
+	t.Run("from whoever has made a token", func(t *testing.T) {
+		a := newHelperAlerts(&panickySender{Recorder: notificationtest.New(), panicsAt: 1}, nil, &nopLogger{})
+		a.tokens.open = true // from a run before this one
+		a.succeeded(ythelper.Tokens)
+	})
 }
