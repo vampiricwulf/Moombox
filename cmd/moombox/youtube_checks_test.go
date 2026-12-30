@@ -113,6 +113,7 @@ func (s checksSolver) Check(ctx context.Context, playerURL string) error {
 }
 
 func (a checksAlerts) succeeded(c ythelper.Capability) { a.x.note(string(c) + " work") }
+func (a checksAlerts) dropEarlier()                    { a.x.note("alerts dropped") }
 
 func checksSleep(ctx context.Context, d time.Duration) error {
 	select {

@@ -135,6 +135,7 @@ func TestNoHelperMessageAfterStop(t *testing.T) {
 	a, rec := newTestHelperAlerts(t, path)
 	a.stop()
 	a.succeeded(ythelper.Tokens)
+	a.dropEarlier()
 	a.onChange(ythelper.Status{Signatures: helperSays("no solver answers")})
 	a.onChange(ythelper.Status{})
 	wantTitles(t, rec)

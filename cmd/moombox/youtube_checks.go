@@ -41,15 +41,16 @@ type (
 	youtubePlayerChecker interface {
 		Check(ctx context.Context, playerURL string) error
 	}
-	youtubeSuccessListener interface {
+	youtubeAlerts interface {
 		succeeded(c ythelper.Capability)
+		dropEarlier() // what an earlier run has left open
 	}
 )
 
 var (
-	_ youtubeTokenMaker      = (*potoken.Maker)(nil)
-	_ youtubePlayerChecker   = (*cipher.WorkerSolver)(nil)
-	_ youtubeSuccessListener = (*helperAlerts)(nil)
+	_ youtubeTokenMaker    = (*potoken.Maker)(nil)
+	_ youtubePlayerChecker = (*cipher.WorkerSolver)(nil)
+	_ youtubeAlerts        = (*helperAlerts)(nil)
 )
 
 // youtubeChecks finds out whether YouTube tokens and signatures can be made, by making some.
@@ -60,7 +61,7 @@ type youtubeChecks struct {
 	watch  *ythelper.Watch // somebody has to call its Run
 	maker  youtubeTokenMaker
 	solver youtubePlayerChecker
-	alerts youtubeSuccessListener
+	alerts youtubeAlerts
 	paused func() bool
 	logger interface {
 		Debug(msg string, args ...any)
@@ -75,7 +76,7 @@ type youtubeChecks struct {
 
 // newYouTubeChecks returns the checks, with a watch that uses them. paused is
 // ythelper.Options.Paused.
-func newYouTubeChecks(maker youtubeTokenMaker, solver youtubePlayerChecker, alerts youtubeSuccessListener, paused func() bool, logger interface {
+func newYouTubeChecks(maker youtubeTokenMaker, solver youtubePlayerChecker, alerts youtubeAlerts, paused func() bool, logger interface {
 	Debug(msg string, args ...any)
 	Info(msg string, args ...any)
 	Warn(msg string, args ...any)
@@ -158,7 +159,8 @@ func (c *youtubeChecks) currentPlayer(ctx context.Context) (string, error) {
 //
 // needed says, when the minute is over, whether anybody has a use for that. Where YouTube is
 // blocked, whoever records from Twitch alone would get a warning that they can neither clear
-// nor turn off. When YouTube comes into use later, the first job tells the watch.
+// nor turn off. An alert that an earlier run has left open goes then as well, because nothing
+// would ever close it. When YouTube comes into use later, the first job tells the watch.
 func (c *youtubeChecks) checkAfterStart(ctx context.Context, needed func() bool) {
 	go func() {
 		defer func() {
@@ -171,6 +173,7 @@ func (c *youtubeChecks) checkAfterStart(ctx context.Context, needed func() bool)
 		}
 		if !needed() {
 			c.logger.Debug("YouTube tokens and signatures not checked after the start, because nothing is recorded from YouTube")
+			c.alerts.dropEarlier()
 			return
 		}
 		c.hear(ythelper.Tokens, "", c.checkOnce(ctx, ythelper.Tokens, ""))
@@ -319,10 +322,7 @@ func (s *runState) startYouTubeChecks() {
 		}()
 		c.watch.Run(s.ctx)
 	}()
-	c.checkAfterStart(s.ctx, func() bool {
-		// Only a success closes an alert that an earlier run has left open.
-		return s.recordsFromYouTube() || alerts.anyOpen()
-	})
+	c.checkAfterStart(s.ctx, s.recordsFromYouTube)
 	c.tellOfOutages(s.ctx, s.helper.host)
 	s.stopYouTubeChecks = func() {
 		<-ended

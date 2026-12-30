@@ -149,12 +149,22 @@ func (a *helperAlerts) closeEarlier(c ythelper.Capability) bool {
 	return true
 }
 
-// anyOpen reports whether the operator was told of a failure and not yet that it is over, be
-// it by this run or an earlier one.
-func (a *helperAlerts) anyOpen() bool {
+// dropEarlier closes what an earlier run has left open. It sends nothing, because nothing
+// works again. It is for a Moombox that records nothing from YouTube any more, where no
+// success would ever close it.
+func (a *helperAlerts) dropEarlier() {
+	dropped := false
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.tokens.open || a.signatures.open
+	for _, al := range []*helperAlert{&a.tokens, &a.signatures} {
+		if !a.stopped && al.open && !al.failing {
+			al.open, dropped = false, true
+		}
+	}
+	a.mu.Unlock()
+	if dropped {
+		a.save()
+		a.log.Info("open-alert state: dropped an alert about the YouTube helper; nothing is recorded from YouTube any more")
+	}
 }
 
 // stop ends all this: when it has returned, nothing is sent any more. What is open stays

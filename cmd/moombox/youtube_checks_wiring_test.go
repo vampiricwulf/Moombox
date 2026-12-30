@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -253,8 +252,10 @@ func TestAnOutageEndsAlthoughNoJobAsks(t *testing.T) {
 }
 
 // Whoever records nothing from YouTube can be where it is blocked. A check would fail there
-// and end in a warning that nobody can clear or turn off. What counts is what is recorded,
-// not the logins: public channels need none, and one stays when its channels have gone.
+// and end in a warning that nobody can clear or turn off. For the same reason an alert goes
+// that an earlier run has left open: nothing there would ever close it. What counts is what is
+// recorded, not the logins: public channels need none, and one stays when its channels have
+// gone.
 func TestWhoGetsTheCheckAfterTheStart(t *testing.T) {
 	onYouTube, onTwitch, off := config.ChannelConfig{ID: "UC0123456789012345678901"}, config.ChannelConfig{ID: "somebody", Platform: "twitch"}, false
 	switchedOff := onYouTube
@@ -263,16 +264,14 @@ func TestWhoGetsTheCheckAfterTheStart(t *testing.T) {
 		channels []config.ChannelConfig
 		logins   []string
 		jobs     map[string]database.JobStatus // by their platforms
-		alerts   string                        // that an earlier run has left open
-		checked  bool
+		alerts   bool                          // an earlier run has left both open
+		checked  bool                          // else these go
 	}{
-		"a channel on YouTube, and a login at Twitch":        {channels: []config.ChannelConfig{onYouTube}, logins: []string{"twitch"}, checked: true},
-		"a login at YouTube, and a channel on Twitch":        {channels: []config.ChannelConfig{onTwitch}, logins: []string{"youtube", "twitch"}},
+		"a channel on YouTube, and a login at Twitch":        {channels: []config.ChannelConfig{onYouTube}, logins: []string{"twitch"}, alerts: true, checked: true},
+		"a login at YouTube, and a channel on Twitch":        {channels: []config.ChannelConfig{onTwitch}, logins: []string{"youtube", "twitch"}, alerts: true},
 		"a channel on YouTube that is switched off":          {channels: []config.ChannelConfig{switchedOff}},
 		"a video that waits":                                 {jobs: map[string]database.JobStatus{"youtube": database.StatusQueued}, checked: true},
 		"a finished video, and a stream on Twitch that runs": {jobs: map[string]database.JobStatus{"youtube": database.StatusFinished, "twitch": database.StatusLive}},
-		"an alert about tokens":                              {alerts: `{"sidecarDown":true}`, checked: true},
-		"an alert about signatures":                          {alerts: `{"signaturesDown":true}`, checked: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -282,7 +281,11 @@ func TestWhoGetsTheCheckAfterTheStart(t *testing.T) {
 					return "", errors.New("no worker is needed here")
 				}
 				cfg := &config.MoomboxConfig{Channels: c.channels, Cookies: config.CookiesConfig{Platforms: c.logins}}
-				s, _ := wiredHelper(t, nil, cfg, cmp.Or(c.alerts, `{}`), jshost.Options{Exe: exe, Idle: helperIdle})
+				alerts := `{}`
+				if c.alerts {
+					alerts = `{"sidecarDown":true,"signaturesDown":true}`
+				}
+				s, sent := wiredHelper(t, nil, cfg, alerts, jshost.Options{Exe: exe, Idle: helperIdle})
 				for platform, status := range c.jobs { // they come after the start, and before the check
 					if _, err := s.db.AddJob(&database.Job{ID: platform, VideoID: platform, URL: "https://example.invalid/" + platform, Platform: platform, Status: status}); err != nil {
 						t.Fatal(err)
@@ -292,6 +295,11 @@ func TestWhoGetsTheCheckAfterTheStart(t *testing.T) {
 				if checked.Load() != c.checked {
 					t.Errorf("tokens are checked: %v, want %v", checked.Load(), c.checked)
 				}
+				d, stays := s.openAlerts.snapshot(), c.alerts && c.checked
+				if d.SidecarDown != stays || d.SignaturesDown != stays {
+					t.Errorf("the alerts are open: %v for tokens, %v for signatures, want %v", d.SidecarDown, d.SignaturesDown, stays)
+				}
+				wantTitles(t, sent)
 			})
 		})
 	}
