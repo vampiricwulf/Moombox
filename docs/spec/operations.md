@@ -1025,7 +1025,7 @@ On an ordinary day there is nothing above Debug about it, but for the Info line 
 | `[YouTubeHelper] the script worker ended` | Debug | It was meant to: it had nothing to do any more, Moombox ends, or it belonged to another release. |
 | The same line | Warn | Nobody had let it go, whether it had work at that moment or not. `reason` says why. |
 | `[YouTubeHelper] the script worker cannot be started` | Warn | There was not even a process. |
-| `[YouTubeHelper] the script worker is still there 5s after it was killed` | Warn | The system has not ended it. No other one is started before that. |
+| `[YouTubeHelper] the script worker is still there 5s after it was killed` | Warn | The system has not ended it. No other one is started before that, so this is an outage (platform-services.md § When No Worker Can Be Started). |
 | `[YouTubeHelper] the program file belongs to another release, so Moombox has to be restarted` | Info | An update has replaced the file (platform-services.md § After an Update). |
 | `[POT] YouTube's homepage loaded`, `[POT] YouTube's homepage could not be read` | Debug | `took`, and why not |
 | `[POT] new integrity token` | Debug | `route`, `lifetime`, the age of the homepage data (`dataAge`), and how long the page, BotGuard and the exchange took |

@@ -344,32 +344,35 @@ func TestAPageThatNobodyWaitsForIsClosed(t *testing.T) {
 
 func TestAWorkerGoesWhenItIsIdle(t *testing.T) {
 	for _, c := range []struct {
-		name  string
-		takes time.Duration // each request
-		use   func(t *testing.T, b *bench)
-		goes  time.Duration
+		name   string
+		worker behaviour
+		use    func(t *testing.T, b *bench)
+		goes   time.Duration
 	}{
-		{"after the last answer", 10 * second, func(t *testing.T, b *bench) {
+		{"after the last answer", behaviour{Takes: 10 * second}, func(t *testing.T, b *bench) {
 			b.call(t.Context(), openPage)
 			b.call(t.Context(), openPage).mustEnd("the second page", 20*second, nil)
 		}, 50 * second},
-		{"asked again in time", 10 * second, func(t *testing.T, b *bench) {
+		{"asked again in time", behaviour{Takes: 10 * second}, func(t *testing.T, b *bench) {
 			b.mustOpenPage()
 			synctest.Sleep(29 * second)
 			b.call(t.Context(), solve).mustEnd("solving", 49*second, nil)
 		}, 79 * second},
-		{"the caller has left, but the work goes on", 40 * second, func(t *testing.T, b *bench) {
+		{"the caller has left, but the work goes on", behaviour{Takes: 40 * second}, func(t *testing.T, b *bench) {
 			b.call(within(t, second), byPort).mustEnd("the caller", second, context.DeadlineExceeded)
 		}, 70 * second},
-		{"a page is closed", 10 * second, func(t *testing.T, b *bench) {
+		{"a page is closed", behaviour{Takes: 10 * second}, func(t *testing.T, b *bench) {
 			page := b.mustOpenPage()
 			synctest.Sleep(20 * second)
 			b.ClosePage(page)
 		}, 40 * second},
+		{"it has to be killed, and nobody asks for anything", behaviour{Stays: true}, func(t *testing.T, b *bench) {
+			b.mustOpenPage()
+		}, 35 * second},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				b := newBench(t, behaviour{Takes: c.takes})
+				b := newBench(t, c.worker)
 				c.use(t, b)
 				b.mustGoAt(c.goes)
 				b.mustHaveStarted(0)
@@ -743,7 +746,7 @@ func TestALoneCallerDuringALongOutage(t *testing.T) {
 	}{
 		{"the worker ends", behaviour{Starts: 3 * second, Exits: true, Stderr: "that is now\n"}, 3 * second, "that is now"},
 		{"it says nothing and is hard to end", behaviour{Mute: true, Survives: time.Minute}, 30 * second, "no hello in 30s"},
-		{"it ends, but not its process", behaviour{Exits: true, Lingers: time.Minute}, 30 * second, "the last one has failed, and the reason is not known yet"},
+		{"it ends, but not its process", behaviour{Exits: true, Lingers: time.Minute}, 5 * second, "the system does not end the last script worker"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -778,25 +781,23 @@ func TestAWorkerThatFailsDuringALongOutage(t *testing.T) {
 	})
 }
 
-// The worker dies of its first request. Whoever is in the queue then is told why, too. If
+// The worker dies of its first request. That one and those in the queue are told why. If
 // that takes too long, or there is no time to wait for it, nobody is told instead what was
 // wrong an hour ago.
 func TestAWorkerThatDiesDuringALongOutage(t *testing.T) {
-	const unknown = "the last one has failed, and the reason is not known yet"
 	for _, c := range []struct {
 		name    string
 		lingers time.Duration
-		told    time.Duration // when those in the queue are, after the death
+		told    time.Duration // after the death
 		why     string
 	}{
 		{"its process ends as well", 0, 0, "that is now"},
-		{"its process stays for a while", 10 * second, 5 * second, unknown},
+		{"its process stays for a while", 10 * second, 5 * second, "the system does not end the last script worker"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				b := newLongOutage(t, behaviour{Takes: second, Dies: wire.OpOpenPage, Stderr: "that is now\n", Lingers: c.lingers})
-				first := b.call(t.Context(), openPage)
-				queued := []*call{b.call(t.Context(), openPage), b.call(within(t, 61*second), openPage)}
+				waiting := []*call{b.call(t.Context(), openPage), b.call(t.Context(), openPage), b.call(within(t, 61*second), openPage)}
 				hurried := b.call(within(t, 59*second), openPage)
 				check := func(who string, w *call, at time.Duration, why string) {
 					t.Helper()
@@ -805,11 +806,10 @@ func TestAWorkerThatDiesDuringALongOutage(t *testing.T) {
 						t.Errorf("%s gets the error %v, want %s", who, w.err, want)
 					}
 				}
-				check("a caller in the queue that has no time", hurried, 0, unknown)
-				for _, w := range queued {
-					check("a caller in the queue", w, c.told, c.why)
+				check("a caller in the queue that has no time", hurried, 0, "the last one has failed, and the reason is not known yet")
+				for i, w := range waiting {
+					check(fmt.Sprintf("caller %d", i+1), w, c.told, c.why)
 				}
-				check("the caller that it worked for", first, c.lingers, "that is now")
 			})
 		})
 	}
@@ -924,8 +924,9 @@ func TestAStartGoesOnWithoutItsCaller(t *testing.T) {
 	})
 }
 
-// Something else can have the pipes of a worker, or the system does not end it. Nothing
-// here waits for a pipe without an end, and the log says that the worker is still there.
+// Something else can have the pipes of a worker, or the system does not end it at once.
+// Nothing here waits for a pipe without an end, and the log says that the worker is still
+// there. Whoever has the time gets the next one.
 func TestAWorkerThatIsHardToEnd(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -933,21 +934,23 @@ func TestAWorkerThatIsHardToEnd(t *testing.T) {
 		ends   time.Duration
 	}{
 		{"something else has its pipes", behaviour{Held: true, Deaf: true}, 25 * second},
-		{"the kill takes half a minute", behaviour{Survives: 30 * second, Stays: true, Silent: []string{wire.OpOpenPage}}, 50 * second},
+		{"the kill takes half a minute", behaviour{Survives: 30 * second, Stays: true, Silent: []string{wire.OpOpenPage, wire.OpPrepare}}, 50 * second},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				b := newBench(t, c.worker, behaviour{})
 				late := b.call(t.Context(), openPage) // which has the worker killed after 20 s
+				player := b.call(t.Context(), byPort) // which any worker can do
 				synctest.Sleep(24 * second)
 				mustBeCalm(t, &b.log)
-				synctest.Sleep(second)
+				late.mustEnd("the page", 25*second, ofKind(wire.KindTime))
+				synctest.Wait()
 				if lines := b.log.at("WARN"); len(lines) == 0 || !strings.Contains(lines[0], "still there") {
 					t.Errorf("5 s after the kill the log has the warnings %q, want one that the worker is still there", lines)
 				}
-				late.mustEnd("the page", c.ends, ofKind(wire.KindTime))
-				b.mustAsk(openPage)
-				b.mustHaveStarted(0, c.ends)
+				next := c.ends + second/2 // the first pause of an outage
+				player.mustEnd("the player", next, nil)
+				b.mustHaveStarted(0, next)
 				synctest.Sleep(time.Hour)
 				if lines := b.log.at("WARN"); len(lines) != 2 {
 					t.Errorf("the log has the warnings %q, want one that the worker is still there, and one for its end", lines)
@@ -957,11 +960,55 @@ func TestAWorkerThatIsHardToEnd(t *testing.T) {
 	}
 }
 
+// The system does not end a worker that was killed, for two minutes here. No other one can
+// be started beside it, so that is an outage like any other: nobody waits for as long as
+// the process stays, and when it has ended after all, things go on.
+func TestAWorkerThatTheSystemDoesNotEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t, behaviour{Lingers: 2 * time.Minute, Silent: []string{wire.OpToken, wire.OpSolve, wire.OpPrepare}}, behaviour{})
+		turnedAway := func(who string, c *call, at time.Duration, why string) {
+			t.Helper()
+			c.mustEnd(who, at, jshost.ErrUnavailable)
+			if want := jshost.ErrUnavailable.Error() + ": " + why; c.err == nil || c.err.Error() != want {
+				t.Errorf("%s gets the error %v, want %s", who, c.err, want)
+			}
+		}
+		const why = "the system does not end the last script worker"
+
+		late := b.call(t.Context(), token(b.mustOpenPage())) // which has the worker killed after 15 s
+		solving := b.call(t.Context(), solve)
+		player := b.call(t.Context(), byPort) // which another worker could do as well
+		synctest.Sleep(16 * second)
+		hurried := b.call(within(t, time.Minute), solve)
+
+		late.mustEnd("the token", 20*second, ofKind(wire.KindTime))
+		solving.mustEnd("solving", 20*second, jshost.ErrGone)
+		turnedAway("a caller that waits and has 56 s left", hurried, 20*second, why)
+		turnedAway("a new one that has 59 s", b.call(within(t, 59*second), solve), 20*second, why)
+		if b.CanStart() {
+			t.Error("CanStart gives true")
+		}
+		turnedAway("the player", player, 80*second, why)
+		turnedAway("a caller after the minute", b.call(t.Context(), solve), 80*second, why)
+
+		b.mustGoAt(135 * second)
+		turnedAway("a caller when it has ended", b.call(within(t, 5*second), solve), 135*second, "no answer to page.token in 15s")
+		synctest.Sleep(second)
+		b.mustAsk(solve)
+		b.mustHaveStarted(0, 136*second)
+	})
+}
+
 // The process can come when nobody wants it any more. It must not stay.
 func TestAStartThatTakesTooLong(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t, behaviour{Starts: 40 * second, Stays: true, Held: true}, behaviour{})
-		b.call(t.Context(), openPage).mustEnd("a page in the second worker", 45*second, nil)
+		waits := b.call(t.Context(), openPage)
+		synctest.Sleep(36 * second)
+		if err := ask(within(t, second), b.Host, openPage); err == nil || !strings.HasSuffix(err.Error(), ": the system is still starting the last script worker") {
+			t.Errorf("a caller that has no time gets the error %v, want what the system does", err)
+		}
+		waits.mustEnd("a page in the second worker", 45*second+second/2, nil)
 		// It is told after 5 s that the start goes on, and once more when the process has
 		// come, was killed, and something else still has its pipes 5 s later.
 		var told []string
@@ -975,7 +1022,7 @@ func TestAStartThatTakesTooLong(t *testing.T) {
 
 		b = newBench(t, behaviour{Starts: 10 * second, Stays: true})
 		begun := b.now()
-		waits := b.call(t.Context(), openPage)
+		waits = b.call(t.Context(), openPage)
 		synctest.Sleep(3 * second)
 		b.Close()
 		waits.mustEnd("a page when Moombox closes", begun+3*second, jshost.ErrClosed)

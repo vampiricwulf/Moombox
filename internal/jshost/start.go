@@ -109,7 +109,7 @@ type worker struct {
 	leaves   time.Time // when it was let go, if it was
 	killed   time.Time // when it was killed, if it was
 	reason   string    // why, if the host had a reason to kill it
-	stuck    bool      // it was still there long after that
+	stuck    string    // what the system does not get done, if it was still there long after that
 
 	requests []*call // what it works on, in the order in which it was sent
 	lastID   int64
@@ -131,7 +131,7 @@ func (w *worker) serves() bool {
 // done. w can be nil here too.
 func (w *worker) undecided(now time.Time) bool {
 	switch {
-	case w == nil:
+	case w == nil, w.stuck != "":
 		return false
 	case !w.hello:
 		return now.Before(w.deadline)
@@ -260,7 +260,7 @@ func (h *Host) run(w *worker) (e ending) {
 		w.process = p
 		if !w.killed.IsZero() { // before there was a process
 			p.Kill()
-			w.killed, w.stuck = time.Now(), false
+			w.killed, w.stuck = time.Now(), ""
 		}
 	})
 	return h.read(w, p.Stdout)
