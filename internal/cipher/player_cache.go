@@ -70,6 +70,9 @@ var fallbackLoggedURLs sync.Map // map[string]struct{}
 type PlayerCache struct {
 	mu       sync.RWMutex
 	cacheDir string
+	// inTemp says that cacheDir is below the system's temporary folder
+	// (NewPlayerCache).
+	inTemp bool
 	// fetchSF coalesces concurrent Fetch calls for the same player so 5
 	// parallel stream-setups don't all issue their own conditional GET.
 	// Keyed on CacheKey(playerURL) so locale-variant URLs collapse.
@@ -137,6 +140,7 @@ func NewPlayerCache(cacheDir string, logger interface {
 		logger.Warn("cipher: YouTube's player scripts cannot be kept in the user's cache folder; they go into the temporary one", "err", err)
 	}
 	pc.cacheDir = filepath.Join(os.TempDir(), "yt-cipher", playerCacheSubdir)
+	pc.inTemp = true
 	if err := pc.makeFolder(); err != nil {
 		return nil, fmt.Errorf("create cache dir: %w", err)
 	}

@@ -14,31 +14,26 @@ import (
 // removeNodeLeftovers deletes what the versions up to 2.10.4 have left on the disk. They
 // ran YouTube's scripts in a Node.js of their own, which they unpacked into the user's
 // cache folder (110 to 150 MB), and they kept YouTube's players in the temporary folder.
+// userCacheDir is "" if the user has none. playersInTemp says that this Moombox keeps its
+// players there, too (cipher.Players).
 //
 // Nothing here is worth more than a Debug line: what cannot be deleted today, perhaps
 // because it is still open, gets another try at the next start.
-//
-// It must not run before the player cache has been built, which decides where the players
-// are.
-func removeNodeLeftovers(userCacheDir string, logger interface {
+func removeNodeLeftovers(userCacheDir string, playersInTemp bool, logger interface {
 	Debug(msg string, args ...any)
 	Info(msg string, args ...any)
 	Warn(msg string, args ...any)
 	Error(msg string, args ...any)
 }) {
-	if userCacheDir == "" { // the paths would begin in the working directory
-		return
+	if userCacheDir != "" { // the path would else begin in the working directory
+		// Only this folder: beside it are the players and, on Windows, the lock of the
+		// running Moombox.
+		node := filepath.Join(userCacheDir, "Moombox", "sidecar")
+		if err := removeUnpackedNode(node); err != nil {
+			logger.Debug("could not delete the Node.js that an older version has unpacked", "path", node, "error", err)
+		}
 	}
-	moombox := filepath.Join(userCacheDir, "Moombox")
-	// Only this one: beside it are the players and, on Windows, the lock of the running
-	// Moombox.
-	node := filepath.Join(moombox, "sidecar")
-	if err := removeUnpackedNode(node); err != nil {
-		logger.Debug("could not delete the Node.js that an older version has unpacked", "path", node, "error", err)
-	}
-	// The player cache creates this folder. Where it cannot, the players are still in the
-	// temporary one, and in use.
-	if info, err := os.Stat(filepath.Join(moombox, "players", "player_cache")); err != nil || !info.IsDir() {
+	if playersInTemp { // they are in use
 		return
 	}
 	if err := removeOldPlayers(os.TempDir()); err != nil && !errors.Is(err, fs.ErrNotExist) {
