@@ -1,9 +1,12 @@
 package utils
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"time"
 )
 
@@ -24,14 +27,34 @@ import (
 // or, for the muxed archive, leave the database pointing at a name the rename
 // never made durable.
 func ReplaceFile(tmp, path string) error {
+	if err := waitOutRefusal(func() error { return renameFile(tmp, path) }); err != nil {
+		return err
+	}
+	syncDirectory(filepath.Dir(path))
+	return nil
+}
+
+// RemoveFile deletes path for a caller who relies on the file being gone.
+// Windows refuses to delete a file that somebody has open, as it refuses to
+// replace one, so this is retried like a replace. A file that is not there is
+// no error.
+func RemoveFile(path string) error {
+	err := waitOutRefusal(func() error { return removeFile(path) })
+	// ENOTDIR is Linux's word for a path below something that is no folder.
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return nil
+	}
+	return err
+}
+
+// waitOutRefusal runs op, and again after a growing pause while it is refused
+// with one of the transient errors that ReplaceFile describes. It returns the
+// last error.
+func waitOutRefusal(op func() error) error {
 	delay := replaceFileFirstDelay
 	for attempt := 1; ; attempt++ {
-		err := renameFile(tmp, path)
-		if err == nil {
-			syncDirectory(filepath.Dir(path))
-			return nil
-		}
-		if attempt >= replaceFileAttempts || !isTransientReplaceError(err) {
+		err := op()
+		if err == nil || attempt >= replaceFileAttempts || !isTransientReplaceError(err) {
 			return err
 		}
 		replaceFileSleep(delay)
@@ -66,10 +89,12 @@ func syncDir(dir string) {
 	f.Close()
 }
 
-// Seams for the tests: the rename itself, the platform classifier, the pause
-// and the directory sync. Production never reassigns them.
+// Seams for the tests: the rename and the delete themselves, the platform
+// classifier, the pause and the directory sync. Production never reassigns
+// them.
 var (
 	renameFile              = os.Rename
+	removeFile              = os.Remove
 	isTransientReplaceError = transientReplaceError
 	replaceFileSleep        = time.Sleep
 	syncDirectory           = syncDir

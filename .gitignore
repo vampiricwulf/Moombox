@@ -48,6 +48,15 @@ browser-profile/
 # Frontend test harness deps (web/tests/package-lock.json IS committed)
 web/tests/node_modules/
 
+# What builds the scripts in internal/jsassets (jspage/package-lock.json IS committed)
+jspage/node_modules/
+
+# What versions up to 2.10.4 needed to build their Node.js helper. A checkout that has
+# built one of them still has these two folders, with more than 100 MB in them. Nothing
+# uses them any more, and they can be deleted.
+/bgutil-sidecar/
+/internal/bgutils/embed/
+
 # Cache
 .cache/
 

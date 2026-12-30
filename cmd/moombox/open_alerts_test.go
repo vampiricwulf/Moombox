@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vampiricwulf/Moombox/internal/bgutils/sidecar"
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/notifications"
 	"github.com/vampiricwulf/Moombox/internal/notifications/notificationtest"
+	"github.com/vampiricwulf/Moombox/internal/ythelper"
 )
 
 // warnCounter counts Warn lines; everything else is dropped.
@@ -81,17 +81,14 @@ func TestOpenAlertsMissingOrCorruptMeansNothingOpen(t *testing.T) {
 }
 
 // TestOpenAlertsDropsWhatNothingCanClose: at boot, a channel no longer
-// configured — removed, disabled, or moved to the other platform — and the
-// sidecar's outage while the sidecar is off are dropped; everything else
-// stays.
+// configured — removed, disabled, or moved to the other platform — is dropped;
+// everything else stays.
 //
-// Mutants: keep disabled channels (the disabled one survives); drop the
-// sidecar clause (the outage survives with the sidecar off).
+// Mutant: keep disabled channels (the disabled one survives).
 func TestOpenAlertsDropsWhatNothingCanClose(t *testing.T) {
 	path := filepath.Join(t.TempDir(), openAlertsFileName)
 	a := restart(t, path)
 	a.update(func(d *openAlertsDoc) {
-		d.SidecarDown = true
 		for _, id := range []string{"UC_kept", "UC_removed", "UC_disabled"} {
 			d.setChannel("youtube", id, true)
 		}
@@ -105,7 +102,6 @@ func TestOpenAlertsDropsWhatNothingCanClose(t *testing.T) {
 		{ID: "UC_disabled", Enabled: &off},
 		{ID: "kept_login", Platform: "twitch"},
 	}}
-	cfg.Bgutils.UseSidecar = false
 	a.dropUnmonitored(cfg)
 
 	got := restart(t, path).snapshot()
@@ -114,9 +110,6 @@ func TestOpenAlertsDropsWhatNothingCanClose(t *testing.T) {
 	}
 	if !slices.Equal(got.Channels["twitch"], []string{"kept_login"}) {
 		t.Errorf("twitch channels = %v, want [kept_login]", got.Channels["twitch"])
-	}
-	if got.SidecarDown {
-		t.Error("the sidecar outage survived with the sidecar turned off — nothing can ever close it")
 	}
 }
 
@@ -286,42 +279,64 @@ func TestDiskGateHeldAcrossARestartStartsClosed(t *testing.T) {
 	}
 }
 
-// TestSidecarOutageOpenAcrossARestartGetsItsClose: "BotGuard Sidecar Down"
-// sent by one process is closed by the next process's first healthy snapshot,
-// and an unhealthy one arms no second alert.
+// TestHelperAlertsOpenAcrossARestart: the watch of a new run knows nothing of what
+// the last one has told the operator, and says of everything that it does not fail
+// until it has failed three times. So an alert that was left open is closed by a
+// success of its own and by nothing else. If the same fails again first, the operator
+// knows of it already, and hears when it is over.
 //
-// Mutants: drop the persist from fireDown (the next process finds nothing to
-// close); drop restoreFrom's seeding (no close, and a second down alert);
-// drop the persist from the restore path (the start after that closes it
-// again).
-func TestSidecarOutageOpenAcrossARestartGetsItsClose(t *testing.T) {
+// Mutants: close what the watch does not call failing; let any success close both;
+// send again when it fails again.
+func TestHelperAlertsOpenAcrossARestart(t *testing.T) {
+	const tokens = "YouTube Tokens Working Again"
+	failing := helperSays("no worker")
+	bothFail := ythelper.Status{Tokens: failing, Signatures: failing}
+	for name, c := range map[string]struct {
+		next func(a *helperAlerts)
+		sent []string
+		open [2]bool // tokens, signatures
+	}{
+		"a token": {func(a *helperAlerts) {
+			a.succeeded(ythelper.Tokens)
+			a.succeeded(ythelper.Tokens)
+		}, []string{tokens}, [2]bool{false, true}},
+		"tokens come and go, signatures are not failing": {func(a *helperAlerts) {
+			a.onChange(ythelper.Status{Tokens: failing})
+			a.onChange(ythelper.Status{})
+		}, []string{tokens}, [2]bool{false, true}},
+		"both fail again": {func(a *helperAlerts) {
+			a.onChange(bothFail)
+			a.succeeded(ythelper.Signatures) // of another player, says the watch
+		}, nil, [2]bool{true, true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), openAlertsFileName)
+			first, _ := newTestHelperAlerts(t, path)
+			first.onChange(bothFail)
+
+			second, rec := newTestHelperAlerts(t, path)
+			c.next(second)
+			wantTitles(t, rec, c.sent...)
+			wantOpen(t, path, c.open[0], c.open[1])
+		})
+	}
+}
+
+// TestSidecarOutageIsClosedByTheFirstToken: a version that knew only the sidecar left
+// its alert open. It counts as the one for tokens, as nothing else could close it.
+//
+// Mutant: seed nothing from sidecarDown (no close).
+func TestSidecarOutageIsClosedByTheFirstToken(t *testing.T) {
 	path := filepath.Join(t.TempDir(), openAlertsFileName)
-
-	a, rec, clk := newTestSidecarAlerts(t)
-	a.restoreFrom(restart(t, path))
-	a.onHealth(sidecar.Health{Healthy: false, Reason: "spawn failed"})
-	clk.last(t).fire()
-	if got := len(rec.ByEvent("sidecar_down")); got != 1 {
-		t.Fatalf("the first process sent %d sidecar_down, want 1", got)
+	if err := os.WriteFile(path, []byte(`{"sidecarDown":true}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
-
-	b, rec, clk := newTestSidecarAlerts(t)
-	b.restoreFrom(restart(t, path))
-	b.onHealth(sidecar.Health{Healthy: false, Reason: "still failing"})
-	if len(clk.timers) != 0 {
-		t.Error("an unhealthy snapshot armed a second down alert for an outage already announced")
-	}
-	b.onHealth(sidecar.Health{Healthy: true, Restarts: 2})
-	if got := len(rec.ByEvent("sidecar_restored")); got != 1 {
-		t.Fatalf("sent %d sidecar_restored, want 1 for the outage the previous process announced", got)
-	}
-
-	c, rec, _ := newTestSidecarAlerts(t)
-	c.restoreFrom(restart(t, path))
-	c.onHealth(sidecar.Health{Healthy: true})
-	if got := len(rec.Calls()); got != 0 {
-		t.Errorf("the start after the close sent %d calls, want none", got)
-	}
+	a, rec := newTestHelperAlerts(t, path)
+	a.succeeded(ythelper.Signatures)
+	wantTitles(t, rec)
+	a.succeeded(ythelper.Tokens)
+	wantTitles(t, rec, "YouTube Tokens Working Again")
+	wantOpen(t, path, false, false)
 }
 
 // TestChannelOutageOpenAcrossARestartGetsItsClose: a channel alert one process

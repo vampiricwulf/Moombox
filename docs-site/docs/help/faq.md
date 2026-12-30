@@ -15,17 +15,24 @@
 ??? question "Which platforms does it run on?"
     Windows x64, Linux x64 and Linux arm64 (for example a Raspberry Pi 4 or 5
     on a 64-bit OS), plus a Docker image. macOS and 32-bit systems are not
-    supported. On Linux a glibc distribution is needed for the BotGuard
-    sidecar, so Alpine and other musl systems work only through the Docker
-    image. A few extras are Windows-only: the one-click FFmpeg install and the
-    DPAPI cookie fallback. See [Installation](../getting-started/installation.md).
+    supported. A few extras are Windows-only: the one-click FFmpeg install and
+    the DPAPI cookie fallback. See
+    [Installation](../getting-started/installation.md).
 
 ??? question "Do I need anything besides the Moombox binary?"
     **FFmpeg**, including `ffprobe`. Moombox downloads video and audio
     separately and needs FFmpeg to combine them; without it, jobs stop at the
-    muxing step. The Docker image already contains it. Everything else (the
-    Node.js runtime for the BotGuard sidecar) is built into the binary and
-    unpacked on first start.
+    muxing step. The Docker image already contains it. Everything else is
+    built into the binary.
+
+??? question "Why is there one more Moombox process now and then?"
+    That is the YouTube helper: one more copy of Moombox, which runs YouTube's
+    scripts when a download needs them and ends by itself about 30 seconds
+    after its last task. If you record from YouTube, it also appears about a
+    minute after every start, when Moombox tries out whether that works. Two
+    `moombox` processes are always there, the
+    [launcher and the program](../reference/cli.md#the-launcher). See
+    [YouTube](../guide/youtube.md#po-tokens-and-the-youtube-helper).
 
 ??? question "Should I use the web dashboard or the terminal UI?"
     Either, or both at once: they show the same jobs and edit the same
@@ -54,10 +61,10 @@
     is recorded from the live edge instead, because YouTube no longer serves
     its start; so is one whose player challenges cannot be solved (a new
     YouTube player version no solver understands yet), or whose from-start
-    formats need a PO token none can be minted for (for
-    example while the BotGuard sidecar is down). The job's log says why. On Twitch a live capture starts when the monitor sees the channel go
-    live (every 15 seconds by default); to also keep the channel's past
-    broadcasts, turn on
+    formats need a PO token that Moombox cannot make at the moment. The job's
+    log says why. On Twitch a live capture starts when the monitor sees the
+    channel go live (every 15 seconds by default); to also keep the channel's
+    past broadcasts, turn on
     [`twitch_vod_backlog`](../configuration/channels.md#channelstwitch_vod_backlog).
     See [YouTube](../guide/youtube.md) and [Twitch](../guide/twitch.md).
 
@@ -198,8 +205,8 @@
     Usually not. Most settings apply at once or at their next use. The few
     that are read at startup (the port, network access when leaving
     `localhost`, HTTPS, database and log settings, some cookie settings, the
-    connectivity probe targets, the sidecar switch and its hard memory limit,
-    the Twitch Client-ID) are marked **Restart** in the dashboard and
+    connectivity probe targets, the Twitch Client-ID) are marked **Restart** in
+    the dashboard and
     **[restart required]** in the terminal UI, and both offer to restart for
     you. See [Configuration → When changes take effect](../configuration/index.md#when-changes-take-effect).
 

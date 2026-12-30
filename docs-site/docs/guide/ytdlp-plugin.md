@@ -13,10 +13,9 @@ depends on the plugin being installed.
 YouTube requires a **PO token** ("proof of origin") on many requests from its
 web player clients, and yt-dlp cannot make one by itself: it relies on a
 *PO token provider* plugin. Moombox already makes real PO tokens for its own
-downloads with its BotGuard sidecar (see
-[YouTube](youtube.md)). The plugin is a
-PO token provider named `moombox` that forwards yt-dlp's request to Moombox
-and hands the token back.
+downloads (see [YouTube](youtube.md#po-tokens-and-the-youtube-helper)). The
+plugin is a PO token provider named `moombox` that forwards yt-dlp's request
+to Moombox and hands the token back.
 
 - It serves yt-dlp's web-family clients, for video-stream, player and
   subtitle tokens.
@@ -32,13 +31,7 @@ You need:
 
 - a yt-dlp version that supports PO token provider plugins;
 - Moombox running on the **same machine** as yt-dlp (see
-  [Access rules](#access-rules));
-- the BotGuard sidecar enabled
-  ([`bgutils.use_sidecar`](../configuration/updates-bgutils-twitch.md#bgutilsuse_sidecar),
-  on by default; dashboard **Settings → BotGuard → Enable sidecar**). Without
-  it Moombox mints no tokens: every request from the plugin is answered with
-  an error (*failed to generate PO token* in Moombox's log), and yt-dlp
-  reports *Error reaching Moombox POST /get_pot*.
+  [Access rules](#access-rules)).
 
 ## Installing it
 
@@ -198,7 +191,7 @@ setting. From the same machine no dashboard password is needed.
 | Symptom | Cause and fix |
 |---|---|
 | yt-dlp warns *Moombox server not reachable at …* | Moombox is not running, or the plugin points at an old port or scheme. Start Moombox, then check the card for **Config mismatch** and click **Update**. |
-| yt-dlp reports *Error reaching Moombox POST /get_pot* | Moombox is up but could not mint a token (its log says *failed to generate PO token*). Check that the BotGuard sidecar is running (no **SIDECAR DOWN** in the TUI status bar or *PO tokens: sidecar down* in the dashboard) and that **Enable sidecar** is on. |
+| yt-dlp reports *Error reaching Moombox POST /get_pot* | Moombox is up but could not make a token. The line *failed to generate PO token* in its log says why. After a single failure, run yt-dlp again. If the dashboard shows **YouTube tokens failing** or **YouTube helper failing** (TUI: `TOKENS FAILING`, `HELPER DOWN`), see [Troubleshooting](../help/troubleshooting.md#youtube-tokens-or-signatures-are-failing). |
 | `403` *Forbidden: loopback only* | yt-dlp is connecting from another machine or container. Run it on the Moombox machine. |
 | `429` responses | More than 10 token requests a minute from one client. Slow down, or let yt-dlp's own token cache do its job. |
 | Card shows **Unrecognized file** | Click **Reinstall** (TUI: ++i++). |

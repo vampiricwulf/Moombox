@@ -2,86 +2,54 @@ package cipher
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"strings"
 )
 
-// DecryptSignature decrypts the signature and n-parameter for a stream URL.
-func (s *GojaResolver) DecryptSignature(ctx context.Context, req SignatureRequest) (*SignatureResponse, error) {
-	if req.PlayerURL == "" {
-		return nil, fmt.Errorf("player URL: %w", ErrInputRequired)
-	}
-
-	solvers, err := s.GetSolvers(ctx, req.PlayerURL)
-	if err != nil {
-		return nil, fmt.Errorf("get solvers: %w", err)
-	}
-
-	resp := &SignatureResponse{}
-
-	// Decrypt signature
-	if req.EncryptedSignature != "" && solvers.Sig != nil {
-		decrypted, err := solvers.DecryptSig(req.EncryptedSignature)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrSigDecrypt, err)
-		}
-		resp.DecryptedSignature = decrypted
-	}
-
-	// Decrypt n-parameter
-	if req.NParam != "" && solvers.N != nil {
-		decrypted, err := solvers.DecryptN(req.NParam)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrNDecrypt, err)
-		}
-		resp.DecryptedNSig = decrypted
-	}
-
-	return resp, nil
-}
-
-// RoutedResolveURL applies sig and n-param decryption to a stream URL
-// through the routed Solver, the composite, which alone decides the order its
-// solvers are asked in (owner rulings RV-11 and RV-12): the sidecar on the
-// player's main body, then on its tv body, the sig spec for a signature, and
-// goja last. The signature is the routed solver's alone: this function used
-// to ask the goja resolver for it itself once the routed solver had failed,
-// a second place deciding the order. The n goes through solveN, which
-// likewise asks the routed solver alone.
+// RoutedResolveURL applies signature and n-parameter decryption to a stream
+// URL. It asks solver for each. A nil solver means that there is nobody to ask.
 //
-// This is the worker-side equivalent of PlayerAPI.decryptN.
+// A URL that asks nothing of a player resolves to itself, with or without a
+// player URL and a solver (needsNoPlayer).
 //
-// Pass a nil routedSolver to skip the routed path and use gojaResolver directly
-// (matches prior behaviour on startup before the sidecar is healthy).
+// The URL is edited as a string, which keeps the order of its parameters:
+// url.Values.Encode() sorts them, and YouTube's signature check answers a
+// reordered URL with HTTP 403.
 //
-// An n in the query that no solver answers fails the URL with ErrNUnsolved,
-// as a signature no solver answers always has; see solveN for what counts as
-// an answer.
-func RoutedResolveURL(ctx context.Context, routedSolver Solver, gojaResolver *GojaResolver, req ResolveURLRequest) (*ResolveURLResponse, error) {
-	// A URL that asks nothing of a player resolves to itself, ahead of the
-	// solver and player checks below — neither is needed for it, and the
-	// fall-through used to fail it on an empty PlayerURL (needsNoPlayer).
-	if req.StreamURL != "" && needsNoPlayer(req) {
+// A signature that solver does not answer fails the URL, since the CDN refuses
+// an unsigned one, and the caller can act on the error. So does an n in the
+// query, with ErrNUnsolved; see solveN for what counts as an answer. When
+// solver fails once ctx has ended, either fails with ctx's error instead
+// (outOfTime).
+func RoutedResolveURL(ctx context.Context, solver Solver, req ResolveURLRequest) (*ResolveURLResponse, error) {
+	if req.StreamURL == "" {
+		return nil, fmt.Errorf("stream URL: %w", ErrInputRequired)
+	}
+	// Ahead of the solver and player checks below: neither is needed for it.
+	if needsNoPlayer(req) {
 		return &ResolveURLResponse{URL: req.StreamURL}, nil
 	}
-	if routedSolver == nil || req.PlayerURL == "" {
-		if gojaResolver == nil {
-			return nil, unsolvedIfNOnly(req, fmt.Errorf("cipher: no solver available"))
-		}
-		return gojaResolver.ResolveURL(ctx, req)
+	if solver == nil {
+		return nil, unsolvedIfNOnly(req, fmt.Errorf("cipher: no solver available"))
+	}
+	if req.PlayerURL == "" {
+		return nil, unsolvedIfNOnly(req, fmt.Errorf("player URL is required"))
 	}
 
 	result := req.StreamURL
 	playerID := PlayerIDFromURL(req.PlayerURL)
 
-	// --- Sig decryption (the routed solver, goja last within it) ---
+	// --- Sig decryption: appended as a new query parameter ---
 	if req.EncryptedSignature != "" {
-		decryptedSig, err := routedSolver.Sig(ctx, playerID, req.EncryptedSignature)
+		decryptedSig, err := solver.Sig(ctx, playerID, req.EncryptedSignature)
 		if err != nil {
-			return nil, fmt.Errorf("cipher: routed sig: %w", err)
+			what := "signature (player " + playerID + ")"
+			if ctx.Err() != nil {
+				return nil, outOfTime(ctx, what, err)
+			}
+			return nil, fmt.Errorf("cipher: %s: %w", what, err)
 		}
 		sigKey := req.SignatureKey
 		if sigKey == "" {
@@ -94,96 +62,86 @@ func RoutedResolveURL(ctx context.Context, routedSolver Solver, gojaResolver *Go
 		result = result + sep + url.QueryEscape(sigKey) + "=" + url.QueryEscape(decryptedSig)
 	}
 
-	// --- N-param decryption (the routed solver, goja last within it) ---
+	// --- N-param decryption: the answer replaces the challenge in place ---
+	//
+	// The query is cut out at the first '?' rather than with url.Parse, whose
+	// strict validation has stumbled on decrypted signatures with reserved
+	// characters. The raw (percent-encoded) form of the n is what the
+	// replacement has to look for: the decoded one is not in the URL when the
+	// value holds %2F or %3D.
 	rawQuery := ""
 	if q := strings.Index(result, "?"); q >= 0 {
 		rawQuery = result[q+1:]
 	}
 	rawN, decodedN := RawQueryParam(rawQuery, "n")
-	nParam := req.NParam
-	if nParam != "" {
-		decodedN = nParam
-		if rawN == "" {
-			rawN = url.QueryEscape(nParam)
-		}
-	} else {
-		nParam = decodedN
-	}
-	if nParam == "" && rawN != "" {
+	if rawN != "" && decodedN == "" {
 		return nil, fmt.Errorf("%w (player %s): %w", ErrNUnsolved, playerID, errNUndecodable)
 	}
-	if nParam != "" && rawN != "" {
-		decryptedN, err := solveN(ctx, routedSolver, gojaResolver, req.PlayerURL, playerID, nParam)
+	if rawN != "" {
+		decryptedN, err := solveN(ctx, solver, playerID, decodedN)
 		if err != nil {
 			// An n left as YouTube sent it is refused, not throttled: this
 			// used to be a Warn and the URL as it came (ErrNUnsolved).
-			return nil, fmt.Errorf("%w (player %s): %w", ErrNUnsolved, playerID, err)
+			return nil, unsolvedN(ctx, "player "+playerID, err)
 		}
-		var ok bool
-		if result, ok = replaceQueryN(result, rawN, decryptedN); !ok {
-			return nil, fmt.Errorf("%w (player %s): no n parameter in the URL to replace", ErrNUnsolved, playerID)
-		}
+		result = replaceQueryN(result, rawN, decryptedN)
 	}
 
 	return &ResolveURLResponse{URL: result}, nil
 }
 
-// solveN answers one n challenge for RoutedResolveURL and RoutedDecryptNInURL.
-// With a routed solver, the composite, that solver alone is asked: it decides
-// the order (the sidecar, then goja, last) and rejects an answer that
-// checkNResult says is no answer, moving on to goja as yt-dlp's director
-// moves to its next provider (owner rulings RV-11 and RV-12). This function
-// used to ask the goja resolver again itself once the routed solver had
-// failed, so goja could be asked twice for one challenge. The goja resolver
-// is asked here only when there is no routed solver.
-//
-// The routed answer is still checked here, for a routed solver that is not
-// the composite. The routed cause stays the wrapped one (ErrPlayerJSStale,
-// ErrSidecarUnavailable). The callers wrap the error in ErrNUnsolved.
-func solveN(ctx context.Context, routedSolver Solver, gojaResolver *GojaResolver, playerURL, playerID, challenge string) (string, error) {
-	if routedSolver != nil {
-		dec, err := routedSolver.N(ctx, playerID, challenge)
-		if err == nil {
-			err = checkNResult(challenge, dec)
-		}
-		if err != nil {
-			slog.Debug("cipher: routed n-param decryption failed",
-				"player", playerID, "err", err)
-			return "", fmt.Errorf("routed n: %w", err)
-		}
-		return dec, nil
-	}
-	if gojaResolver == nil {
-		return "", errors.New("no solver to ask")
-	}
-	solvers, err := gojaResolver.GetSolvers(ctx, playerURL)
-	if err != nil {
-		return "", fmt.Errorf("goja n: %w", err)
-	}
-	if !solvers.HasN() {
-		return "", fmt.Errorf("goja n: n unavailable for player %s", playerID)
-	}
-	dec, err := solvers.DecryptN(challenge)
+// solveN asks solver for the answer to one n challenge, for RoutedResolveURL
+// and RoutedDecryptNInURL, which hand its error to unsolvedN. An answer that
+// checkNResult says is no answer counts as solver failing. It is checked here
+// for a solver that hands on whatever the player's n function returned. The
+// error is the solver's as it came (ErrNoSolverAnswers, ErrSolverUnavailable).
+func solveN(ctx context.Context, solver Solver, playerID, challenge string) (string, error) {
+	dec, err := solver.N(ctx, playerID, challenge)
 	if err == nil {
-		err = gojaResolver.noteNAnswer(playerURL, challenge, dec)
+		err = checkNResult(challenge, dec)
 	}
 	if err != nil {
-		return "", fmt.Errorf("goja n: %w", err)
+		slog.Debug("cipher: n-param decryption failed", "player", playerID, "err", err)
+		return "", err
 	}
 	return dec, nil
 }
 
+// unsolvedN is the error of a URL whose n solveN got no answer for, because of
+// err. where says which n it is. It wraps ErrNUnsolved, on which a download
+// gives up every format of the player, and a live capture its path, to which it
+// can return once in a run. A caller whose own context has ended gets that
+// context's error instead (outOfTime).
+func unsolvedN(ctx context.Context, where string, err error) error {
+	if ctx.Err() != nil {
+		return outOfTime(ctx, "n challenge ("+where+")", err)
+	}
+	return fmt.Errorf("%w (%s): %w", ErrNUnsolved, where, err)
+}
+
+// outOfTime is the error for a caller whose own context has ended without an
+// answer to its challenge, which what names. It is that context's error, with
+// err, the solver's, as text only. The caller has run out of time, which says
+// nothing about the player, and err can claim otherwise: a solver that was
+// waiting for something reports that it could not have it.
+func outOfTime(ctx context.Context, what string, err error) error {
+	if err == ctx.Err() { // the solver has nothing to add
+		return fmt.Errorf("cipher: %s: %w", what, err)
+	}
+	return fmt.Errorf("cipher: %s: %w (%v)", what, ctx.Err(), err)
+}
+
 // RoutedDecryptNInURL solves the n challenge of rawURL in both forms a
 // googlevideo URL carries one, the path's /n/<value>/ (at least 10
-// characters) and the query's n=, through solveN (the composite Solver, goja
-// last within it; the goja resolver only with no composite), and returns the URL with each answer in
-// its challenge's place. A URL that carries no n comes back unchanged with a
-// nil error, whatever the player and solvers.
+// characters) and the query's n=, through solveN, and returns the URL with each
+// answer in its challenge's place. A URL that carries no n comes back unchanged
+// with a nil error, whatever the player and solver.
 //
 // An n it cannot answer fails the URL: the error wraps ErrNUnsolved and the
-// URL is "". That is no player URL to solve with (no solver is asked), no
-// solver, every solver failing or answering with no answer (checkNResult),
-// or a query n that does not percent-decode (errNUndecodable).
+// URL is "". That is no player URL to solve with (the solver is not asked), no
+// solver, a solver that fails or answers with no answer (checkNResult), or a
+// query n that does not percent-decode (errNUndecodable). When solver fails once
+// ctx has ended, the URL fails with ctx's error instead (unsolvedN).
 // It used to hand the URL back unchanged with a Warn that downloads "may be
 // throttled", and its callers downloaded segments that 403. yt-dlp uses a
 // manifest only once its path n is solved and the answer is in the path
@@ -198,9 +156,9 @@ func solveN(ctx context.Context, routedSolver Solver, gojaResolver *GojaResolver
 // `/n/([^/]+)/` (_video.py:3292-3298); a real challenge is well over the
 // floor, so the two read the same URLs.
 //
-// playerURL is the player.js URL (used for PlayerIDFromURL and the goja
-// GetSolvers cache key).  Pass a nil routedSolver to use goja directly.
-func RoutedDecryptNInURL(ctx context.Context, routedSolver Solver, gojaResolver *GojaResolver, playerURL, rawURL string) (string, error) {
+// playerURL is the player.js URL, which names the player that solver is asked
+// about (PlayerIDFromURL).
+func RoutedDecryptNInURL(ctx context.Context, solver Solver, playerURL, rawURL string) (string, error) {
 	if rawURL == "" {
 		return rawURL, nil
 	}
@@ -208,13 +166,16 @@ func RoutedDecryptNInURL(ctx context.Context, routedSolver Solver, gojaResolver 
 		if playerURL == "" {
 			return "", fmt.Errorf("%w (%s form): no player URL to solve it with", ErrNUnsolved, form)
 		}
-		// Not before the check above: PlayerIDFromURL warns of a URL it
+		if solver == nil {
+			return "", fmt.Errorf("%w (%s form): no solver to ask", ErrNUnsolved, form)
+		}
+		// Not before the first check: PlayerIDFromURL warns of a URL it
 		// cannot read an id from, "" included, and its callers now ask with
 		// no player URL too (a URL with no n needs none).
 		playerID := PlayerIDFromURL(playerURL)
-		dec, err := solveN(ctx, routedSolver, gojaResolver, playerURL, playerID, challenge)
+		dec, err := solveN(ctx, solver, playerID, challenge)
 		if err != nil {
-			return "", fmt.Errorf("%w (player %s, %s form): %w", ErrNUnsolved, playerID, form, err)
+			return "", unsolvedN(ctx, fmt.Sprintf("player %s, %s form", playerID, form), err)
 		}
 		return dec, nil
 	}
@@ -249,10 +210,7 @@ func RoutedDecryptNInURL(ctx context.Context, routedSolver Solver, gojaResolver 
 		if err != nil {
 			return "", err
 		}
-		// Always lands too: rawN was read from this URL's own query, where
-		// it follows a "?" or a "&". RoutedResolveURL's n can come from
-		// elsewhere (NParam), and there a miss is checked.
-		result, _ = replaceQueryN(result, rawN, dec)
+		result = replaceQueryN(result, rawN, dec)
 	}
 
 	return result, nil
@@ -275,16 +233,15 @@ type ResolveFormatRequest struct {
 // decryption (always, since YouTube format URLs always carry an
 // encrypted n).
 //
-// This was previously done eagerly in parseFormatsWithCipher for every
-// format in the response (7-26 calls per stream setup); deferring to
-// post-selection means only the chosen format(s) pay the cost. See
-// docs/plans/cipher-pipeline-rework.md Stage 3.
+// It is for formats that have been selected: a response has 7 to 26 of them,
+// and one or two are used.
 //
 // On error the caller (worker strategy) should mark this format as
-// broken in its in-memory exclusion set and re-run selection. This
-// function is stateless — it has no knowledge of what alternatives
-// exist or what "broken" means in the strategy context.
-func ResolveFormatURL(ctx context.Context, routedSolver Solver, gojaResolver *GojaResolver, playerURL string, req ResolveFormatRequest) (string, error) {
+// broken in its in-memory exclusion set and re-run selection, unless
+// ctx has ended, which ends the setup. This function is stateless — it
+// has no knowledge of what alternatives exist or what "broken" means in
+// the strategy context.
+func ResolveFormatURL(ctx context.Context, solver Solver, playerURL string, req ResolveFormatRequest) (string, error) {
 	if req.URL == "" {
 		return "", fmt.Errorf("cipher: resolve format: empty URL")
 	}
@@ -297,17 +254,9 @@ func ResolveFormatURL(ctx context.Context, routedSolver Solver, gojaResolver *Go
 	if req.EncryptedSig != "" && urlReq.SignatureKey == "" {
 		urlReq.SignatureKey = "signature"
 	}
-	resp, err := RoutedResolveURL(ctx, routedSolver, gojaResolver, urlReq)
+	resp, err := RoutedResolveURL(ctx, solver, urlReq)
 	if err != nil {
 		return "", err
 	}
 	return resp.URL, nil
-}
-
-// GetSts returns the signatureTimestamp for a player URL.
-func (s *GojaResolver) GetSts(ctx context.Context, playerURL string) (string, error) {
-	if s.stsCache == nil {
-		s.stsCache = NewStsCache()
-	}
-	return s.stsCache.GetSts(ctx, s.playerCache, playerURL)
 }

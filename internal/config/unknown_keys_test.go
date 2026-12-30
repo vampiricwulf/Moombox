@@ -101,6 +101,13 @@ pot_provider_url = "http://127.0.0.1:4416"
 segment_retry_delay_cap = 30
 segment_live_check_retries = 3
 
+[bgutils]
+use_sidecar = true
+
+[memory]
+sidecar_soft_limit_mb = 200
+sidecar_hard_limit_mb = 512
+
 [auto_cookies]
 enabled = true
 browser_profile_dir = "./profile"

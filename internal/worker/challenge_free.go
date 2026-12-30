@@ -23,16 +23,15 @@ var errChallengesUnsolvable = errors.New("the player's JS challenges cannot be s
 // under playerURL, is one every format needing the player JS shares — the
 // failure audit G10 found Moombox answering one itag at a time:
 //
-//   - cipher.ErrSidecarUnavailable: no sidecar configured, or the one
-//     configured is down, and neither a learned sig spec nor goja, asked
-//     last (owner ruling RV-12), answered the signature, so no
-//     signatureCipher format of the player resolves until it is back. A
-//     child that went down is waited for first, within a minute of the
-//     outage's start (the composite solver's sidecarReadyGrace, owner
-//     decision PR-R3), so a supervisor restart does not reach here.
-//   - cipher.ErrPlayerJSStale: ejs could not solve the player even after a
-//     fresh fetch of it — the case of a player rotation ejs does not handle
-//     yet.
+//   - cipher.ErrSolverUnavailable: no script worker can be started, and no
+//     learned pattern answers the signature, so no signatureCipher format of
+//     the player resolves until there is a worker again. A caller waits for
+//     one first, within a minute of the outage's start (jshost.Host, owner
+//     decision PR-R3), so a worker that is merely replaced does not reach
+//     here.
+//   - cipher.ErrNoSolverAnswers: neither Moombox's own port of yt-dlp's solver
+//     nor that solver itself has an answer (cipher.WorkerSolver) — the case
+//     of a player rotation that upstream does not handle yet.
 //   - cipher.ErrPlayerJSFetch: the player could not be fetched, with no
 //     cached copy to serve instead, in three tries (PlayerCache.Fetch,
 //     playerFetchAttempts, owner decision PR-R3). Nothing solves a
@@ -42,10 +41,14 @@ var errChallengesUnsolvable = errors.New("the player's JS challenges cannot be s
 //     format needing one is skipped behind "Some formats may be missing"
 //     (_video.py:3303-3359, 3557-3580) and visionos's copy is the one it
 //     keeps. An n surfaces this as cipher.ErrNUnsolved already; a signature
-//     surfaces it as itself (the sidecar's "player JS for <id>").
-//   - cipher.ErrNUnsolved: no solver answered the n challenge. Every format
-//     of a player shares its n function.
+//     surfaces it as itself.
+//   - cipher.ErrNUnsolved: the n challenge has no answer. Every format of a
+//     player shares its n function.
 //   - no player URL: there is nothing to solve any challenge with.
+//
+// A caller whose own context ended while it waited for a solver gets none of
+// these but that context's error (cipher.RoutedResolveURL): it has run out of
+// time, and learned nothing about the player.
 //
 // A format that needs no player JS (youtube.Format.NeedsPlayerJS false)
 // cannot fail on any of these, so its failure is never systemic. yt-dlp
@@ -59,8 +62,8 @@ func systemicResolveFailure(err error, f *youtube.Format, playerURL string) bool
 		return false
 	}
 	return f.SolverPlayerURL(playerURL) == "" ||
-		errors.Is(err, cipher.ErrSidecarUnavailable) ||
-		errors.Is(err, cipher.ErrPlayerJSStale) ||
+		errors.Is(err, cipher.ErrSolverUnavailable) ||
+		errors.Is(err, cipher.ErrNoSolverAnswers) ||
 		errors.Is(err, cipher.ErrPlayerJSFetch) ||
 		errors.Is(err, cipher.ErrNUnsolved)
 }
@@ -85,8 +88,8 @@ func markChallengeFailure(err error, f *youtube.Format, playerURL string) error 
 func setupFailedOnChallenges(err error) bool {
 	return errors.Is(err, errChallengesUnsolvable) ||
 		errors.Is(err, cipher.ErrNUnsolved) ||
-		errors.Is(err, cipher.ErrSidecarUnavailable) ||
-		errors.Is(err, cipher.ErrPlayerJSStale) ||
+		errors.Is(err, cipher.ErrSolverUnavailable) ||
+		errors.Is(err, cipher.ErrNoSolverAnswers) ||
 		errors.Is(err, cipher.ErrPlayerJSFetch)
 }
 

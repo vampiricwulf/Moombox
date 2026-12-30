@@ -79,12 +79,10 @@ func PotRoutes(r chi.Router, deps *PotRoutesDeps) {
 			return
 		}
 
-		cbLabel := ""
-		if body.ContentBinding != "" {
-			cbLabel = " (binding=" + body.ContentBinding + ")"
-		}
 		if deps.Logger != nil {
-			deps.Logger.Info("[PotProvider] POT requested" + cbLabel)
+			// The length only: for a signed-out session the binding is its
+			// visitor data.
+			deps.Logger.Info("[PotProvider] POT requested", "bindingLength", len(body.ContentBinding))
 		}
 
 		poToken, actualBinding, err := deps.PotProvider.GeneratePoTokenSession(req.Context(), body.ContentBinding, body.BypassCache)
@@ -155,11 +153,11 @@ func PotRoutes(r chi.Router, deps *PotRoutesDeps) {
 		jsonResponse(rw, keys)
 	})
 
-	// GET /pot_stats returns the PotProvider observability counters
-	// (session/minter cache hits, minter create/evict/invalidate counts,
-	// generate errors, inflight waits) and current cached-minter count.
-	// Counters are monotonically increasing; operators sample and compute
-	// deltas externally. Audit reports/bgutils.md TD-3 (CRIT-2 follow-on).
+	// GET /pot_stats returns the PotProvider observability counters: session
+	// cache hits, inflight waits, generate errors, and the mints that worked
+	// and that failed (bgutils.PotStats). They are monotonically increasing;
+	// operators sample and compute deltas externally. Audit reports/bgutils.md
+	// TD-3 (CRIT-2 follow-on).
 	r.With(web.LoopbackOnly).Get("/pot_stats", func(rw http.ResponseWriter, req *http.Request) {
 		if deps.PotProvider == nil {
 			jsonResponse(rw, bgutils.PotStats{})

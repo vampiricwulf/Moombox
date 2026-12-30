@@ -23,7 +23,9 @@ type stsInflight struct {
 	err  error
 }
 
-// StsCache caches extracted signatureTimestamp values per player URL.
+// StsCache caches extracted signatureTimestamp values per player URL. A value
+// is good until InvalidateKey, which has to come whenever the player gets
+// another body (Players.bodyChanged).
 // Uses insertion-order tracking for FIFO eviction.
 type StsCache struct {
 	mu       sync.RWMutex
@@ -90,8 +92,9 @@ func (sc *StsCache) GetSts(ctx context.Context, playerCache *PlayerCache, player
 }
 
 // runInflight fetches and extracts one player's STS for every caller waiting
-// on entry, stores a success in the cache, and closes entry.done. ctx is
-// never cancelled (GetSts detaches it).
+// on entry, stores a success in the cache, and closes entry.done. It stores
+// nothing if InvalidateKey came in the meantime. ctx is never cancelled (GetSts
+// detaches it).
 func (sc *StsCache) runInflight(ctx context.Context, entry *stsInflight, key string, playerCache *PlayerCache, playerURL string) {
 	var sts string
 	var err error
@@ -100,18 +103,11 @@ func (sc *StsCache) runInflight(ctx context.Context, entry *stsInflight, key str
 			sts, err = "", fmt.Errorf("fetch player for STS: panic: %v", r)
 		}
 		sc.mu.Lock()
-		delete(sc.inflight, key)
-		if err == nil {
-			if _, exists := sc.cache[key]; !exists && len(sc.cache) >= stsCacheSize {
-				// Evict the oldest entry (first in insertion order).
-				evictKey := sc.order[0]
-				sc.order = sc.order[1:]
-				delete(sc.cache, evictKey)
+		if sc.inflight[key] == entry {
+			delete(sc.inflight, key)
+			if err == nil {
+				sc.store(key, sts)
 			}
-			if _, exists := sc.cache[key]; !exists {
-				sc.order = append(sc.order, key)
-			}
-			sc.cache[key] = sts
 		}
 		sc.mu.Unlock()
 
@@ -123,32 +119,43 @@ func (sc *StsCache) runInflight(ctx context.Context, entry *stsInflight, key str
 	sts, err = sc.fetchAndExtract(ctx, playerCache, playerURL)
 }
 
+// store puts a timestamp into the cache. Its caller holds mu.
+func (sc *StsCache) store(key, sts string) {
+	if _, exists := sc.cache[key]; !exists {
+		if len(sc.cache) >= stsCacheSize {
+			// Evict the oldest entry (first in insertion order).
+			evictKey := sc.order[0]
+			sc.order = sc.order[1:]
+			delete(sc.cache, evictKey)
+		}
+		sc.order = append(sc.order, key)
+	}
+	sc.cache[key] = sts
+}
+
 // fetchAndExtract runs the cache miss path: download (via PlayerCache) +
 // regex-scan for the signature timestamp.
 func (sc *StsCache) fetchAndExtract(ctx context.Context, playerCache *PlayerCache, playerURL string) (string, error) {
-	// STS extraction doesn't care about the changed flag: the StsCache is
-	// keyed on player and gets explicitly invalidated by the cipher solver
-	// (InvalidateKey, see InvalidateSolver). When Fetch returns changed=true
-	// here, the upstream caller (compileSolver / PlayerJS) will have already
-	// invalidated derivative state via dropSolverData.
-	playerJS, _, err := playerCache.Fetch(ctx, playerURL)
+	player, err := playerCache.Fetch(ctx, playerURL)
 	if err != nil {
 		return "", fmt.Errorf("fetch player for STS: %w", err)
 	}
-	m := stsRegex.FindStringSubmatch(playerJS)
+	m := stsRegex.FindStringSubmatch(player.JS)
 	if m == nil {
 		return "", fmt.Errorf("signatureTimestamp not found in player script")
 	}
 	return m[1], nil
 }
 
-// InvalidateKey drops the cached STS for a single player. Called from
-// Solver.InvalidateSolver so that re-fetching the player script also gets
-// a fresh signatureTimestamp — a stale STS paired with a freshly compiled
-// solver can produce a 403/loop cycle (see audit cipher.md C2).
+// InvalidateKey drops the cached STS for a single player, and sees to it that
+// one which is being fetched is not cached either. Called when YouTube has said
+// something new about the player or has refused a link that was made with it
+// (Players): a stale STS paired with answers from the current script can
+// produce a 403/loop cycle (see audit cipher.md C2).
 func (sc *StsCache) InvalidateKey(key string) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
+	delete(sc.inflight, key)
 	if _, ok := sc.cache[key]; !ok {
 		return
 	}

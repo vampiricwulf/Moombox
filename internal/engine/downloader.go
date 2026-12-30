@@ -775,6 +775,11 @@ type SegmentDownloader struct {
 	// single refused segment read as the whole stream's.
 	wholeStreamRefusedAt atomic.Int64
 
+	// lastRefused is whether this run's last answer refused the link that the
+	// download still has, and nobody has heard of it (StoppedOnRefusal).
+	// tokenNamed is whether that answer named the token (RefusalNamesToken).
+	lastRefused, tokenNamed atomic.Bool
+
 	// lastCatchUpFailure timestamps the most recent catch-up failure episode.
 	// The batch ceiling is throttled relative to it so a 403 burst stops
 	// being answered with 48 simultaneous requests (moonarchive damps its
@@ -864,12 +869,12 @@ type SegmentDownloader struct {
 	// block. Assign before Start.
 	OnFirstMediaWallclock func(wall time.Time)
 	// OnCipherFailure is called once on first 403 before any bytes
-	// written (likely cipher rotation). The callback should
-	// invalidate any cached cipher solver and OPTIONALLY return a
-	// freshly-resolved BaseURL. If the return is non-empty, the
-	// engine atomically swaps to the new URL via SetBaseURL and
-	// continues fetching segments. Returning "" preserves the
-	// legacy fall-through to ErrQualityLost.
+	// written (likely cipher rotation, unless RefusalNamesToken says that
+	// the answer named the token). The callback should report the refused
+	// link and OPTIONALLY return a freshly-resolved BaseURL. If the return
+	// is non-empty, the engine atomically swaps to the new URL via
+	// SetBaseURL and continues fetching segments. Returning "" preserves
+	// the legacy fall-through to ErrQualityLost.
 	OnCipherFailure func() string
 	// OnActivity reports the downloader's current wait reason. The engine
 	// reports wait reasons only and never emits ActivityNone: the consumer
@@ -1044,6 +1049,7 @@ func (d *SegmentDownloader) installCredentials(refresh func() (string, string), 
 		installed = true
 	}
 	if installed {
+		d.lastRefused.Store(false) // that was the link before
 		d.credentialRenewals.Add(1)
 	}
 	if installed && d.logger != nil {
@@ -1189,6 +1195,7 @@ func (d *SegmentDownloader) Start(ctx context.Context) error {
 	}
 	d.running = true
 	d.mu.Unlock()
+	d.lastRefused.Store(false) // this run has asked for nothing yet
 
 	defer func() {
 		d.mu.Lock()
@@ -1879,6 +1886,32 @@ func (d *SegmentDownloader) StoppedWellBehindHead() bool {
 func (d *SegmentDownloader) WholeStreamRefused() bool {
 	at := d.wholeStreamRefusedAt.Load()
 	return at > 0 && at-1 == d.currentSeq.Load()
+}
+
+// StoppedOnRefusal reports whether the last answer that this run got refused its
+// link, and nobody has heard of that: a 403, or a 410 as well for HLS and for a
+// whole file. A 410 to a DASH segment is none, because it says that the segment is
+// gone. Whoever runs the download reports the link then (reportRefusedLinks in
+// internal/worker), because the token in it must not be taken again. It holds for
+// every way out of the loop: ErrQualityLost, for one, stands for a quality that was
+// taken away as well.
+//
+// A whole file asks OnCredentialRefresh for another link after a refusal, which
+// hears of the refusal by that. What is left is the last one, after which nothing is
+// asked for any more. Valid once Start returned.
+func (d *SegmentDownloader) StoppedOnRefusal() bool { return d.lastRefused.Load() }
+
+// RefusalNamesToken reports whether the last refusal of a playlist or a segment
+// said that it is about the PO token, or that Moombox is taken for a bot
+// (non403CipherMarkers). No answer to a challenge of the player is at fault then.
+func (d *SegmentDownloader) RefusalNamesToken() bool { return d.tokenNamed.Load() }
+
+// noteAnswer notes whether an answer refuses the link. err is what it says, nil if
+// it is good or if nobody has read it.
+func (d *SegmentDownloader) noteAnswer(status int, err error) {
+	refused := status == http.StatusForbidden || status == http.StatusGone && (d.opts.IsHls || d.opts.IsDirectURL)
+	d.lastRefused.Store(refused)
+	d.tokenNamed.Store(refused && !is403LikelyCipher(err))
 }
 
 // BytesWritten returns total bytes written (lock-free).

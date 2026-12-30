@@ -186,7 +186,7 @@ func TestBacklogDownloadOutOfDiskRequeuesThenErrors(t *testing.T) {
 
 	t.Run("backlog", func(t *testing.T) {
 		w, db := testWorkerSetup(t)
-		w.orchestrator.routedCipher = stubCipherSolver{}
+		w.orchestrator.solver = stubCipherSolver{}
 		w.processStreamFn = func(context.Context, *database.Job) (*StreamProcessResult, error) {
 			return &StreamProcessResult{ShouldDownload: true, IsVod: true,
 				VideoInfo: vodInfoAt(srv.URL, time.Now().Add(6*time.Hour).Unix(), len(body))}, nil
@@ -215,7 +215,7 @@ func TestBacklogDownloadOutOfDiskRequeuesThenErrors(t *testing.T) {
 
 	t.Run("not backlog", func(t *testing.T) {
 		w, db := testWorkerSetup(t)
-		w.orchestrator.routedCipher = stubCipherSolver{}
+		w.orchestrator.solver = stubCipherSolver{}
 		w.processStreamFn = func(context.Context, *database.Job) (*StreamProcessResult, error) {
 			return &StreamProcessResult{ShouldDownload: true, IsVod: true,
 				VideoInfo: vodInfoAt(srv.URL, time.Now().Add(6*time.Hour).Unix(), len(body))}, nil

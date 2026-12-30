@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/vampiricwulf/Moombox/internal/httpx"
 )
 
 // The player JS variants yt-dlp knows by name, by the family they belong to
@@ -129,32 +131,48 @@ func KnownSTSSuffix(suffix string) bool {
 }
 
 // fetchPlayerBody downloads one player file as its URL names it and hands it
-// back, keeping nothing: one GET with no validators, bounded by ctx and the
-// client's 30s. It never touches PlayerCache, which keys a player by its id
-// and holds one variant per family (see fetchTVPlayerJS). A failure wraps
-// ErrPlayerJSFetch, with the HTTP status when there was an answer.
-func fetchPlayerBody(ctx context.Context, playerURL string) (string, error) {
+// back, keeping nothing: one GET, bounded by ctx and the client's 30s. It never
+// touches PlayerCache, which keys a player by its id and holds one variant per
+// family (see fetchTVPlayerJS). A failure wraps ErrPlayerJSFetch, with the HTTP
+// status when there was an answer. That is 304 when the file is still the one
+// that the caller has, whose Last-Modified is since; "" asks for the file in
+// any case.
+func fetchPlayerBody(ctx context.Context, playerURL, since string) (PlayerBody, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, playerURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrPlayerJSFetch, err)
+		return PlayerBody{}, playerFetchFailed(err)
 	}
 	req.Header.Set("User-Agent", playerFetchUserAgent)
+	if since != "" {
+		req.Header.Set("If-Modified-Since", since)
+	}
 	resp, err := playerHTTPClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrPlayerJSFetch, err)
+		return PlayerBody{}, playerFetchFailed(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("%w: %w", ErrPlayerJSFetch, playerFetchStatus(resp.StatusCode))
+		return PlayerBody{}, fmt.Errorf("%w: %w", ErrPlayerJSFetch, playerFetchStatus(resp.StatusCode))
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, playerJSMaxBytes))
+	return readPlayerBody(playerURL, resp)
+}
+
+// readPlayerBody reads the answer to a GET of playerURL, a 200. One that breaks
+// off or is empty is no player, and wraps ErrPlayerJSFetch.
+func readPlayerBody(playerURL string, resp *http.Response) (PlayerBody, error) {
+	js, err := io.ReadAll(io.LimitReader(resp.Body, playerJSMaxBytes))
 	if err != nil {
-		return "", fmt.Errorf("%w: read body: %v", ErrPlayerJSFetch, err)
+		return PlayerBody{}, fmt.Errorf("%w: read body: %w", ErrPlayerJSFetch, httpx.Plain(err))
 	}
-	if len(body) == 0 {
-		return "", fmt.Errorf("%w: empty body", ErrPlayerJSFetch)
+	if len(js) == 0 {
+		return PlayerBody{}, fmt.Errorf("%w: empty body", ErrPlayerJSFetch)
 	}
-	return string(body), nil
+	return PlayerBody{
+		JS:           string(js),
+		URL:          playerURL,
+		LastModified: resp.Header.Get("Last-Modified"),
+		SHA256:       sha256Hex(js),
+	}, nil
 }
 
 // FetchPlayerSTS reads the signature timestamp out of the player file a URL
@@ -163,11 +181,11 @@ func fetchPlayerBody(ctx context.Context, playerURL string) (string, error) {
 // extracts the STS of such a player and takes the digits behind the fifth);
 // every other STS read goes through GetSts and the caches.
 func FetchPlayerSTS(ctx context.Context, playerURL string) (int, error) {
-	body, err := fetchPlayerBody(ctx, playerURL)
+	body, err := fetchPlayerBody(ctx, playerURL, "")
 	if err != nil {
 		return 0, err
 	}
-	m := stsRegex.FindStringSubmatch(body)
+	m := stsRegex.FindStringSubmatch(body.JS)
 	if m == nil {
 		return 0, fmt.Errorf("signatureTimestamp not found in player script")
 	}

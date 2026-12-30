@@ -1,12 +1,9 @@
-# Updates, BotGuard and Twitch
+# Updates and Twitch
 
-This page covers three short sections:
+This page covers two short sections:
 
 - `[updates]` controls the automatic check for new Moombox releases. It also
   holds three values Moombox writes for its own bookkeeping.
-- `[bgutils]` switches the BotGuard sidecar on or off. The sidecar is an
-  embedded Node.js process that mints YouTube PO tokens and solves YouTube's
-  signature cipher.
 - `[twitch]` lets you replace the Client-ID that Moombox sends to Twitch.
 
 ```toml
@@ -17,25 +14,21 @@ auto_check_updates = true
 # last_failure_marker_seen = "..."
 # skipped_version = "vx.y.z"
 
-[bgutils]
-use_sidecar = true
-
 [twitch]
 client_id = ""
 ```
 
+The `[bgutils]` section of older versions is gone; see
+[Retired keys](index.md#retired-keys).
+
 !!! info "When changes take effect"
-    `auto_check_updates` applies without a restart. `use_sidecar` and
-    `client_id` are read once at startup: both UIs mark them **Requires
-    restart**. You can restart from **Settings → System → Restart Moombox** in
-    the dashboard.
+    `auto_check_updates` applies without a restart. `client_id` is read once
+    at startup: both UIs mark it **Requires restart**. You can restart from
+    **Settings → System → Restart Moombox** in the dashboard.
 
     If you edit `config.toml` by hand, Moombox reads it at the next start.
     Stop Moombox first: an edit made while it runs is not picked up, and the
     next save from either UI writes the running settings back over it.
-
-If an older `config.toml` has no `[bgutils]` section, Moombox writes it with
-its default on the first start after the upgrade.
 
 ## Updates
 
@@ -137,61 +130,6 @@ skipped so automatic checks stop offering it.
 A manual check (**Check Now** in the dashboard) ignores the skip and offers the
 release again, which is how you retry a skipped or rolled-back release. Only
 the most recent skip is remembered.
-
-## BotGuard
-
-### `bgutils.use_sidecar`
-
-| Default | Allowed values | Takes effect | Where to change |
-|---|---|---|---|
-| `true` | `true` / `false` | Restart | Dashboard: Settings → BotGuard → **Enable sidecar** (Requires restart). TUI: Settings → BotGuard Sidecar → **Enable sidecar** (requires restart). |
-
-Runs the BotGuard sidecar: a Node.js runtime with JSDOM, `bgutils-js` and
-yt-dlp's `ejs` solver, all embedded in the Moombox binary (no Node.js install
-is needed). On first start it is unpacked to a cache folder. The sidecar does
-two jobs for YouTube:
-
-- It mints **PO tokens** that Google's BotGuard challenge accepts. YouTube
-  requires them for many formats and clients, and the
-  [yt-dlp plugin](../guide/ytdlp-plugin.md) gets its tokens from the same
-  place.
-- It solves the **signature cipher** of current YouTube players, which some
-  formats need before they can be downloaded.
-
-When it is off, only an in-process fallback remains. Its stand-in for a
-browser page is too incomplete for BotGuard's challenge (it lacks parts of the
-page the challenge checks), so **no PO tokens are minted**. Signatures and the
-`n` parameter are still solved in-process, by the scrambling patterns learned
-while the sidecar ran and by Moombox's own copy of the sidecar's solver.
-Formats that need a PO token become unavailable; the rest keep working. In
-practice expect fewer formats, lower quality, or failed YouTube downloads.
-Twitch is not affected.
-
-Turn it off only to diagnose a problem with the sidecar itself, or on a host
-where it cannot run. It is supported on Windows x64, Linux x64 and Linux arm64,
-and it runs in the Docker image.
-
-While the sidecar is on, Moombox restarts it automatically if it crashes or
-runs out of memory (see
-[`memory.sidecar_hard_limit_mb`](disk-memory-connectivity.md#memorysidecar_hard_limit_mb)).
-The TUI status bar shows **SIDECAR DOWN** while it is down. If it stays down
-for 60 seconds, you get a **BotGuard Sidecar Down** notification (event
-`sidecar_down`); **BotGuard Sidecar Restored** follows when it is back. While the
-sidecar is off no sidecar alerts are sent, and a sidecar-down alert left open
-by an earlier run is dropped without a Restored message.
-
-!!! tip "Proxies"
-    The sidecar uses the same outbound HTTPS proxy as the rest of Moombox
-    (from `HTTPS_PROXY` / `NO_PROXY`), because YouTube refuses a token minted
-    from a different address. A `socks5://` proxy cannot be used by the
-    sidecar; it then connects directly and the log says so. Behind a
-    TLS-intercepting proxy, give the sidecar the proxy's CA certificate with
-    `NODE_EXTRA_CA_CERTS`. Set these before starting Moombox.
-
-```toml
-[bgutils]
-use_sidecar = true
-```
 
 ## Twitch
 

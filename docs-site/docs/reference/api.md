@@ -184,13 +184,31 @@ direct loopback connection (see
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/status` | Version, uptime, memory, disk, cookie status per platform, next monitor checks, per-channel health, BotGuard sidecar health, pending update, admission holds, the archive import's upload limit in bytes (`importMaxBytes`). |
+| `GET` | `/api/status` | Version, uptime, memory, disk, cookie status per platform, next monitor checks, per-channel health, the YouTube helper's state (`youtubeHelper`, below), pending update, admission holds, the archive import's upload limit in bytes (`importMaxBytes`). |
 | `GET` | `/api/latency-backfill` | What the latency-setting backfill is doing: `state` (`off`, `waiting`, `running`, `paused`, `caught_up`), `pause` (`offline`, `rate_limit`, `capture_live`) and `until` while paused, and `done` of `total` recordings considered. |
 | `GET` | `/api/stats` | The figures on the Stats tab (`disk`, `storage`, `activity`), plus `twitchHints`, which only the API shows: `hits` and `misses` counters, since Moombox started, of Twitch jobs that reused the stream details the Twitch monitor had just fetched (a hit) or had to ask Twitch again (a miss). Hits that stay at zero while the monitor keeps finding Twitch broadcasts mean every Twitch job is making that extra request. |
 | `GET` | `/api/logs` | Recent log lines. |
 | `POST` | `/api/monitors/check-now` | Poll all monitors now (once per 30 s). |
 | `POST` | `/api/backfill/rescan` | Re-scan the feed history of every YouTube channel (once per 30 s). |
 | `POST` | `/api/restart` | Restart Moombox. |
+
+`youtubeHelper` in `/api/status` says whether Moombox can
+[make YouTube's tokens and solve its signatures](../guide/youtube.md#when-tokens-or-signatures-fail):
+
+```json
+"youtubeHelper": {
+  "tokens": {
+    "failing": true,
+    "reason": "…",
+    "since": "2026-12-29T12:00:00Z",
+    "nextCheck": "2026-12-29T12:06:30Z"
+  },
+  "signatures": { "failing": false }
+}
+```
+
+`failing` is `true` while the dashboard shows the warning. Only then are the
+other three there: why it fails, since when, and when Moombox checks again.
 
 ### Configuration and channels
 
@@ -300,7 +318,7 @@ dashboard.
 | `disk_status` | `{free, total, usedPct, warnLevel}` | A disk-space reading |
 | `update_available` | Release info | A newer release is found |
 | `update_cleared` | `{tagName}` | The pending release was skipped or withdrawn |
-| `status_changed` | None (`null`) | Cookie authentication, a re-login flag, the BotGuard sidecar's health or the active cookie platforms (a Settings save) changed. Read `GET /api/status` again. |
+| `status_changed` | None (`null`) | Cookie authentication, a re-login flag, the YouTube helper's state or the active cookie platforms (a Settings save) changed. Read `GET /api/status` again. |
 | `pong` | — | Answer to `ping` |
 
 ## Related

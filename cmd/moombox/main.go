@@ -14,6 +14,7 @@ import (
 
 	isatty "github.com/mattn/go-isatty"
 	"github.com/vampiricwulf/Moombox/internal/config"
+	"github.com/vampiricwulf/Moombox/internal/jsworker"
 	"github.com/vampiricwulf/Moombox/internal/logger"
 	"github.com/vampiricwulf/Moombox/internal/notifications"
 	"github.com/vampiricwulf/Moombox/internal/tui"
@@ -117,12 +118,21 @@ const (
 )
 
 func main() {
-	// First, before anything writes: on Unix a stdout or stderr pipe whose
-	// reader went away (an ssh session without a pty that dropped, a
-	// `| tee` that exited) kills the process inside the write unless SIGPIPE
-	// is asked for. The launcher writes its crash-supervision and rollback
-	// notices to stderr and the child its banner to stdout, all without (or
-	// before) a Logger, which asks for itself (logger.SurviveBrokenPipes).
+	// The script worker is this same program, started by Moombox with an argument
+	// that no user needs. It comes before everything else because it must do none
+	// of it: a worker reads no flags and no settings, takes no lock, opens no file,
+	// and nothing but its messages goes to stdout.
+	if jsworker.Requested(os.Args) {
+		os.Exit(jsworker.Main(version, os.Args))
+	}
+
+	// From here on this is Moombox itself. Before it writes anything: on Unix a
+	// stdout or stderr pipe whose reader went away (an ssh session without a pty
+	// that dropped, a `| tee` that exited) kills the process inside the write
+	// unless SIGPIPE is asked for. The launcher writes its crash-supervision and
+	// rollback notices to stderr and the child its banner to stdout, all without
+	// (or before) a Logger, which asks for itself (logger.SurviveBrokenPipes). A
+	// worker does without: when nobody reads its messages, it may end.
 	logger.SurviveBrokenPipes()
 
 	configPath := flag.String("config", "", "Path to config file")
@@ -279,10 +289,11 @@ func run(configPath string, logLevelOverride string, useTUI bool) bool {
 	)
 
 	// The alerts a previous run sent and never closed, beside the database.
-	// Loaded ahead of every alerter's wiring — the channel and auth
-	// alerters in wireMonitorCallbacks, the sidecar's below it, the disk
-	// ticker and the cookie refresh further down — so each starts seeded and
-	// the first healthy observation sends the close.
+	// Loaded ahead of every alerter's wiring — the YouTube helper's in
+	// startYouTubeChecks, the channel and auth alerters in
+	// wireMonitorCallbacks, the disk ticker and the cookie refresh further
+	// down — so each starts seeded and the first healthy observation sends
+	// the close.
 	s.configStore.Read(func(c *config.MoomboxConfig) {
 		s.openAlerts = loadOpenAlerts(openAlertsPath(c.Paths.DatabasePath), log)
 		s.openAlerts.dropUnmonitored(c)
@@ -298,6 +309,11 @@ func run(configPath string, logLevelOverride string, useTUI bool) bool {
 	// RV-19), which it keeps apart from the backlog's.
 	restoreLatencyBackfillHold(s.openAlerts, dlWorker)
 
+	// The watch over YouTube tokens and signatures: ahead of the routes and
+	// the terminal, which show what it says, and of everything that asks the
+	// YouTube helper for something. See youtube_checks.go.
+	s.startYouTubeChecks()
+
 	// Register all routes. See routes_wiring.go.
 	importCleanup := s.wireRoutes()
 	defer importCleanup()
@@ -310,16 +326,6 @@ func run(configPath string, logLevelOverride string, useTUI bool) bool {
 	// Cookie-recovery, monitor callbacks, DB/log subscribers, connectivity
 	// wiring — see monitor_callbacks.go.
 	s.wireMonitorCallbacks()
-
-	// BotGuard sidecar liveness -> webhooks. The TUI's own subscriber
-	// (tui_wiring.go) draws the status bar; this one is the headless half,
-	// and it runs whether or not a TUI does.
-	unsubSidecarAlerts := s.wireSidecarAlerts()
-	defer unsubSidecarAlerts()
-
-	// BotGuard sidecar health -> open dashboards, which re-read /api/status.
-	unsubSidecarNudge := s.wireSidecarStatusNudge()
-	defer unsubSidecarNudge()
 
 	// =========================================================================
 	// Start services (consumers first)
@@ -467,6 +473,20 @@ func run(configPath string, logLevelOverride string, useTUI bool) bool {
 		}
 		upd.CleanupOldBinary()
 	}
+	// What else an older version has left on the disk goes at the same moment. It is there
+	// without an updater, too, as in Docker. On Windows the older version can still come
+	// back: the launcher rolls back a release that crashes in its first two minutes
+	// (postUpdateFailureWindow). So the stamp goes first (removeUnpackedNode): without it
+	// that version unpacks its files again, whatever a crash has left of them.
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Error("panic while deleting what an older version has left", "panic", r)
+			}
+		}()
+		userCacheDir, _ := os.UserCacheDir() // "" if the user has none
+		removeNodeLeftovers(userCacheDir, s.helper.players.InTempFolder(), log)
+	}()
 
 	// Initial disk space check (populate immediately so status bar has data).
 	var initialOutputDir string
@@ -646,7 +666,6 @@ func run(configPath string, logLevelOverride string, useTUI bool) bool {
 		var prevHeapMB float64
 		diskCheckCounter := 0
 		diskAlerter := newDiskAlerts(notifyMgr, log)
-		memGuard := newSidecarMemGuard(log)
 		// Before the boot reading below, so a disk alert a previous run left
 		// open is closed by the first reading that clears it.
 		diskAlerter.restoreFrom(s.openAlerts)
@@ -733,46 +752,14 @@ func run(configPath string, logLevelOverride string, useTUI bool) bool {
 					delta = fmt.Sprintf(" (%s%.1f)", sign, diff)
 				}
 				prevHeapMB = heapMB
-				// Build the base Go-runtime line.
-				line := fmt.Sprintf(
+				log.Debug(fmt.Sprintf(
 					"[Memory] Sys: %.1fMB, Heap: %.1f%s/%.1fMB, Stack: %.1fMB, GC: %d",
 					float64(m.Sys)/1048576,
 					heapMB, delta,
 					float64(m.HeapSys)/1048576,
 					float64(m.StackInuse)/1048576,
 					m.NumGC,
-				)
-
-				// Append sidecar memory if it's running and reachable. Brief
-				// 1s timeout — if the sidecar is hung or dead we don't want
-				// the every-2-minutes memory log to wedge on it. When the
-				// sidecar is configured but unreachable, append a marker so
-				// the log distinguishes "sidecar disabled" (no suffix) from
-				// "sidecar present but not responding" (suffix says so).
-				if s.bgSidecar != nil && s.bgSidecar.IsHealthy() {
-					sideCtx, sideCancel := context.WithTimeout(ctx, 1*time.Second)
-					sideStats, sideErr := s.bgSidecar.MemoryStats(sideCtx)
-					sideCancel()
-					if sideErr == nil {
-						line += fmt.Sprintf(
-							" | Sidecar: RSS %.1fMB (V8 Heap %.1f/%.1fMB)",
-							float64(sideStats.RSS)/1048576,
-							float64(sideStats.HeapUsed)/1048576,
-							float64(sideStats.HeapTotal)/1048576,
-						)
-						// Soft sidecar memory limit: V8 has no native soft
-						// cap, so the guard asks for a full GC once per
-						// episode over the threshold (again only on real
-						// growth), recycles an idle child that stays over
-						// it, and recycles one whose V8 heap nears the
-						// --max-old-space-size ceiling before it aborts.
-						s.guardSidecarMemory(ctx, memGuard, sideStats)
-					} else {
-						line += " | Sidecar: stats unavailable"
-					}
-				}
-
-				log.Debug(line)
+				))
 
 				// While downloader.keep_awake is on, the hold is checked against
 				// the jobs' statuses in both directions: taken when a capture or

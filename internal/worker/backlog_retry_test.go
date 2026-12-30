@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vampiricwulf/Moombox/internal/cipher"
 	"github.com/vampiricwulf/Moombox/internal/database"
 	"github.com/vampiricwulf/Moombox/internal/youtube"
 )
@@ -219,6 +221,26 @@ func TestBacklogRetryOnlyForTransientBacklogFailures(t *testing.T) {
 				t.Errorf("status = %s, want Error", row.Status)
 			}
 		})
+	}
+}
+
+// TestAnOutageOfTheHelperDoesNotEmptyTheBacklog: a video that only signed-in clients serve
+// has no copy that works without the answers of YouTube's player script. While no script
+// worker can be started, each such video fails within moments and frees its slot for the
+// next one. So it goes back to Queued, held for a while, as after a failed fetch.
+//
+// Mutant: processJob asks only for a full disk when a download has failed.
+func TestAnOutageOfTheHelperDoesNotEmptyTheBacklog(t *testing.T) {
+	w, db := testWorkerSetup(t)
+	w.orchestrator.solver = &challengeSolver{sigErr: fmt.Errorf("%w: the script worker cannot be started", cipher.ErrSolverUnavailable)}
+	w.processStreamFn = func(context.Context, *database.Job) (*StreamProcessResult, error) {
+		return &StreamProcessResult{ShouldDownload: true, IsVod: true, VideoInfo: tvChallengeInfo(true)}, nil
+	}
+	backlogRetryJob(t, db, "members_vod", 1, true)
+	w.processJob(context.Background(), "members_vod")
+	row, _ := db.GetJob("members_vod")
+	if held := w.scheduler.held("members_vod", time.Now()); row.Status != database.StatusQueued || !held {
+		t.Errorf("status = %s (%q), held = %t, want Queued and held", row.Status, row.Error, held)
 	}
 }
 

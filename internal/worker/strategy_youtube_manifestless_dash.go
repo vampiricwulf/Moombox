@@ -117,19 +117,18 @@ func partitionManifestlessFormats(formats []youtube.Format) (video, audio []Dash
 //  1. Filter videoInfo.Formats[] into video and audio adaptive entries.
 //  2. Use SelectBestDashStream to pick best video + audio per the user's
 //     quality preference (same selector DASH manifest path uses).
-//  3. Decrypt the n-param in each selected URL via the routed cipher solver
-//     (sidecar primary, goja fallback). parseFormatsWithCipher already does
-//     this during player-response parsing, but we re-route here so that any
-//     orchestrator-driven URL refresh on cipher rotation goes through the
-//     same path.
+//  3. Solve the signature and the n-param of each selected URL with solver
+//     (resolveManifestlessStream). Player-response parsing leaves both as they
+//     came, and an orchestrator-driven URL refresh on cipher rotation goes
+//     through the same path.
 //  4. Mint a GVS POT bound per yt-dlp's get_webpo_content_binding rule
-//     (gvsBinding, resolved at extraction and carried on videoInfo), via
-//     the cached /att/get minter — only for a stream whose format came
-//     from a client that requires the GVS token (youtube.GvsTokenRequired);
-//     a tv, visionos or android_vr stream rides bare. A stream
-//     whose token is mandatory and cannot be minted is never fetched bare:
-//     the selection re-runs over the token-free pool, or the setup fails
-//     with errMissingPot (manifestlessMissingPot; the mint block says how).
+//     (gvsBinding, resolved at extraction and carried on videoInfo), only for a
+//     stream whose format came from a client that requires the GVS token
+//     (youtube.GvsTokenRequired); a tv, visionos or android_vr stream rides
+//     bare. A stream whose token is mandatory and cannot be minted is never
+//     fetched bare: the selection re-runs over the token-free pool, or the
+//     setup fails with errMissingPot (manifestlessMissingPot; the mint block
+//     says how).
 //  5. Build engine.SegmentDownloader instances. The downloader's
 //     buildSegmentURL auto-detects query-style adaptive URLs and appends
 //     `&sq=N`, while applyPoTokenQuery appends `&pot=POT` per fetch. No
@@ -140,8 +139,8 @@ func DownloadManifestlessDash(
 	ctx context.Context,
 	job *JobContext,
 	videoInfo *youtube.VideoInfo,
-	routedSolver cipher.Solver,
-	cipherSolver *cipher.GojaResolver,
+	solver cipher.Solver,
+	players *cipher.Players,
 	potProvider *bgutils.PotProvider,
 	isOnline func() bool,
 ) (*DownloadResult, error) {
@@ -186,17 +185,15 @@ func DownloadManifestlessDash(
 		"audioItag", itagOf(audioStream),
 		"videoQuality", qualityOf(videoStream))
 
-	// Stage 3 of the cipher pipeline rework deferred sig+n decryption
-	// from parse-time to here: parseFormats leaves Format.URL raw (with
-	// EncryptedSig captured for sigCipher entries), and we resolve the
-	// chosen video + audio URLs right before constructing the segment
-	// downloader. Bound the re-selection to one fallback so a fully
-	// broken cipher state surfaces as a clean setup error rather than
-	// looping every itag.
+	// parseFormats leaves Format.URL raw (with EncryptedSig captured for
+	// sigCipher entries), and we resolve the chosen video + audio URLs right
+	// before constructing the segment downloader. Bound the re-selection to
+	// one fallback so a fully broken cipher state surfaces as a clean setup
+	// error rather than looping every itag.
 	excludedVideoItags := map[int]bool{}
 	excludedAudioItags := map[int]bool{}
 	if videoStream != nil {
-		resolved, retryStream, err := resolveManifestlessStream(ctx, videoInfo.Formats, videoStreams, videoStream, videoItag, job.Config.MaxVideoResolution, true, job.Job.QualityPreference, job.Config.Prefer60fps, job.Config.PreferHDR, routedSolver, cipherSolver, videoInfo.PlayerURL, excludedVideoItags, job.Logger)
+		resolved, retryStream, err := resolveManifestlessStream(ctx, videoInfo.Formats, videoStreams, videoStream, videoItag, job.Config.MaxVideoResolution, true, job.Job.QualityPreference, job.Config.Prefer60fps, job.Config.PreferHDR, solver, videoInfo.PlayerURL, excludedVideoItags, job.Logger)
 		if err != nil {
 			return nil, fmt.Errorf("manifestless DASH: resolve video URL: %w", err)
 		}
@@ -206,7 +203,7 @@ func DownloadManifestlessDash(
 		videoStream.BaseURL = resolved
 	}
 	if audioStream != nil {
-		resolved, retryStream, err := resolveManifestlessStream(ctx, videoInfo.Formats, audioStreams, audioStream, audioItag, 0, false, "", false, false, routedSolver, cipherSolver, videoInfo.PlayerURL, excludedAudioItags, job.Logger)
+		resolved, retryStream, err := resolveManifestlessStream(ctx, videoInfo.Formats, audioStreams, audioStream, audioItag, 0, false, "", false, false, solver, videoInfo.PlayerURL, excludedAudioItags, job.Logger)
 		if err != nil {
 			return nil, fmt.Errorf("manifestless DASH: resolve audio URL: %w", err)
 		}
@@ -218,8 +215,7 @@ func DownloadManifestlessDash(
 
 	// GVS PO token: bound per yt-dlp's get_webpo_content_binding rule,
 	// resolved once at extraction (withAttestation) and carried on
-	// videoInfo; minted via the cached /att/get minter (upstream provider
-	// parity). See strategy_youtube_dash.go's mint block for the full
+	// videoInfo. See strategy_youtube_dash.go's mint block for the full
 	// rationale and the 2026-08-16 activation note.
 	//
 	// Resolved ONCE here — not re-derived per mint — so every subsequent
@@ -294,11 +290,13 @@ func DownloadManifestlessDash(
 				"jobID", job.Job.ID, "binding", bindingKind, "err", err,
 				"videoSource", videoSource, "audioSource", audioSource)
 		default:
-			deg, degErr := manifestlessMissingPot(ctx, job, videoInfo, videoItag, audioItag, routedSolver, cipherSolver, bindingKind, err)
-			if degErr != nil && errors.Is(err, errGuessedGvsBinding) {
+			deg, degErr := manifestlessMissingPot(ctx, job, videoInfo, videoItag, audioItag, solver, bindingKind, err)
+			if degErr != nil && ctx.Err() == nil && errors.Is(err, errGuessedGvsBinding) {
 				// D12's last resort: a chosen stream — or a pinned rendition —
 				// has no token-free copy to record, so the first selection
-				// rides the token minted under the guessed binding.
+				// rides the token minted under the guessed binding. A degrade
+				// that failed as ctx ended says no such thing, and a token out
+				// of the cache would have the setup succeed after its end.
 				guessed, gErr := strategyGvsToken(ctx, potProvider, videoInfo, bindingValue, true)
 				if gErr == nil {
 					pot = guessed
@@ -311,7 +309,7 @@ func DownloadManifestlessDash(
 				// the mint's own failure, as any failed mint's does — a dropped
 				// pin falls to the token-free pick, and nothing left to record
 				// is the missing_pot failure a live capture falls to HLS on.
-				deg, degErr = manifestlessMissingPot(ctx, job, videoInfo, videoItag, audioItag, routedSolver, cipherSolver, bindingKind,
+				deg, degErr = manifestlessMissingPot(ctx, job, videoInfo, videoItag, audioItag, solver, bindingKind,
 					fmt.Errorf("no token could be minted under the guessed binding either: %w", gErr))
 			}
 			if degErr != nil {
@@ -407,6 +405,14 @@ func DownloadManifestlessDash(
 		// OnCipherFailure site. Both closures share this one local so
 		// neither can observe a later mutation of the videoStream pointer.
 		videoItagChosen := videoStream.Itag
+		result.VideoLink = holdLink(mediaLink{url: videoStream.BaseURL, since: madeAt(videoInfo),
+			player: solvedBy(formatByItag(videoInfo.Formats, videoItagChosen), videoInfo.PlayerURL), token: videoPot, tokenSince: linkNow()})
+		refusedVideo := func() bool {
+			return invalidate403Caches(job, result.VideoLink.refused(result.VideoDownloader), players, potProvider, "manifestless DASH video")
+		}
+		renewVideo := func() (string, string) {
+			return refreshGvsCredentials(ctx, job, videoInfo, videoItagChosen, solver, result.VideoLink, potProvider, bindingValue, "manifestless DASH video")
+		}
 		result.VideoDownloader = newSegmentDownloader(engine.DownloaderOptions{
 			BaseURL:             videoStream.BaseURL,
 			OutputFile:          result.VideoPath,
@@ -426,14 +432,13 @@ func DownloadManifestlessDash(
 			IsOnline:            isOnline,
 			Logger:              newScopedLogger(job.Logger, "jobID", job.Job.ID, "stream", "video"),
 			OnCredentialRefresh: func() (string, string) {
-				return refreshGvsCredentials(ctx, job, videoInfo, videoItagChosen, routedSolver, cipherSolver, potProvider, bindingValue, "manifestless DASH video")
+				refusedVideo()
+				return renewVideo()
 			},
 			// Renewed before its URL expires while the stream is live
 			// (liveURLRenewal, audit G48).
-			URLExpiry: liveURLRenewal(videoInfo),
-			OnProactiveRefresh: func() (string, string) {
-				return renewGvsCredentials(ctx, job, videoInfo, videoItagChosen, routedSolver, cipherSolver, potProvider, bindingValue, "manifestless DASH video (renewal before expiry)", false)
-			},
+			URLExpiry:          liveURLRenewal(videoInfo),
+			OnProactiveRefresh: renewVideo,
 			CheckStreamStatus: func(ctx context.Context) (bool, error) {
 				info, err := job.YT.ProbeVideoStatus(ctx, job.Job.VideoID)
 				return observeYouTubeStatusProbe(job, info, err)
@@ -442,13 +447,15 @@ func DownloadManifestlessDash(
 		// Same 403 invalidation chain as DASH-manifest path, plus a fresh-URL
 		// re-resolve so the engine can swap BaseURL mid-download (mirrors
 		// resolveFreshDashURL on the manifest path). The re-resolve runs the
-		// chosen itag's ORIGINAL raw format URL through the freshly
-		// invalidated solver — videoInfo.Formats keeps raw URLs; only the
-		// DashStreamInfo copy was mutated with the resolved one.
-		if videoInfo.PlayerURL != "" && (routedSolver != nil || cipherSolver != nil) {
+		// chosen itag's ORIGINAL raw format URL through the solver, which has
+		// heard of the refusal by then — videoInfo.Formats keeps raw URLs; only
+		// the DashStreamInfo copy was mutated with the resolved one.
+		if videoInfo.PlayerURL != "" && solver != nil {
 			result.VideoDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, formatByItag(videoInfo.Formats, videoItagChosen).SolverPlayerURL(videoInfo.PlayerURL), cipherSolver, potProvider, "manifestless DASH video")
-				fresh, err := resolveFormatURLByItag(ctx, videoInfo.Formats, videoItagChosen, routedSolver, cipherSolver, videoInfo.PlayerURL, job.Logger)
+				if !refusedVideo() || !result.VideoLink.fromSetup() {
+					return "" // solving the setup's URL again would bring back a link that was renewed
+				}
+				fresh, err := resolveFormatURLByItag(ctx, videoInfo.Formats, videoItagChosen, solver, videoInfo.PlayerURL)
 				if err != nil {
 					job.Logger.Warn("manifestless DASH video: fresh URL re-resolve failed", "jobID", job.Job.ID, "err", err)
 					return ""
@@ -477,6 +484,14 @@ func DownloadManifestlessDash(
 		// DownloaderOptions literal) so OnCredentialRefresh and the later
 		// OnCipherFailure share one immutable snapshot of the chosen itag.
 		audioItagChosen := audioStream.Itag
+		result.AudioLink = holdLink(mediaLink{url: audioStream.BaseURL, since: madeAt(videoInfo),
+			player: solvedBy(formatByItag(videoInfo.Formats, audioItagChosen), videoInfo.PlayerURL), token: audioPot, tokenSince: linkNow()})
+		refusedAudio := func() bool {
+			return invalidate403Caches(job, result.AudioLink.refused(result.AudioDownloader), players, potProvider, "manifestless DASH audio")
+		}
+		renewAudio := func() (string, string) {
+			return refreshGvsCredentials(ctx, job, videoInfo, audioItagChosen, solver, result.AudioLink, potProvider, bindingValue, "manifestless DASH audio")
+		}
 		result.AudioDownloader = newSegmentDownloader(engine.DownloaderOptions{
 			BaseURL:             audioStream.BaseURL,
 			OutputFile:          result.AudioPath,
@@ -496,23 +511,24 @@ func DownloadManifestlessDash(
 			IsOnline:            isOnline,
 			Logger:              newScopedLogger(job.Logger, "jobID", job.Job.ID, "stream", "audio"),
 			OnCredentialRefresh: func() (string, string) {
-				return refreshGvsCredentials(ctx, job, videoInfo, audioItagChosen, routedSolver, cipherSolver, potProvider, bindingValue, "manifestless DASH audio")
+				refusedAudio()
+				return renewAudio()
 			},
 			// Renewed before its URL expires while the stream is live
 			// (liveURLRenewal, audit G48).
-			URLExpiry: liveURLRenewal(videoInfo),
-			OnProactiveRefresh: func() (string, string) {
-				return renewGvsCredentials(ctx, job, videoInfo, audioItagChosen, routedSolver, cipherSolver, potProvider, bindingValue, "manifestless DASH audio (renewal before expiry)", false)
-			},
+			URLExpiry:          liveURLRenewal(videoInfo),
+			OnProactiveRefresh: renewAudio,
 			CheckStreamStatus: func(ctx context.Context) (bool, error) {
 				info, err := job.YT.ProbeVideoStatus(ctx, job.Job.VideoID)
 				return observeYouTubeStatusProbe(job, info, err)
 			},
 		})
-		if videoInfo.PlayerURL != "" && (routedSolver != nil || cipherSolver != nil) {
+		if videoInfo.PlayerURL != "" && solver != nil {
 			result.AudioDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, formatByItag(videoInfo.Formats, audioItagChosen).SolverPlayerURL(videoInfo.PlayerURL), cipherSolver, potProvider, "manifestless DASH audio")
-				fresh, err := resolveFormatURLByItag(ctx, videoInfo.Formats, audioItagChosen, routedSolver, cipherSolver, videoInfo.PlayerURL, job.Logger)
+				if !refusedAudio() || !result.AudioLink.fromSetup() {
+					return "" // solving the setup's URL again would bring back a link that was renewed
+				}
+				fresh, err := resolveFormatURLByItag(ctx, videoInfo.Formats, audioItagChosen, solver, videoInfo.PlayerURL)
 				if err != nil {
 					job.Logger.Warn("manifestless DASH audio: fresh URL re-resolve failed", "jobID", job.Job.ID, "err", err)
 					return ""
@@ -565,7 +581,7 @@ type manifestlessDegrade struct {
 // degrade dropped says so, as the whole-file path's pins do — save under a
 // guessed binding (mintErr wrapping errGuessedGvsBinding), where it is such
 // an error too, for the caller to record the pin under the guessed token.
-func manifestlessMissingPot(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, videoItag, audioItag int, routedSolver cipher.Solver, cipherSolver *cipher.GojaResolver, bindingKind string, mintErr error) (*manifestlessDegrade, error) {
+func manifestlessMissingPot(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, videoItag, audioItag int, solver cipher.Solver, bindingKind string, mintErr error) (*manifestlessDegrade, error) {
 	pool, dropped, swapped := withoutGvsRequiredFormats(videoInfo.Formats, videoInfo.IsPremium)
 	job.Logger.Warn("[POT] missing_pot: no GVS token — dropping web-family formats",
 		"jobID", job.Job.ID, "binding", bindingKind, "err", mintErr, "dropped", len(dropped), "swapped", swapped)
@@ -615,7 +631,7 @@ func manifestlessMissingPot(ctx context.Context, job *JobContext, videoInfo *you
 		warnUnhonouredPins(job, -1, nil, audioItag, audio)
 	}
 	if video != nil {
-		resolved, retry, err := resolveManifestlessStream(ctx, pool, videoStreams, video, videoItag, job.Config.MaxVideoResolution, true, job.Job.QualityPreference, job.Config.Prefer60fps, job.Config.PreferHDR, routedSolver, cipherSolver, videoInfo.PlayerURL, map[int]bool{}, job.Logger)
+		resolved, retry, err := resolveManifestlessStream(ctx, pool, videoStreams, video, videoItag, job.Config.MaxVideoResolution, true, job.Job.QualityPreference, job.Config.Prefer60fps, job.Config.PreferHDR, solver, videoInfo.PlayerURL, map[int]bool{}, job.Logger)
 		if err != nil {
 			return nil, fmt.Errorf("manifestless DASH: resolve video URL: %w", err)
 		}
@@ -625,7 +641,7 @@ func manifestlessMissingPot(ctx context.Context, job *JobContext, videoInfo *you
 		video.BaseURL = resolved
 	}
 	if audio != nil {
-		resolved, retry, err := resolveManifestlessStream(ctx, pool, audioStreams, audio, audioItag, 0, false, "", false, false, routedSolver, cipherSolver, videoInfo.PlayerURL, map[int]bool{}, job.Logger)
+		resolved, retry, err := resolveManifestlessStream(ctx, pool, audioStreams, audio, audioItag, 0, false, "", false, false, solver, videoInfo.PlayerURL, map[int]bool{}, job.Logger)
 		if err != nil {
 			return nil, fmt.Errorf("manifestless DASH: resolve audio URL: %w", err)
 		}

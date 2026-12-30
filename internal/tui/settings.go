@@ -65,23 +65,21 @@ type settingsSection struct {
 // Kept in step with RESTART_REQUIRED_FIELDS in web/public/modules/settings.js;
 // the two lists are pinned against each other by TestRestartRequiredListsAgree.
 var restartRequiredKeys = map[string]bool{
-	"port":                  true,
-	"network_access":        true,
-	"https_enabled":         true,
-	"tls_cert_path":         true,
-	"tls_key_path":          true,
-	"database_path":         true,
-	"log_file_path":         true,
-	"log_max_file_size":     true,
-	"log_max_files":         true,
-	"cookie_file":           true,
-	"refresh_interval":      true,
-	"auto_enabled":          true,
-	"browser_profile_dir":   true,
-	"probe_targets":         true,
-	"sidecar_hard_limit_mb": true,
-	"use_sidecar":           true,
-	"client_id":             true,
+	"port":                true,
+	"network_access":      true,
+	"https_enabled":       true,
+	"tls_cert_path":       true,
+	"tls_key_path":        true,
+	"database_path":       true,
+	"log_file_path":       true,
+	"log_max_file_size":   true,
+	"log_max_files":       true,
+	"cookie_file":         true,
+	"refresh_interval":    true,
+	"auto_enabled":        true,
+	"browser_profile_dir": true,
+	"probe_targets":       true,
+	"client_id":           true,
 }
 
 // resolutionPresets are the max_video_resolution values the arrow keys step
@@ -219,12 +217,6 @@ var sections = []settingsSection{
 		},
 	},
 	{
-		name: "BotGuard Sidecar",
-		fields: []fieldDef{
-			{"use_sidecar", "Enable sidecar", fieldToggle, nil, "Node + JSDOM + bgutils-js for real BotGuard PO tokens and signature solving (default: on; when off, no PO tokens are minted, as the in-process DOM stand-in is too incomplete for BotGuard, and signatures are solved in-process) (requires restart)", nil},
-		},
-	},
-	{
 		name: "Twitch",
 		fields: []fieldDef{
 			{"client_id", "Client-ID override", fieldText, nil, "Client-ID sent on every Twitch GQL and playlist request; empty = the built-in one (requires restart)", nil},
@@ -234,8 +226,6 @@ var sections = []settingsSection{
 		name: "Memory",
 		fields: []fieldDef{
 			{"go_soft_limit_mb", "Go soft limit (MB)", fieldNumber, nil, "soft cap; GC ramps up but no OOM (default: 256, 0 disables)", nil},
-			{"sidecar_soft_limit_mb", "Sidecar soft limit (MB)", fieldNumber, nil, "soft cap: one GC, then a restart when idle (default: 200, 0 disables)", nil},
-			{"sidecar_hard_limit_mb", "Sidecar hard limit (MB)", fieldNumber, nil, "V8 --max-old-space-size; OOMs on hit, must exceed soft (default: 512, 0 = V8 default) (requires restart)", nil},
 		},
 	},
 	{
@@ -791,16 +781,11 @@ func loadSettingsValues(v map[string]string, cfg *config.MoomboxConfig) {
 	// Updates
 	v["auto_check_updates"] = boolToDisplay(cfg.Updates.AutoCheckUpdates)
 
-	// BotGuard sidecar
-	v["use_sidecar"] = boolToDisplay(cfg.Bgutils.UseSidecar)
-
 	// Twitch
 	v["client_id"] = cfg.Twitch.ClientID
 
 	// Memory
 	v["go_soft_limit_mb"] = strconv.Itoa(cfg.Memory.GoSoftLimitMB)
-	v["sidecar_soft_limit_mb"] = strconv.Itoa(cfg.Memory.SidecarSoftLimitMB)
-	v["sidecar_hard_limit_mb"] = strconv.Itoa(cfg.Memory.SidecarHardLimitMB)
 }
 
 // settingsWrite is what one applyValues did to the live config.
@@ -1104,12 +1089,9 @@ func validateSettingsValues(v map[string]string, passwordHash string, checkBrows
 		{"maximum_timeout", "YouTube max timeout must be at least 30 seconds", 30, math.MaxInt},
 		{"disk_warn_percent", "Disk warning threshold must be 1-99", 1, 99},
 		{"disk_critical_percent", "Disk critical threshold must be 1-99", 1, 99},
-		// The memory limits: 0 means "no limit", so an emptied field (Atoi 0)
-		// switched the limit off and applied that at once. 65536 is the web
-		// route's cap.
+		// The memory limit: 0 means "no limit", so an emptied field (Atoi 0)
+		// would switch it off at once. 65536 is the web route's cap.
 		{"go_soft_limit_mb", "Go soft memory limit must be 0-65536 MB (0 = no limit)", 0, 65536},
-		{"sidecar_soft_limit_mb", "Sidecar soft memory limit must be 0-65536 MB (0 = no limit)", 0, 65536},
-		{"sidecar_hard_limit_mb", "Sidecar hard memory limit must be 0-65536 MB (0 = no limit)", 0, 65536},
 	} {
 		n, err := strconv.Atoi(v[c.key])
 		if err != nil || n < c.min || n > c.max {
@@ -1120,13 +1102,6 @@ func validateSettingsValues(v map[string]string, passwordHash string, checkBrows
 	critPct, _ := strconv.Atoi(v["disk_critical_percent"])
 	if critPct <= warnPct {
 		return p, "Disk critical threshold must exceed warning threshold"
-	}
-	// The same pair rule config.Validate applies (and Save refuses on), said
-	// as a field message instead of a raw "Save failed: invalid config".
-	sideSoft, _ := strconv.Atoi(v["sidecar_soft_limit_mb"])
-	sideHard, _ := strconv.Atoi(v["sidecar_hard_limit_mb"])
-	if sideSoft > 0 && sideHard > 0 && sideHard <= sideSoft {
-		return p, "Sidecar hard memory limit must exceed the soft limit"
 	}
 	// The FlexDuration-backed fields are FLOATS. Fractional days/minutes are
 	// valid config the Web UI and the config file both accept, and parsing
@@ -1387,10 +1362,6 @@ func writeSettingsField(c *config.MoomboxConfig, key string, v map[string]string
 	case "auto_check_updates":
 		c.Updates.AutoCheckUpdates = yes
 
-	// BotGuard sidecar
-	case "use_sidecar":
-		c.Bgutils.UseSidecar = yes
-
 	// Twitch
 	case "client_id":
 		c.Twitch.ClientID = strings.TrimSpace(val)
@@ -1398,10 +1369,6 @@ func writeSettingsField(c *config.MoomboxConfig, key string, v map[string]string
 	// Memory
 	case "go_soft_limit_mb":
 		c.Memory.GoSoftLimitMB = n
-	case "sidecar_soft_limit_mb":
-		c.Memory.SidecarSoftLimitMB = n
-	case "sidecar_hard_limit_mb":
-		c.Memory.SidecarHardLimitMB = n
 	default:
 		return false
 	}

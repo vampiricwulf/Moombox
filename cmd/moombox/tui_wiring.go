@@ -14,7 +14,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/vampiricwulf/Moombox/internal/bgutils/sidecar"
 	"github.com/vampiricwulf/Moombox/internal/childproc"
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/cookies"
@@ -27,6 +26,7 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/web"
 	"github.com/vampiricwulf/Moombox/internal/web/routes"
 	"github.com/vampiricwulf/Moombox/internal/worker"
+	"github.com/vampiricwulf/Moombox/internal/ythelper"
 )
 
 // trimFailureText is what the TUI shows for a Trim Video that failed — on the
@@ -1300,7 +1300,7 @@ func (s *runState) runTUI() {
 	unsubConnTUI := s.connMon.OnStateChange(func(online bool) {
 		app.Send(tui.ConnectivityMsg{Online: online})
 	})
-	// Then seed the state that already exists, as the sidecar chip below
+	// Then seed the state that already exists, as the helper warning below
 	// does. A boot with no network went offline inside initServices
 	// (connMon.Start probes synchronously), before any subscriber existed;
 	// OnStateChange replays nothing and the monitor fires nothing more until
@@ -1309,27 +1309,13 @@ func (s *runState) runTUI() {
 	// Read after subscribing, so a transition before the read is in the seed.
 	app.SetOffline(!s.connMon.IsOnline())
 
-	// Wire BotGuard sidecar liveness to the TUI (program.Send, like
-	// connectivity above).
-	//
-	// The snapshot that ALREADY exists is seeded into the model first, and not
-	// through the subscription's immediate callback: app.Send is a no-op until
-	// tui.Run stores the program a few lines below, and initServices has
-	// published this health long before now (on a failed first start, and
-	// again from the supervisor a moment later). Without the seed the dominant
-	// failure — a sidecar that cannot start at all — would draw nothing at
-	// all, because the only later publish is the Healthy:true of a restart
-	// that never comes. A process with the sidecar disabled published nothing,
-	// CurrentHealth reports !ok, and the bar stays quiet, which is right.
-	if h, ok := sidecar.CurrentHealth(); ok {
-		app.SetSidecarDown(!h.Healthy)
-	}
-	// Then the subscription for every later transition. Its immediate callback
-	// re-sends the snapshot just seeded; that Send is dropped, which is
-	// harmless — it carries the same value.
-	unsubSidecarTUI := sidecar.SubscribeHealth(func(h sidecar.Health) {
-		app.Send(tui.SidecarStatusMsg{Healthy: h.Healthy})
+	// The warning that YouTube tokens or signatures fail, in the same two
+	// steps: every change from here on, then what stands already, of which
+	// OnChange tells nothing.
+	unsubHelperTUI := s.youtubeChecks.watch.OnChange(func(st ythelper.Status) {
+		app.Send(tui.HelperWarningMsg{Warning: st.Warning()})
 	})
+	app.SetHelperWarning(s.youtubeChecks.watch.Status().Warning())
 
 	// Suppress stdout logging while TUI runs — BubbleTea owns the alternate
 	// screen, and raw log writes corrupt the display. The TUI log panel
@@ -1356,7 +1342,7 @@ func (s *runState) runTUI() {
 	unsubTUITrimsChanged()
 	unsubTUIJobsChange()
 	unsubConnTUI()
-	unsubSidecarTUI()
+	unsubHelperTUI()
 
 	// Report dropped messages (helps diagnose missed TUI updates). A dropped
 	// job event is no longer a silently stale row — each streak of drops was

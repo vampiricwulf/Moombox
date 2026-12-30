@@ -37,11 +37,11 @@ func TestFormatIsSolvedByItsOwnPlayer(t *testing.T) {
 		{299, "n=solved-by-abcdef12-tcl"},
 		{140, "n=solved-by-abcdef12"},
 	} {
-		byItag, err := resolveFormatURLByItag(context.Background(), formats, tc.itag, solver, nil, mainURL, nil)
+		byItag, err := resolveFormatURLByItag(context.Background(), formats, tc.itag, solver, mainURL)
 		if err != nil || !strings.HasSuffix(byItag, tc.want) {
 			t.Errorf("resolveFormatURLByItag(%d) = %q, %v; want %s", tc.itag, byItag, err, tc.want)
 		}
-		direct, err := resolveFormatURL(context.Background(), formatByItag(formats, tc.itag), solver, nil, mainURL, nil)
+		direct, err := resolveFormatURL(context.Background(), formatByItag(formats, tc.itag), solver, mainURL)
 		if err != nil || !strings.HasSuffix(direct, tc.want) {
 			t.Errorf("resolveFormatURL(%d) = %q, %v; want %s", tc.itag, direct, err, tc.want)
 		}

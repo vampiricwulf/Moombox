@@ -3,6 +3,9 @@ package worker
 import (
 	"testing"
 	"time"
+
+	"github.com/vampiricwulf/Moombox/internal/database"
+	"github.com/vampiricwulf/Moombox/internal/notifications/notificationtest"
 )
 
 // TestRateLimitHeldReadsTheBacklogHold pins the read the feed walk asks
@@ -37,5 +40,25 @@ func TestRateLimitHeldReadsTheBacklogHold(t *testing.T) {
 	s.rateMu.Unlock()
 	if s.RateLimitHeld(t0.Add(time.Hour + time.Minute)) {
 		t.Error("held by an instant whose hold the sweep cleared")
+	}
+}
+
+// TestYouTubeHeld: YouTube holds Moombox off while the rate-limit hold stands, and
+// while a captcha spell is open.
+//
+// Mutant: ask only one of the two.
+func TestYouTubeHeld(t *testing.T) {
+	w := &DownloadWorker{scheduler: &Scheduler{log: discardLogger{}}, captcha: newCaptchaAlert(notificationtest.New(), discardLogger{})}
+	if w.YouTubeHeld() {
+		t.Error("held before anything")
+	}
+	w.captcha.raise(&database.Job{ID: "c1", VideoID: "vid1"})
+	if !w.YouTubeHeld() {
+		t.Error("not held with a captcha")
+	}
+	w.captcha.clear()
+	w.scheduler.holdForRateLimit(time.Now(), time.Hour)
+	if !w.YouTubeHeld() {
+		t.Error("not held in the hour of a rate limit")
 	}
 }

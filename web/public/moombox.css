@@ -1546,11 +1546,12 @@ sl-progress-bar {
 }
 
 .status-warning {
-    cursor: pointer;
     font-size: 0.75rem;
     color: var(--text-danger);
 }
-.status-warning:hover { text-decoration: underline; }
+/* A warning without an action is no button (updateStatusBar, app.js). */
+.status-warning[data-action] { cursor: pointer; }
+.status-warning[data-action]:hover { text-decoration: underline; }
 
 #yt-indicator, #tw-indicator {
     font-weight: 700;

@@ -30,16 +30,9 @@ func (s *orderedSolver) N(ctx context.Context, playerID, encryptedN string) (str
 	return s.onN(ctx, playerID, encryptedN)
 }
 
-func (s *orderedSolver) Batch(ctx context.Context, playerID string, sigs, ns []string) (map[string]string, map[string]string, error) {
-	return nil, nil, errors.New("orderedSolver: Batch not implemented")
-}
-
-// fakePotProvider is a minimal gvsTokenMinter double — it does NOT satisfy
-// *bgutils.PotProvider, so refreshGvsCredentials's asPotProvider() helper
-// resolves it to nil (nothing to invalidate) and minterUsable() reports it
-// usable for the mint step. That split is exactly what makes it useful
-// here: the test can pin the mint call's arguments without pulling in a
-// real BotGuard sidecar.
+// fakePotProvider is a minimal gvsTokenMinter double: the test can pin the
+// mint call's arguments without pulling in a provider. What is reported about a
+// refused link is refused_link_test.go's subject, on a real one.
 type fakePotProvider struct {
 	generate func(ctx context.Context, binding string, bypassCache bool) (string, error)
 }
@@ -47,6 +40,8 @@ type fakePotProvider struct {
 func (f *fakePotProvider) GeneratePoTokenString(ctx context.Context, binding string, bypassCache bool) (string, error) {
 	return f.generate(ctx, binding, bypassCache)
 }
+
+func (f *fakePotProvider) LinkRefused(string, time.Time, time.Time) {}
 
 // TestRefreshGvsCredentialsBypassesTokenCache pins the property that makes
 // recovery work at all: the re-mint must bypass the session cache. The token
@@ -91,7 +86,7 @@ func TestRefreshGvsCredentialsBypassesTokenCache(t *testing.T) {
 	// refreshGvsCredentials runs internally.
 	binding, _ := gvsBinding(job, videoInfo)
 
-	_, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, nil, nil, fake, binding, "test")
+	_, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, nil, &linkHolder{}, fake, binding, "test")
 
 	if token != "fresh-token" {
 		t.Errorf("token = %q, want fresh-token", token)
@@ -121,8 +116,8 @@ func TestRefreshGvsCredentialsBypassesTokenCache(t *testing.T) {
 // refreshGvsCredentials twice with one caller-supplied binding — standing
 // in for the video downloader's refresh, then the audio downloader's,
 // firing seconds later on its own cooldown — and asserts both mints
-// observed the identical binding, even though the first call's
-// invalidate403Caches has by then cleared the underlying visitor data.
+// observed the identical binding, even though the recovery's
+// invalidate403Caches has cleared the underlying visitor data in between.
 func TestRefreshGvsCredentialsBindingStableAcrossRefreshes(t *testing.T) {
 	var gotBindings []string
 	fake := &fakePotProvider{
@@ -150,14 +145,15 @@ func TestRefreshGvsCredentialsBindingStableAcrossRefreshes(t *testing.T) {
 		t.Fatalf("test setup: binding = %q, want vd-123", binding)
 	}
 
-	if _, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, nil, nil, fake, binding, "video"); token != "fresh-token" {
+	if _, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, nil, &linkHolder{}, fake, binding, "video"); token != "fresh-token" {
 		t.Fatalf("first (video) refresh: token = %q, want fresh-token", token)
 	}
+	invalidate403Caches(job, mediaLink{since: time.Now()}, nil, fake, "audio")
 	if got := ytSvc.GetVisitorData(); got != "" {
-		t.Fatalf("test setup: expected the first refresh's invalidate403Caches to have cleared visitor data, got %q", got)
+		t.Fatalf("test setup: expected invalidate403Caches to have cleared visitor data, got %q", got)
 	}
 
-	if _, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, nil, nil, fake, binding, "audio"); token != "fresh-token" {
+	if _, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, nil, &linkHolder{}, fake, binding, "audio"); token != "fresh-token" {
 		t.Fatalf("second (audio) refresh: token = %q, want fresh-token", token)
 	}
 
@@ -192,10 +188,10 @@ func TestRefreshGvsCredentialsDegradesWithoutAToken(t *testing.T) {
 		{"untyped nil provider skips the mint", nil},
 		// The typed-nil interface case: a genuinely nil *bgutils.PotProvider
 		// passed as the gvsTokenMinter parameter must not panic when
-		// refreshGvsCredentials calls minterUsable/asPotProvider on it —
-		// boxing a nil concrete pointer into an interface produces a non-nil
-		// interface value, which is exactly the footgun
-		// asPotProvider/minterUsable exist to guard against.
+		// refreshGvsCredentials calls minterUsable on it — boxing a nil
+		// concrete pointer into an interface produces a non-nil interface
+		// value, which is exactly the footgun minterUsable exists to guard
+		// against.
 		{"typed-nil *bgutils.PotProvider skips the mint", (*bgutils.PotProvider)(nil)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -210,15 +206,14 @@ func TestRefreshGvsCredentialsDegradesWithoutAToken(t *testing.T) {
 				Formats: []youtube.Format{{Itag: 140, URL: "https://example.invalid/videoplayback?id=1", Source: "web_creator"}},
 			}
 
-			baseURL, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, nil, nil, tc.provider, "vd-123", "test")
+			baseURL, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, nil, &linkHolder{}, tc.provider, "vd-123", "test")
 			if token != "" {
 				t.Errorf("token = %q, want empty", token)
 			}
-			// No cipher solver is wired (routedSolver and cipherSolver both
-			// nil), so the URL half is also expected to come back empty here —
-			// this asserts the degrade path never panics and never fabricates
-			// a value, not that URL resolution specifically failed for this
-			// reason.
+			// No cipher solver is wired, so the URL half is also expected to
+			// come back empty here — this asserts the degrade path never
+			// panics and never fabricates a value, not that URL resolution
+			// specifically failed for this reason.
 			if baseURL != "" {
 				t.Errorf("baseURL = %q, want empty (no cipher solver wired)", baseURL)
 			}
@@ -255,16 +250,15 @@ func TestCredentialRefreshTimeoutFor(t *testing.T) {
 }
 
 // TestRefreshGvsCredentialsSkipsURLHalfWithoutSolver pins the gating fix:
-// with no cipher solver wired, resolveFormatURLByItag can only fail
-// (RoutedResolveURL requires a solver even for solver-less passthrough), so
-// refreshGvsCredentials must skip the whole URL half — including the
-// player-response re-fetch that exists solely to feed it — rather than
-// attempting and warning about work that cannot succeed on every single
-// refresh. The re-fetch is counted (refreshVideoInfo): with the gate gone it
-// runs once. This used to be a two-second bound on the call, from when the
-// re-fetch would have gone to the network; it no longer reaches one, so the
-// bound passed with the gate removed, and failed a correct run that was
-// descheduled for two seconds.
+// with no cipher solver wired, resolveFormatURLByItag fails for every URL that
+// carries a signature or an n, so refreshGvsCredentials must skip the whole
+// URL half — including the player-response re-fetch that exists solely to
+// feed it — rather than attempting and warning about work that cannot succeed
+// on every single refresh. The re-fetch is counted (refreshVideoInfo): with
+// the gate gone it runs once. This used to be a two-second bound on the call,
+// from when the re-fetch would have gone to the network; it no longer reaches
+// one, so the bound passed with the gate removed, and failed a correct run
+// that was descheduled for two seconds.
 //
 // Mutant: the URL half's solver gate dropped (the re-fetch runs).
 func TestRefreshGvsCredentialsSkipsURLHalfWithoutSolver(t *testing.T) {
@@ -294,7 +288,7 @@ func TestRefreshGvsCredentialsSkipsURLHalfWithoutSolver(t *testing.T) {
 	}
 	t.Cleanup(func() { refreshVideoInfo = orig })
 
-	baseURL, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, nil, nil, fake, "vd-123", "test")
+	baseURL, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, nil, &linkHolder{}, fake, "vd-123", "test")
 
 	if n := refetches.Load(); n != 0 {
 		t.Errorf("the player response was re-fetched %d times — the URL half must be skipped without a solver, not attempted", n)
@@ -349,7 +343,7 @@ func TestRefreshGvsCredentialsSkipsWholeFileFormat(t *testing.T) {
 		},
 	}
 
-	baseURL, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, routedSolver, nil, fake, "vd-123", "test")
+	baseURL, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, routedSolver, &linkHolder{}, fake, "vd-123", "test")
 
 	if baseURL != "" {
 		t.Errorf("baseURL = %q, want empty — itag 140 now carries ContentLength (whole-file), never &sq-addressable", baseURL)
@@ -417,7 +411,7 @@ func TestRefreshGvsCredentialsMintsBeforeSlowURLFetch(t *testing.T) {
 		Formats:   []youtube.Format{{Itag: 140, URL: "https://example.invalid/videoplayback?id=1&n=abc123", Source: "web_creator"}},
 	}
 
-	_, token := refreshGvsCredentials(outer, job, videoInfo, 140, slowSolver, nil, fake, "vd-123", "test")
+	_, token := refreshGvsCredentials(outer, job, videoInfo, 140, slowSolver, &linkHolder{}, fake, "vd-123", "test")
 
 	if token != "fresh-token" {
 		t.Fatalf("token = %q, want fresh-token — the mint must succeed despite the slow URL half that runs after it", token)
@@ -471,7 +465,7 @@ func TestRefreshGvsCredentialsSkipsTokenFreeStream(t *testing.T) {
 				Formats: []youtube.Format{{Itag: 140, URL: "https://example.invalid/videoplayback?id=1", Source: tc.source}},
 			}
 
-			_, token := refreshGvsCredentials(context.Background(), job, videoInfo, tc.itag, nil, nil, fake, "vd-123", "manifestless DASH audio")
+			_, token := refreshGvsCredentials(context.Background(), job, videoInfo, tc.itag, nil, &linkHolder{}, fake, "vd-123", "manifestless DASH audio")
 
 			if minted != 0 || token != "" {
 				t.Errorf("re-mint ran %d times and returned %q, want no mint and no token for a %s stream", minted, token, tc.name)
@@ -568,7 +562,7 @@ func TestRefreshGvsCredentialsKeepsURLOnTokenClassChange(t *testing.T) {
 				Formats:   []youtube.Format{{Itag: 140, URL: "https://setup.invalid/videoplayback?id=1&n=abc123", Source: tc.setup}},
 			}
 
-			baseURL, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, nil, fake, "vd-123", "test")
+			baseURL, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, &linkHolder{}, fake, "vd-123", "test")
 
 			// The token half is decided by the setup source alone, exactly as
 			// before the guard.

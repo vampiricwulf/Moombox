@@ -402,8 +402,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.settings.SetFailingChannels(msg.Failing)
 		return a, nil
 
-	case SidecarStatusMsg:
-		a.statusBar.sidecarDown = !msg.Healthy
+	case HelperWarningMsg:
+		a.SetHelperWarning(msg.Warning)
 		return a, nil
 
 	case UpdateStatusMsg:

@@ -12,8 +12,46 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/notifications/notificationtest"
 )
 
+// fakeTimer is the injected clock. It records the delay it was asked for and
+// fires only when the test says so, which is what makes a window of minutes
+// testable without waiting it out: the assertion is that nothing fired, and
+// the delay the alerter ASKED for is asserted separately.
+type fakeTimer struct {
+	d       time.Duration
+	f       func()
+	stopped bool
+}
+
+func (t *fakeTimer) Stop() bool {
+	was := t.stopped
+	t.stopped = true
+	return !was
+}
+
+func (t *fakeTimer) fire() {
+	if !t.stopped {
+		t.f()
+	}
+}
+
+type fakeClock struct{ timers []*fakeTimer }
+
+func (c *fakeClock) after(d time.Duration, f func()) stoppableTimer {
+	t := &fakeTimer{d: d, f: f}
+	c.timers = append(c.timers, t)
+	return t
+}
+
+func (c *fakeClock) last(t *testing.T) *fakeTimer {
+	t.Helper()
+	if len(c.timers) == 0 {
+		t.Fatal("no timer was scheduled — the alerter fired (or did nothing) instead of debouncing")
+	}
+	return c.timers[len(c.timers)-1]
+}
+
 // outageHarness drives an outageAlerts with a clock the test sets and the
-// sidecar tests' fakeClock for the coalescing window, so "the link stayed up
+// fakeClock for the coalescing window, so "the link stayed up
 // for two minutes" is one fire() rather than two minutes.
 type outageHarness struct {
 	a   *outageAlerts

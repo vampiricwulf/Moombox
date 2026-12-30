@@ -116,8 +116,8 @@ func TestDockerSeedLoadsAsDocumented(t *testing.T) {
 	}
 	// The sections seeded empty keep the built-in defaults.
 	d := Defaults()
-	if !reflect.DeepEqual(cfg.Memory, d.Memory) || !reflect.DeepEqual(cfg.Bgutils, d.Bgutils) || !reflect.DeepEqual(cfg.Connectivity, d.Connectivity) {
-		t.Errorf("memory/bgutils/connectivity = %+v / %+v / %+v, want the defaults", cfg.Memory, cfg.Bgutils, cfg.Connectivity)
+	if !reflect.DeepEqual(cfg.Memory, d.Memory) || !reflect.DeepEqual(cfg.Connectivity, d.Connectivity) {
+		t.Errorf("memory/connectivity = %+v / %+v, want the defaults", cfg.Memory, cfg.Connectivity)
 	}
 }
 

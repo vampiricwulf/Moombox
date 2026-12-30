@@ -19,10 +19,10 @@ import (
 // two writers: the launcher, which writes its crash-supervision and rollback
 // notices to stderr and never builds a Logger — so a launcher whose ssh
 // session had dropped died at its next notice instead of respawning the
-// child — and the child's banner, printed before its Logger exists. So
-// main's first act is logger.SurviveBrokenPipes. The cheapest path through
-// main that writes is -version=true; run without _MOOMBOX_CHILD, the way the
-// launcher starts.
+// child — and the child's banner, printed before its Logger exists. So main
+// calls logger.SurviveBrokenPipes before either of them starts. The cheapest
+// path through main that writes after that is -version=true; run without
+// _MOOMBOX_CHILD, the way the launcher starts.
 //
 // Mutant: drop the call from main — the child dies of SIGPIPE at the version
 // line.

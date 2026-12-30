@@ -6,15 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/bgutils"
-	"github.com/vampiricwulf/Moombox/internal/bgutils/sidecar"
 	"github.com/vampiricwulf/Moombox/internal/cipher"
 	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/connectivity"
@@ -855,173 +852,37 @@ func (s *runState) initServices(logLevelOverride string) error {
 	s.twService = twService
 
 	// =========================================================================
-	// 7. PO Token provider
+	// 7 and 8. YouTube helper: PO tokens, signatures and n
 	// =========================================================================
-	// The interpreter-hash disk cache that previously lived in BgConfig
-	// was removed (test.41) -- it sent cached hashes back to YouTube but
-	// didn't actually cache the interpreter SCRIPT, so YouTube responded
-	// with BAD_CONFIG. Phase 1 of the sidecar arc deleted the dead code
-	// outright; the goja-fallback path now always fetches a fresh
-	// interpreter, and the sidecar path runs entirely inside Node.
-	potProvider := bgutils.NewPotProvider(&bgutils.BgConfig{}, log)
-	s.potProvider = potProvider
-
-	// =========================================================================
-	// 7b. BotGuard sidecar (Node + JSDOM + bgutils-js subprocess)
-	// =========================================================================
-	// The sidecar produces real PO tokens, which the goja-only path can't:
-	// BotGuard's program aborts under goja's incomplete DOM stand-in and
-	// answers with the websafe fallback only, which webpo_client rejects as
-	// a token (see "Why a Sidecar" in docs/spec/platform-services.md). On a
-	// failure we log a warning; a configured sidecar that is down is not
-	// replaced by the goja path, so PO-token-gated formats wait for the
-	// supervisor below to bring the sidecar back. Downloads that need no PO
-	// token keep working, and signatures go to a learned sig spec and then
-	// to goja's port of ejs, asked last.
-	//
-	// First launch extracts the embedded payload (roughly 115-150 MB,
-	// depending on platform) to %LOCALAPPDATA%/Moombox/sidecar
-	// (one-time, ~3-5s); subsequent
-	// launches reuse the cached extraction (sub-second).
-	//
-	// Set [bgutils] use_sidecar = false in config.toml to disable.
-	//
-	// The sidecar is SUPERVISED. Started once and never restarted, a crashed
-	// or OOM-aborted child latched unhealthy for the rest of a 24/7 run,
-	// taking every signature-ciphered format (bar the learned sig specs) and every
-	// real PO token with it.
-	var bgSupervisor *sidecar.Supervisor
-	if cfg.Bgutils.UseSidecar {
-		// `sup` is assigned BEFORE Start, and Start is what creates the
-		// readPump goroutine that fires OnUnhealthy — so the closure below
-		// never reads a nil pointer and never races the write (goroutine
-		// creation is the happens-before edge).
-		var sup *sidecar.Supervisor
-		bgSidecar := sidecar.New(sidecar.Config{
-			Logger:        log,
-			V8HardLimitMB: cfg.Memory.SidecarHardLimitMB,
-			// ExposeGC is required for the TriggerGC call the memory guard
-			// (sidecar_memory.go) makes when the soft sidecar limit is
-			// crossed, once per episode. Always on when the sidecar
-			// is enabled — the cost is a function global no caller invokes
-			// unless we ask for it.
-			ExposeGC:    true,
-			OnUnhealthy: func(reason string) { sup.Notify(reason) },
-		})
-		sup = sidecar.NewSupervisor(sidecar.SupervisorConfig{
-			Restart:      bgSidecar.Restart,
-			BeginRecycle: bgSidecar.BeginRecycle,
-			Logger:       log,
-		})
-		bgSupervisor = sup
-		s.bgSupervisor = sup
-		s.bgSidecarHardMB = cfg.Memory.SidecarHardLimitMB
-		// Stored UNCONDITIONALLY, unlike before: the supervisor can bring the
-		// child up minutes after a failed first start, and shutdown.go's Stop
-		// must reach whatever is running by then. Stop on a never-started
-		// handle is a no-op, and main.go's memory log already gates on
-		// IsHealthy().
-		s.bgSidecar = bgSidecar
-		// Attached before the first start, for the same reason: it is what
-		// puts PotProvider in sidecar mode, where a mint during an outage
-		// fails at once instead of running the in-process BotGuard pass that
-		// mints nothing — and a failed first start is an outage like any
-		// other.
-		potProvider.SetSidecar(bgSidecar)
-
-		sCtx, sCancel := context.WithTimeout(s.ctx, 60*time.Second)
-		startErr := bgSidecar.Start(sCtx)
-		sCancel()
-		if startErr != nil {
-			log.Warn("BotGuard sidecar failed to start; no PO tokens will be minted until the supervisor gets it up (signatures and n are still solved, by the learned sig specs and the in-process goja solver)",
-				slog.String("error", startErr.Error()))
-			sidecar.PublishHealth(sidecar.Health{Healthy: false, Reason: startErr.Error(), Since: time.Now()})
-			// A first start that never succeeded cannot reach markUnhealthy
-			// (the CAS needs healthy==true), so the supervisor is told by
-			// hand. Same outcome for the operator either way: no PO tokens
-			// until a child comes up; signatures are still solved, from the
-			// learned sig specs and goja last, and n by goja.
-			sup.Notify("initial start failed: " + startErr.Error())
-		} else {
-			sidecar.PublishHealth(sidecar.Health{Healthy: true, Since: time.Now()})
-			log.Info("BotGuard sidecar ready", slog.String("cacheDir", bgSidecar.CacheDir()))
-		}
-	} else {
-		log.Warn("BotGuard sidecar disabled in config; no PO tokens will be minted, and signatures are left to the in-process goja solver")
-	}
-
-	// =========================================================================
-	// 8. Cipher solver
-	// =========================================================================
-	// gojaSolver is the in-process sig and n solver, a Go port of ejs run on
-	// goja (owner ruling RV-12), asked last.
-	// sidecarSolver routes sig + n to the BotGuard sidecar via ejs; it's
-	// only constructed when the sidecar is healthy. compositeSolver
-	// applies the routing policy and is the one place that decides it (sig:
-	// sidecar, then the sig specs, then goja; n: sidecar, then goja; owner
-	// rulings RV-11 and RV-12). PlayerAPI continues to take *GojaResolver directly
-	// so its existing GetSolvers/GetSts call sites work unchanged; the
-	// composite is constructed for downstream callers that take the
-	// cipher.Solver interface (currently a placeholder until those
-	// call sites migrate).
-	//
-	// Failure to init the goja resolver is fatal: NewGojaResolver only errors
-	// on os.MkdirAll of %TEMP%/yt-cipher, and without cipher solving
-	// most YouTube format URLs (sig + n-param ciphered) cannot be
-	// decrypted.
-	cacheDir := filepath.Join(os.TempDir(), "yt-cipher")
-	gojaSolver, err := cipher.NewGojaResolver(cacheDir, log)
+	// Building it does no work: the script worker is started by the first request
+	// that needs it.
+	helper, err := newYouTubeHelper(cipher.CompiledDir(), log)
 	if err != nil {
-		return fmt.Errorf("init goja cipher solver (cacheDir=%q): %w", cacheDir, err)
+		return fmt.Errorf("init YouTube helper: %w", err)
 	}
+	s.helper = helper
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Error("panic while deleting old YouTube players", slog.Any("panic", r))
+			}
+		}()
+		helper.sweep(s.ctx)
+	}()
 
-	var sidecarCipher cipher.Solver
-	if s.bgSidecar != nil && s.bgSidecar.IsHealthy() {
-		sidecarCipher = cipher.NewSidecarSolver(s.bgSidecar, gojaSolver)
-	}
-	cipherSolver := cipher.NewCompositeSolver(sidecarCipher, gojaSolver)
-
-	// Wire the goja resolver for GetSts (signature timestamp lookup). The
-	// composite Solver does sig/n decryption on the worker side
-	// (RoutedCipherSolver below): sig and n flow through the sidecar's V8 ejs,
-	// and fall back to goja, last, if the sidecar cannot answer.
-	ytService.PlayerAPI.SetCipherSolver(gojaSolver)
-	// While the sidecar is disabled or down the goja port of ejs (and the
-	// learned sig specs) still solve the challenges, so the ranking stays
-	// the healthy one (owner ruling RV-16). Only when no solver can answer
-	// the player — the sidecar down and goja refusing that player — does an
-	// extraction rank the JS-less client (visionos) first, as yt-dlp asks
-	// _DEFAULT_JSLESS_CLIENTS with no JS runtime (audit G10, owner decision
-	// 4). The composite's one predicate answers it.
-	ytService.PlayerAPI.SetJSChallengeSolvable(cipherSolver.ChallengesSolvable)
-
+	potProvider := bgutils.NewPotProvider(helper.maker, log)
+	s.potProvider = potProvider
 	// Wire PO token provider into Innertube player requests (audit youtube.md C1).
 	ytService.PlayerAPI.SetPotProvider(potProvider)
 
-	// Re-wire both consumers every time the supervisor brings the child back.
-	// PotProvider holds the same handle, so SetSidecar is idempotent there —
-	// but it is also what installs it after a FAILED first start. The cipher
-	// sidecar solver is REBUILT rather than reused: its per-player "already
-	// sent" map describes the memory of the child that just died.
-	if bgSupervisor != nil {
-		bgSup := bgSupervisor
-		sc := s.bgSidecar
-		bgSup.SetOnUp(func() {
-			potProvider.SetSidecar(sc)
-			cipherSolver.SetSidecar(cipher.NewSidecarSolver(sc, gojaSolver))
-		})
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					log.Error("BotGuard sidecar supervisor panic", slog.Any("panic", r))
-				}
-			}()
-			// Returns on s.ctx cancellation. A Restart already in flight at
-			// shutdown is harmless: the child is pinned to the parent (Job
-			// Object on Windows, PR_SET_PDEATHSIG on Linux) and dies with us.
-			bgSup.Run(s.ctx)
-		}()
-	}
+	// The PlayerAPI reads the signature timestamp out of the player's file and
+	// solves nothing: sig and n are the download worker's (Solver below).
+	ytService.PlayerAPI.SetPlayers(helper.players)
+	// Only when nobody can answer the player's challenges does an extraction
+	// rank the JS-less client (visionos) first, as yt-dlp asks
+	// _DEFAULT_JSLESS_CLIENTS with no JS runtime (audit G10, owner decision 4;
+	// ruling RV-16).
+	ytService.PlayerAPI.SetJSChallengeSolvable(helper.solver.ChallengesSolvable)
 
 	// =========================================================================
 	// 9. Notification manager
@@ -1084,13 +945,13 @@ func (s *runState) initServices(logLevelOverride string) error {
 	// 11. Download worker
 	// =========================================================================
 	dlWorker := worker.NewDownloadWorker(db, ytService, cfg, log, &worker.DownloadWorkerDeps{
-		CipherSolver:       gojaSolver,
-		RoutedCipherSolver: cipherSolver,
-		PotProvider:        potProvider,
-		TwitchService:      twService,
-		Notifier:           notifyMgr,
-		Conn:               s.connMon,
-		TrimService:        trimSvc,
+		Solver:        helper.solver,
+		Players:       helper.players,
+		PotProvider:   potProvider,
+		TwitchService: twService,
+		Notifier:      notifyMgr,
+		Conn:          s.connMon,
+		TrimService:   trimSvc,
 	})
 	s.dlWorker = dlWorker
 

@@ -2,9 +2,7 @@
 
 Moombox is a single executable. There is no installer: you download one file,
 put it in a folder of its own, make sure FFmpeg is available, and run it. The
-web dashboard, the BotGuard helper (a small embedded Node.js runtime used to
-mint YouTube proof-of-origin tokens and solve player signatures) and everything
-else ship inside that one binary.
+web dashboard and everything else ship inside that one binary.
 
 If you would rather run it in a container, skip to [Docker](docker.md).
 
@@ -13,8 +11,8 @@ If you would rather run it in a container, skip to [Docker](docker.md).
 | Platform | Release asset | Notes |
 |---|---|---|
 | Windows x64 | `Moombox.exe` | Windows-only extras: one-click FFmpeg install through Chocolatey or winget, reading cookies from Chromium-family browsers through DPAPI. |
-| Linux x64 | `moombox-linux-amd64` | glibc-based distributions (Debian, Ubuntu, Fedora, Arch, …). |
-| Linux arm64 | `moombox-linux-arm64` | 64-bit ARM, for example a Raspberry Pi 4/5 running a 64-bit OS. 32-bit ARM is not supported. |
+| Linux x64 | `moombox-linux-amd64` | Statically linked, so it does not depend on the distribution's C library. |
+| Linux arm64 | `moombox-linux-arm64` | 64-bit ARM, for example a Raspberry Pi 4/5 running a 64-bit OS. Statically linked too. 32-bit ARM is not supported. |
 
 Every release on the [GitHub releases page](https://github.com/vampiricwulf/Moombox/releases/latest)
 carries eight assets: the three binaries, a `.sig` signature file for each,
@@ -22,14 +20,6 @@ and a signed release manifest (`moombox-manifest.json` and
 `moombox-manifest.json.sig`). You only need the binary for your platform; the
 other files are what the built-in updater uses to check a download before it
 installs it (see [Updating](updating.md)).
-
-!!! note "Linux: glibc is required for the BotGuard helper"
-    The Moombox binary itself is statically linked, but the Node.js runtime it
-    unpacks for the BotGuard helper is the official nodejs.org Linux build,
-    which needs glibc. On a musl-based system such as Alpine the helper cannot
-    start, so no proof-of-origin tokens are minted and current YouTube players
-    cannot be deciphered. Use a glibc distribution, or the Docker image (which
-    is Debian-based).
 
 ## Requirements
 
@@ -182,8 +172,11 @@ executable.
 
 Two locations are outside that folder:
 
-- The BotGuard helper's runtime is unpacked once into your user cache folder: `%LOCALAPPDATA%\Moombox\sidecar` on Windows,
-  `~/.cache/Moombox/sidecar` on Linux (or under `$XDG_CACHE_HOME`).
+- YouTube player scripts that Moombox has prepared are kept in your user cache
+  folder: `%LOCALAPPDATA%\Moombox\players` on Windows,
+  `~/.cache/Moombox/players` on Linux (or under `$XDG_CACHE_HOME`). They take
+  about 10 MB for each player version, so some tens of MB, and those unused for
+  7 days are deleted.
 - The single-instance lock lives in `%LOCALAPPDATA%\moombox` on Windows and
   `~/.local/share/moombox` on Linux. See
   [One instance per user](../reference/cli.md#one-instance-per-user).
@@ -218,6 +211,9 @@ TimeoutStopSec=60
 # Stop only Moombox itself, which stops its FFmpeg and helper processes in
 # order; anything still running after TimeoutStopSec is killed.
 KillMode=mixed
+# If the kernel runs out of memory and kills one of the helper processes,
+# keep Moombox running. By default systemd would stop the whole service.
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target
@@ -235,7 +231,7 @@ Things to know:
   set [`network.port`](../configuration/network.md#networkport) to 1024 or
   above before you start the service.
 - The service user needs a writable home directory: the single-instance lock
-  (`~/.local/share/moombox`) and the BotGuard helper's runtime
+  (`~/.local/share/moombox`) and the prepared YouTube players
   (`~/.cache/Moombox`) live there. Create the account with one
   (`useradd -m moombox`), or add `Environment=HOME=/srv/moombox` under
   `[Service]`. Without it Moombox exits at once with `create lock dir …:
@@ -266,19 +262,13 @@ The first-run wizard on a server: see
 
 ## Building from source
 
-You need Go 1.27 or later, Node.js 24 (only to build the BotGuard helper
-bundle) and, at runtime, FFmpeg. From a checkout:
+You need Go 1.27 or later and nothing else, apart from FFmpeg at runtime. From
+a checkout:
 
 ```bash
-cd bgutil-sidecar
-npm ci --omit=dev
-node build.mjs
-cd ..
-go run ./tools/fetch-node          # downloads ~150 MB of pinned Node.js builds
 go build -o moombox ./cmd/moombox  # or -o Moombox.exe on Windows
 ```
 
-The two preparation steps fill the files the binary embeds; without them the
-build fails. `BUILDING.md` in the repository covers cross-compiling and
-Windows resource embedding. A locally built binary reports the version
-written in the source and the commit it was built from (`moombox --version`).
+`BUILDING.md` in the repository covers cross-compiling and Windows resource
+embedding. A locally built binary reports the version written in the source
+and the commit it was built from (`moombox --version`).

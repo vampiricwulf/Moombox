@@ -43,6 +43,10 @@ const STATUS = {
   autoCookieReloginRequired: { youtube: true, twitch: true },
 };
 
+// The youtubeHelper field of a status that raises the one warning without an
+// action.
+const HELPER_FAILING = { tokens: { failing: true, reason: "no answer" }, signatures: { failing: false } };
+
 const booted = (extra = {}) =>
   harness.makeApp({ initialState: { status: { ...STATUS, ...extra } } });
 
@@ -233,38 +237,38 @@ test("Enter and click reach the same handler: the version indicator", { skip }, 
     "Enter must complete the arming a click started — one shared handler, one shared flag");
 });
 
-// ── C5/C6: the action-less sidecar warning is a statement, not a button ─────
+// ── C5/C6: the YouTube helper's warning is a statement, not a button ────────
 
 // MUTANT: set role/tabindex unconditionally in the span builder — the
-// "PO tokens: sidecar down" alert becomes a Tab stop that does nothing, which
-// is the very failure this whole change exists to remove.
+// "YouTube tokens failing" warning becomes a Tab stop that does nothing, which
+// is worse than none.
 // MUTANT: drop the data-action guard from activate() — Enter on that span
 // reports itself handled (defaultPrevented) while doing nothing.
 test("an action-less warning stays a plain span, and its keys are left alone", { skip }, async () => {
   const h = await booted({
     autoCookieReloginRequired: { youtube: true, twitch: false },
-    botguardSidecar: { healthy: false, reason: "stdout EOF", restarts: 0 },
+    youtubeHelper: HELPER_FAILING,
   });
   const spans = warningSpans(h);
-  assert.deepEqual(spans.map((s) => s.textContent), ["YT: Re-login", "PO tokens: sidecar down"]);
+  assert.deepEqual(spans.map((s) => s.textContent), ["YT: Re-login", "YouTube tokens failing"]);
 
-  const sidecar = spans[1];
-  assert.equal(sidecar.dataset.action, undefined, "the sidecar alert carries no action (the premise of this test)");
-  assert.equal(sidecar.getAttribute("role"), null,
-    "the sidecar alert is not clickable, so it must not be announced as a button");
-  assert.equal(sidecar.getAttribute("tabindex"), null,
-    "the sidecar alert must not be a Tab stop — there is nothing to activate");
+  const helper = spans[1];
+  assert.equal(helper.dataset.action, undefined, "the helper's warning carries no action (the premise of this test)");
+  assert.equal(helper.getAttribute("role"), null,
+    "the helper's warning is not clickable, so it must not be announced as a button");
+  assert.equal(helper.getAttribute("tabindex"), null,
+    "the helper's warning must not be a Tab stop — there is nothing to activate");
 
   const calls = [];
   h.app.answerReloginPrompt = (action) => calls.push(action);
-  const ev = press(h, sidecar, "Enter");
+  const ev = press(h, helper, "Enter");
   assert.equal(ev.defaultPrevented, false,
     "an unhandled span must leave the key to the browser — claiming it swallows Space's page scroll for nothing");
-  assert.deepEqual(calls, [], "Enter on the sidecar alert must do nothing");
+  assert.deepEqual(calls, [], "Enter on the helper's warning must do nothing");
 
-  // And the mouse half is unchanged: it was never clickable.
-  sidecar.click();
-  assert.deepEqual(calls, [], "clicking the sidecar alert must do nothing, exactly as before");
+  // Nor does a click: there is nothing to answer.
+  helper.click();
+  assert.deepEqual(calls, [], "clicking the helper's warning must do nothing");
 
   // The actionable span beside it is unaffected.
   assert.equal(spans[0].getAttribute("role"), "button");
@@ -363,42 +367,44 @@ test("Enter on a status-bar control never also opens the focused job", { skip },
   assert.equal(pill.style.display, "none", "the pill still resumed auto-scroll on its Enter");
 });
 
-// MUTANT: the shape before this round — static role/tabindex in the markup and
-// an unconditional trigger() — the icon reports role="button", tabindex="0",
-// swallows Space and does nothing, a Tab stop that did not exist before this
-// task created it (the pre-change icon carried neither attribute).
-test("the collapsed warnings icon is a button only while it stands for something actionable", { skip }, async () => {
+// On a phone the icon is all there is of a warning: the label is hidden, and nobody
+// can point at it for the reason. So where a warning has no action, the icon shows
+// its text, by a tap as well as by Enter and Space. That makes it a button for every
+// warning.
+//
+// MUTANTS: the icon doing nothing for a warning without an action; its role or tab
+// stop taken away then; the text without the label, which the icon does not show
+// either; the text shown beside a re-login prompt.
+test("the collapsed warnings icon shows the text of a warning without an action", { skip }, async () => {
   const h = await booted({
     autoCookieReloginRequired: { youtube: false, twitch: false },
-    botguardSidecar: { healthy: false, reason: "stdout EOF", restarts: 0 },
+    youtubeHelper: HELPER_FAILING,
   });
+  const answered = [];
+  const shown = [];
+  h.app.answerReloginPrompt = (action) => answered.push(action);
+  h.app.showToast = (message, variant) => shown.push([message, variant]);
+  const text = ["YouTube tokens failing. Some YouTube downloads, such as members-only and age-restricted videos, " +
+    "may fail until this clears. Reason: no answer. Moombox checks again by itself.", "danger"];
 
   const icon = h.el("status-warnings-icon");
-  assert.ok(icon.classList.contains("active"), "the sidecar alert still raises the icon (the premise here)");
-  assert.equal(icon.dataset.action, undefined, "…and it carries no action");
-  assert.equal(icon.getAttribute("role"), null,
-    "the icon stands for a statement, so it must not be announced as a button");
-  assert.equal(icon.getAttribute("tabindex"), null,
-    "…nor be a Tab stop: there is nothing to activate");
-
-  const calls = [];
-  h.app.answerReloginPrompt = (a) => calls.push(a);
-  const inert = press(h, icon, " ");
-  assert.equal(inert.defaultPrevented, false,
-    "an inert icon must leave Space to the browser instead of swallowing the page scroll");
-  assert.deepEqual(calls, []);
+  assert.ok(icon.classList.contains("active"), "the helper's warning raises the icon (the premise here)");
+  assert.equal(icon.getAttribute("role"), "button");
+  assert.equal(icon.getAttribute("tabindex"), "0");
   icon.click();
-  assert.deepEqual(calls, [], "the click half is inert too — it always was");
+  assert.equal(press(h, icon, "Enter").defaultPrevented, true);
+  assert.equal(press(h, icon, " ").defaultPrevented, true);
+  assert.deepEqual(shown, [text, text, text]);
+  assert.deepEqual(answered, [], "there is nothing to sign in to");
 
-  // An actionable warning arrives: the same element becomes a button again.
+  // A warning with an action comes first, and the icon stands for that one now.
+  shown.length = 0;
   h.app.autoCookieReloginRequired = { youtube: true, twitch: false };
   h.app.updateStatusBar();
-  assert.equal(icon.dataset.action, "yt-relogin");
-  assert.equal(icon.getAttribute("role"), "button", "an actionable icon must be announced as a button");
-  assert.equal(icon.getAttribute("tabindex"), "0", "…and be reachable by Tab");
-  const live = press(h, icon, " ");
-  assert.equal(live.defaultPrevented, true);
-  assert.deepEqual(calls, ["yt-relogin"]);
+  icon.click();
+  press(h, icon, " ");
+  assert.deepEqual(answered, ["yt-relogin", "yt-relogin"]);
+  assert.deepEqual(shown, []);
 });
 
 // ── W5: the filter bars' clear-all and exclude controls, the import dropzone ─

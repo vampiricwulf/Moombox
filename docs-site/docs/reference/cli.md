@@ -187,9 +187,9 @@ In Docker, run it inside the container:
 | `TZ` | Time zone for file names built from `${start_date}` / `${start_time}` and for log timestamps. Mostly useful in Docker, where the default is UTC. |
 | `GOMEMLIMIT` | Go's memory limit. [`memory.go_soft_limit_mb`](../configuration/disk-memory-connectivity.md#memorygo_soft_limit_mb) (256 MB by default) replaces it whenever that setting is above 0; setting it to 0 falls back to this value, or to no limit when the variable is unset. |
 | `HOME` (Linux), `LOCALAPPDATA` (Windows) | Where the single-instance lock lives (`~/.local/share/moombox`, `%LOCALAPPDATA%\moombox`). With `HOME` unset on Linux, `/tmp` is used. |
-| `XDG_CACHE_HOME` (Linux), `LOCALAPPDATA` (Windows) | Where the BotGuard helper's runtime is unpacked (`…/Moombox/sidecar`). |
+| `XDG_CACHE_HOME` (Linux), `LOCALAPPDATA` (Windows) | Where prepared YouTube players are kept (`…/Moombox/players`). |
 | `XDG_CONFIG_HOME` (Linux) | Used only to locate yt-dlp's plugin folder for the [yt-dlp plugin](../guide/ytdlp-plugin.md). |
-| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | Outbound proxy for Moombox's web traffic: YouTube and Twitch requests and downloads, update checks against GitHub, Discord notifications. `HTTPS_PROXY` covers `https://` addresses, `HTTP_PROXY` plain `http://` ones, and `NO_PROXY` lists hosts that go direct. Lowercase spellings work too; `ALL_PROXY` is not read. The BotGuard helper uses the same HTTPS proxy, except a `socks5://` one, which it cannot use (it then connects directly and the log says so); behind a TLS-intercepting proxy also set `NODE_EXTRA_CA_CERTS`. See [BotGuard settings](../configuration/updates-bgutils-twitch.md). The [connectivity probe](../configuration/disk-memory-connectivity.md#connectivityprobe_targets) does not use the proxy. |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | Outbound proxy for Moombox's web traffic: YouTube and Twitch requests and downloads, update checks against GitHub, Discord notifications. `HTTPS_PROXY` covers `https://` addresses, `HTTP_PROXY` plain `http://` ones, and `NO_PROXY` lists hosts that go direct. Lowercase spellings work too; `ALL_PROXY` is not read. See [Outbound proxy](../configuration/network.md#outbound-proxy). The [connectivity probe](../configuration/disk-memory-connectivity.md#connectivityprobe_targets) does not use the proxy. |
 
 Variables beginning with `_MOOMBOX_` (such as `_MOOMBOX_CHILD`) are how the
 launcher talks to the program it starts. Do not set them yourself.
@@ -201,6 +201,12 @@ Every normal start of Moombox runs two processes from the same file:
 - the **launcher**, which you started. It takes the single-instance lock,
   starts the program as a child in the same console, and waits;
 - the **program**, which does all the work.
+
+For moments there is a third: the
+[YouTube helper](../guide/youtube.md#po-tokens-and-the-youtube-helper). The
+program starts it when it has to run YouTube's scripts, and it ends by itself
+about 30 seconds after its last task. In a process list it is the one with the
+argument `-js-worker`, which is for Moombox's own use only.
 
 When the program asks for a restart (after the setup wizard, an update, a
 setting that needs one, or **Restart Moombox** / ++r++ ++p++), it exits and the
@@ -225,9 +231,10 @@ The launcher also supervises the program:
   exit with code 130 or 143 (an interrupt or terminate signal).
 - **Update rollback.** The first start after an update is watched; see
   [Updating → If the new version fails to start](../getting-started/updating.md#if-the-new-version-fails-to-start).
-- **Tied lifetimes.** If the launcher is killed outright, the program and its
-  FFmpeg children go with it (a Windows job object; on Linux the kernel's
-  parent-death signal), so no recorder is left running unsupervised.
+- **Tied lifetimes.** If the launcher is killed outright, the program, its
+  FFmpeg children and the YouTube helper go with it (a Windows job object; on
+  Linux the kernel's parent-death signal), so no recorder is left running
+  unsupervised.
 
 `add`, `-version` and `-help` run in a single process and skip the launcher.
 
@@ -294,7 +301,7 @@ dashboard tab never stops Moombox.
 A graceful shutdown stops the monitors, cancels running trims, gives active
 downloads up to 10 seconds to save their state, cancels any mux still running
 (it is redone from staging on the next start), flushes pending
-notifications, stops the cookie services and the BotGuard helper, closes the
+notifications, stops the cookie services and the YouTube helper, closes the
 web server and checkpoints the database. If it takes longer than about
 15 seconds in total, Moombox forces the exit. Allow at least that much in
 service managers (`TimeoutStopSec=`, Docker's `stop_grace_period`).
@@ -342,8 +349,7 @@ Without the variable nothing is started.
     ```
 
 Moombox also writes a memory line to the log every two minutes at `DEBUG`
-level (`[Memory] Sys: … Heap: …`, with the BotGuard helper's memory when it is
-running).
+level (`[Memory] Sys: … Heap: …`).
 
 ## See also
 

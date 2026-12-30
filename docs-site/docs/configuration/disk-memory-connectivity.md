@@ -4,9 +4,7 @@ Three small sections tune how Moombox looks after the machine it runs on:
 
 - `[disk]` sets when a filling output drive raises an alert, and when Moombox
   stops starting backlog downloads onto it.
-- `[memory]` puts soft and hard ceilings on the memory used by Moombox itself
-  and by its BotGuard sidecar (the embedded Node.js process that mints YouTube
-  PO tokens and solves signatures).
+- `[memory]` puts a soft ceiling on the memory Moombox uses.
 - `[connectivity]` names the internet hosts Moombox dials to decide whether
   the machine is online.
 
@@ -17,18 +15,16 @@ disk_critical_percent = 95
 
 [memory]
 go_soft_limit_mb = 256
-sidecar_soft_limit_mb = 200
-sidecar_hard_limit_mb = 512
 
 [connectivity]
 probe_targets = ["1.1.1.1:443", "8.8.8.8:443", "9.9.9.9:443"]
 ```
 
 !!! info "When changes take effect"
-    The disk thresholds, `go_soft_limit_mb` and `sidecar_soft_limit_mb` apply
-    without a restart. `sidecar_hard_limit_mb` and `probe_targets` are read
-    once at startup: both UIs mark them **Requires restart**, and you can
-    restart from **Settings → System → Restart Moombox** in the dashboard.
+    The disk thresholds and `go_soft_limit_mb` apply without a restart.
+    `probe_targets` is read once at startup: both UIs mark it **Requires
+    restart**, and you can restart from **Settings → System → Restart
+    Moombox** in the dashboard.
 
     If you edit `config.toml` by hand, Moombox reads it at the next start.
     An invalid value in a hand-edited file is replaced (the rules are listed
@@ -173,16 +169,28 @@ disk_critical_percent = 92
 
 ## Memory
 
-Moombox runs as two processes that hold real memory: Moombox itself (written
-in Go) and, when [`bgutils.use_sidecar`](updates-bgutils-twitch.md#bgutilsuse_sidecar)
-is on, the BotGuard sidecar (a Node.js/V8 process). The defaults sit above
-normal steady-state use (Moombox around 240 MB with downloads running, the
-sidecar around 150 MB after minting, with bursts of 400–500 MB), so the limits
-only act on real growth. Moombox logs a memory line every two minutes at
-`DEBUG` level, including the sidecar's RSS and V8 heap, which is the easiest
-way to see where you stand before changing anything.
+There is one limit, for Moombox itself. What Moombox takes grows with the
+number and the quality of the downloads. The default sits above normal
+steady-state use (around 240 MB with downloads running), so it only acts on
+real growth. Moombox logs a memory line every two minutes at `DEBUG` level,
+which is the easiest way to see where you stand before changing anything.
 
-Setting any of the three keys to `0` switches that limit off.
+The [YouTube helper](../guide/youtube.md#po-tokens-and-the-youtube-helper), which
+Moombox starts for moments to run YouTube's scripts, has fixed limits of its
+own and no settings. As rough figures:
+
+- While it runs, it usually adds some tens of MB. In a measured session with
+  one small download at a time (360p), Moombox and its helper together peaked
+  at about 100 MB.
+- When yt-dlp's own solver has to prepare a player, the helper takes 170 to
+  230 MB for some seconds, and longer on a small board.
+- When the helper ends, all of its memory goes with it.
+
+If you limit the memory of a container, give it
+[at least 512 MB](../getting-started/docker.md#memory).
+
+The two `sidecar_…` keys of older versions are gone; see
+[Retired keys](index.md#retired-keys).
 
 ### `memory.go_soft_limit_mb`
 
@@ -210,82 +218,6 @@ hand-edited file becomes `0` (no limit).
 ```toml
 [memory]
 go_soft_limit_mb = 512
-```
-
-### `memory.sidecar_soft_limit_mb`
-
-| Default | Allowed values | Takes effect | Where to change |
-|---|---|---|---|
-| `200` | 0–65536 (MB); `0` = off. Must be lower than `sidecar_hard_limit_mb` when both are non-zero | Within two minutes (next memory check) | Dashboard: Settings → Memory → **Sidecar soft limit (MB)**. TUI: Settings → Memory → **Sidecar soft limit (MB)**. |
-
-Every two minutes Moombox reads the sidecar's resident memory (RSS). When it
-crosses this value, Moombox asks the sidecar to run a full garbage collection
-and logs `[Memory] sidecar soft limit hit; ran GC` with how much was
-reclaimed. It asks again only if memory grows a further 10% of the limit, and
-logs one line when memory drops back under it.
-
-If the sidecar stays over the limit for about 10 minutes while no stream is
-Live, Downloading or Muxing and the sidecar itself is idle, Moombox restarts
-it (the log says *recycled idle sidecar*), at most once every 6 hours.
-Requests that arrive during the restart wait a few seconds for the new
-sidecar. If a freshly restarted sidecar is over the limit while it is idle, the limit
-is below what the sidecar needs; Moombox logs a warning and stops restarting
-it until you change the limit.
-
-The sidecar also keeps prepared YouTube players in memory only while they are
-used: they leave RAM after 15 minutes unused and reload from the `players`
-folder in the sidecar's cache directory, and files there unused for 7 days
-are deleted.
-
-`0` turns the garbage collection and the idle restart off; players still
-leave memory after 15 minutes unused, and the restart near the
-[hard limit](#memorysidecar_hard_limit_mb) does not depend on this setting. The
-check only runs while the sidecar is up and answering.
-
-Validation: both UIs refuse values outside 0–65536, and a soft limit at or
-above a non-zero hard limit. In a hand-edited file a negative value becomes
-`0`, and a pair where the hard limit is not above the soft limit is reset to
-`200` and `512`.
-
-```toml
-[memory]
-sidecar_soft_limit_mb = 300
-```
-
-### `memory.sidecar_hard_limit_mb`
-
-| Default | Allowed values | Takes effect | Where to change |
-|---|---|---|---|
-| `512` | 0–65536 (MB); `0` = V8's own default. Must be higher than `sidecar_soft_limit_mb` when both are non-zero | Restart | Dashboard: Settings → Memory → **Sidecar hard limit (MB)** (Requires restart). TUI: Settings → Memory → **Sidecar hard limit (MB)** (requires restart). |
-
-The sidecar's V8 heap ceiling (Node's `--max-old-space-size`). This one is
-hard: when the sidecar's heap reaches it, V8 aborts the sidecar with an
-out-of-memory error. Moombox restarts it automatically after 5 s, then 15 s,
-then 60 s, then every 5 minutes while it keeps failing. While it is down, PO
-tokens cannot be minted, so the YouTube formats that need one are
-unavailable, and signatures are left to Moombox's in-process solver. The TUI status bar shows **SIDECAR DOWN** (**POT** on a narrow
-terminal) while it is down. If it stays down for 60 seconds you get a
-**BotGuard Sidecar Down** notification (event `sidecar_down`); **BotGuard
-Sidecar Restored** follows when it is back.
-
-Moombox does not wait for that abort: when the heap reaches 80% of this
-limit and a garbage collection does not bring it back under, it restarts the
-sidecar at the next moment no request is pending.
-
-Keep it comfortably above the soft limit: BotGuard bursts of 400–500 MB are
-normal, and the default 512 sits just above them. If your log shows repeated
-sidecar restarts after out-of-memory aborts, raise it (768 or 1024).
-
-`0` passes no ceiling, so V8 uses its own default, which depends on the
-machine's memory.
-
-Validation: the same rules as
-[`sidecar_soft_limit_mb`](#memorysidecar_soft_limit_mb).
-
-```toml
-[memory]
-sidecar_soft_limit_mb = 300
-sidecar_hard_limit_mb = 1024
 ```
 
 ## Connectivity

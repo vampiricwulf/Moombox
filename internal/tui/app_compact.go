@@ -206,8 +206,8 @@ type compactFrameKey struct {
 
 // compactStatusLine is the compact layout's one-line status bar: the job
 // counts of the Tasks header on the left, with the batch selection and the
-// active filter, and the warnings on the right: offline, sidecar down, a
-// disk warning, the cookie alerts, a pending update, a pending restart and
+// active filter, and the warnings on the right: offline, the YouTube helper's,
+// a disk warning, the cookie alerts, a pending update, a pending restart and
 // the passwordless-access warning. The warnings are kept whole; the left
 // half is what fits beside them (compactStatusLeft).
 func (a *App) compactStatusLine() string {

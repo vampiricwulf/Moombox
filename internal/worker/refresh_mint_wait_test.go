@@ -2,43 +2,35 @@ package worker
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/database"
+	"github.com/vampiricwulf/Moombox/internal/jshost"
 	"github.com/vampiricwulf/Moombox/internal/youtube"
 )
 
 // TestRefreshGvsCredentialsRunsTheURLHalfAfterAMintThatFailed pins the call
-// site's half of the mint grace's short-deadline rule (owner ruling: "don't
-// wait when time is short"). The 403 recovery's mint runs under the
-// refresh's own deadline, which is at most 45 s
-// (credentialRefreshTimeoutFor) and so nearer than the 60 s mint grace: a
-// mint that meets a restarting sidecar fails at once
-// (bgutils.PotProvider.awaitSidecar), and the recovery then re-fetches the
-// player response under that same context and installs the fresh URL. The
-// minter here is a fake that fails at once; that the real one does so under
-// such a deadline is pinned in internal/bgutils/pot_sidecar_grace_test.go.
+// site's half of the waiting rule (owner ruling: "don't wait when time is
+// short"). The 403 recovery's mint runs under the refresh's own deadline,
+// which is at most 45 s away (credentialRefreshTimeoutFor): too near to wait
+// for a script worker while none can be started (jshost.MayWait). Such a mint
+// fails at once, and the recovery then re-fetches the player response under
+// that same context and installs the fresh URL. The minter here is a fake
+// that fails at once.
 //
-// Mutants: a mint given no deadline, or one past the mint grace (it would
-// wait for the sidecar); a mint given a context of its own that the URL half
+// Mutants: a mint given no deadline, or one a minute away or more (it would
+// wait for a worker); a mint given a context of its own that the URL half
 // does not share, or a refresh that gives up when the mint fails (the
 // re-fetch never runs).
 func TestRefreshGvsCredentialsRunsTheURLHalfAfterAMintThatFailed(t *testing.T) {
-	const mintGrace = 60 * time.Second // bgutils' sidecarMintGrace
 	var mintDeadline time.Time
 	fake := &fakePotProvider{generate: func(ctx context.Context, _ string, _ bool) (string, error) {
-		dl, ok := ctx.Deadline()
-		if !ok {
-			t.Error("the mint got a context with no deadline; it would wait for a restarting sidecar")
-			return "", errors.New("sidecar down")
+		if jshost.MayWait(ctx) {
+			t.Error("the mint's context lets it wait for a script worker while none can be started")
 		}
-		if left := time.Until(dl); left >= mintGrace {
-			t.Errorf("the mint's deadline is %v away, not nearer than the %v mint grace; it would wait for a restarting sidecar", left, mintGrace)
-		}
-		mintDeadline = dl
-		return "", errors.New("sidecar down")
+		mintDeadline, _ = ctx.Deadline()
+		return "", jshost.ErrUnavailable
 	}}
 
 	refetched := false
@@ -68,7 +60,7 @@ func TestRefreshGvsCredentialsRunsTheURLHalfAfterAMintThatFailed(t *testing.T) {
 	}
 
 	// A parent with no deadline: the mint's deadline is the refresh's own.
-	baseURL, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, nil, fake, "vd-123", "test")
+	baseURL, token := refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, &linkHolder{}, fake, "vd-123", "test")
 
 	if !refetched {
 		t.Fatal("the player response was not re-fetched after the mint failed; the URL half must still run")

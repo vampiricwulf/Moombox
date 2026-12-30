@@ -26,30 +26,11 @@ func (f *fakeRoutedSolver) N(_ context.Context, _, encrypted string) (string, er
 	}
 	return f.NFn(encrypted)
 }
-func (f *fakeRoutedSolver) Batch(_ context.Context, _ string, sigs, ns []string) (map[string]string, map[string]string, error) {
-	sigOut := map[string]string{}
-	for _, s := range sigs {
-		out, err := f.SigFn(s)
-		if err != nil {
-			return nil, nil, err
-		}
-		sigOut[s] = out
-	}
-	nOut := map[string]string{}
-	for _, n := range ns {
-		out, err := f.NFn(n)
-		if err != nil {
-			return nil, nil, err
-		}
-		nOut[n] = out
-	}
-	return sigOut, nOut, nil
-}
 
 const testPlayerURLForFormat = "https://www.youtube.com/s/player/abcdef12/player_ias.vflset/en_US/base.js"
 
 // TestResolveFormatURL_SigCipherEntry — sig solver fires, decrypted sig
-// is appended as &signature=, n is decrypted in place.
+// is appended under the name that YouTube gives (sp), n is decrypted in place.
 func TestResolveFormatURL_SigCipherEntry(t *testing.T) {
 	routed := &fakeRoutedSolver{
 		SigFn: func(in string) (string, error) {
@@ -66,16 +47,16 @@ func TestResolveFormatURL_SigCipherEntry(t *testing.T) {
 		},
 	}
 
-	got, err := ResolveFormatURL(context.Background(), routed, nil, testPlayerURLForFormat, ResolveFormatRequest{
+	got, err := ResolveFormatURL(context.Background(), routed, testPlayerURLForFormat, ResolveFormatRequest{
 		URL:          "https://r1---sn-test.googlevideo.com/videoplayback?expire=123&n=ENC_N&itag=137",
 		EncryptedSig: "ENC_SIG",
-		SigKey:       "signature",
+		SigKey:       "sig",
 	})
 	if err != nil {
 		t.Fatalf("ResolveFormatURL: %v", err)
 	}
 
-	if !strings.Contains(got, "signature=DEC_SIG") {
+	if !strings.Contains(got, "&sig=DEC_SIG") {
 		t.Errorf("missing decrypted signature in URL: %q", got)
 	}
 	if !strings.Contains(got, "n=DEC_N") {
@@ -87,7 +68,8 @@ func TestResolveFormatURL_SigCipherEntry(t *testing.T) {
 }
 
 // TestResolveFormatURL_DirectURL_OnlyDecryptsN — direct URL (no
-// EncryptedSig) skips sig solving and only runs n decryption.
+// EncryptedSig) skips sig solving and only runs n decryption. The solver
+// gets the n decoded, and its answer is encoded again.
 func TestResolveFormatURL_DirectURL_OnlyDecryptsN(t *testing.T) {
 	sigCalled := false
 	routed := &fakeRoutedSolver{
@@ -102,8 +84,8 @@ func TestResolveFormatURL_DirectURL_OnlyDecryptsN(t *testing.T) {
 		},
 	}
 
-	got, err := ResolveFormatURL(context.Background(), routed, nil, testPlayerURLForFormat, ResolveFormatRequest{
-		URL: "https://r1---sn-test.googlevideo.com/videoplayback?expire=123&n=ENC&itag=137",
+	got, err := ResolveFormatURL(context.Background(), routed, testPlayerURLForFormat, ResolveFormatRequest{
+		URL: "https://r1---sn-test.googlevideo.com/videoplayback?expire=123&n=E%2BC&itag=137",
 	})
 	if err != nil {
 		t.Fatalf("ResolveFormatURL: %v", err)
@@ -112,7 +94,7 @@ func TestResolveFormatURL_DirectURL_OnlyDecryptsN(t *testing.T) {
 	if sigCalled {
 		t.Errorf("sig solver should NOT have been called for direct URL")
 	}
-	if !strings.Contains(got, "n=ENC_DEC") {
+	if !strings.Contains(got, "&n=E%2BC_DEC&") {
 		t.Errorf("expected decrypted n in URL: %q", got)
 	}
 }
@@ -126,7 +108,7 @@ func TestResolveFormatURL_DefaultsSigKey(t *testing.T) {
 		NFn:   func(in string) (string, error) { return in, nil }, // pass-through
 	}
 
-	got, err := ResolveFormatURL(context.Background(), routed, nil, testPlayerURLForFormat, ResolveFormatRequest{
+	got, err := ResolveFormatURL(context.Background(), routed, testPlayerURLForFormat, ResolveFormatRequest{
 		URL:          "https://r1---sn-test.googlevideo.com/videoplayback?expire=123",
 		EncryptedSig: "ENC",
 		// SigKey omitted
@@ -142,7 +124,7 @@ func TestResolveFormatURL_DefaultsSigKey(t *testing.T) {
 
 // TestResolveFormatURL_EmptyURL — programmer-error guard.
 func TestResolveFormatURL_EmptyURL(t *testing.T) {
-	_, err := ResolveFormatURL(context.Background(), nil, nil, testPlayerURLForFormat, ResolveFormatRequest{})
+	_, err := ResolveFormatURL(context.Background(), nil, testPlayerURLForFormat, ResolveFormatRequest{})
 	if err == nil {
 		t.Fatal("expected error on empty URL")
 	}

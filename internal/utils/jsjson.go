@@ -2,6 +2,7 @@ package utils
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"regexp"
@@ -9,9 +10,11 @@ import (
 	"strings"
 )
 
-// Port of yt-dlp's js_to_json (yt_dlp/utils/_utils.py). Go RE2 has no
-// lookahead/lookbehind, so three constructs are emulated (all verified
-// output-equivalent by the ported upstream test suite, see jsjson_test.go):
+// Port of the loop over the tokens in yt-dlp's js_to_json
+// (yt_dlp/utils/_utils.py), without what js_to_json does before it
+// (JSLiteralToJSON says why). Go RE2 has no lookahead/lookbehind, so three
+// constructs are emulated (all verified output-equivalent by the ported
+// upstream test suite, see jsjson_test.go):
 //   - the trailing-comma branch consumes ",<skip><bracket>" and re-emits the
 //     skip minus comments plus the bracket (Python looks ahead);
 //   - the decimal-object-key branch consumes "<digits><skip>:" and emits
@@ -55,62 +58,53 @@ var (
 		`|(?:[eE]|[a-df-zA-DF-Z_$])[.a-zA-Z_$0-9]*` +
 		`|\b(?:0[xX][0-9a-fA-F]+|0+[0-7]+)(?:` + jsSkip + `:)?` +
 		`|[0-9]+` + jsSkip + `:` +
-		`|!+`)
+		`|!+` +
+		// Ours, not Python's: a string or a comment that never closes, to the
+		// end of the text. As the last alternative it takes only what the ones
+		// above leave, and that is an error (JSLiteralToJSON). Without it the
+		// search for the end would start again after every token behind the
+		// first quote or /*.
+		`|((?:['"` + "`" + `]|/\*).*)`)
 
 	jsHexKeyRe   = regexp.MustCompile(`(?s)^(0[xX][0-9a-fA-F]+)` + jsSkip + `(:?)$`)
 	jsOctKeyRe   = regexp.MustCompile(`(?s)^(0+[0-7]+)` + jsSkip + `(:?)$`)
 	jsDecKeyRe   = regexp.MustCompile(`(?s)^([0-9]+)` + jsSkip + `:$`)
 	jsCommentRe  = regexp.MustCompile(`(?s)` + jsComment)
 	jsEscapeRe   = regexp.MustCompile(`(?s)(")|\\(.)`)
-	jsTemplateRe = regexp.MustCompile(`(?s)\$\{([^}]+)\}`)
-
-	jsArrayRe    = regexp.MustCompile(`(?:new\s+)?Array\((.*?)\)`)
-	jsMapRe      = regexp.MustCompile(`new Map\((\[.*?\])?\)`)
-	jsDateRe     = regexp.MustCompile(`new Date\((` + jsStringRe + `)\)`)
-	jsCtorRe     = regexp.MustCompile(`new \w+\((.*?)\)`)
-	jsParseIntRe = regexp.MustCompile(`parseInt\([^\d]+(\d+)[^\d]+\)`)
-	jsIIFERe     = regexp.MustCompile(`\(function\([^)]*\)\s*\{[^}]*\}\s*\)\s*\(\s*(["'][^)]*["'])\s*\)`)
+	jsTemplateRe = regexp.MustCompile(`\$\{[^}]+\}`)
 )
 
-// JSToJSON converts a JavaScript object literal into strict JSON. vars maps
-// identifier → replacement (a raw JSON value, or a bare string that will be
-// quoted). strict mode errors on unknown identifiers instead of quoting them.
-func JSToJSON(code string, vars map[string]string, strict bool) (string, error) {
-	code = jsArrayRe.ReplaceAllString(code, `[$1]`)
-	var mapErr error
-	code = jsMapRe.ReplaceAllStringFunc(code, func(m string) string {
-		inner := jsMapRe.FindStringSubmatch(m)[1]
-		if inner == "" {
-			inner = "[]"
-		}
-		out, err := jsCreateMap(inner, vars, strict)
-		if err != nil {
-			if mapErr == nil {
-				mapErr = err
-			}
-			return m
-		}
-		return out
-	})
-	if mapErr != nil {
-		return "", mapErr
-	}
-	if !strict {
-		code = jsDateRe.ReplaceAllString(code, `$1`)
-		code = jsCtorRe.ReplaceAllStringFunc(code, func(m string) string {
-			b, _ := json.Marshal(m)
-			return string(b)
-		})
-		code = jsParseIntRe.ReplaceAllString(code, `$1`)
-		code = jsIIFERe.ReplaceAllString(code, `$1`)
-	}
-
+// JSLiteralToJSON converts a plain JavaScript object literal into strict JSON:
+// one without calls and without template strings that compute something. It is
+// for text out of a page:
+//
+//   - Strings come out as they are. yt-dlp's js_to_json begins by turning
+//     Array(...), new Map(...), new Date(...), any other constructor call,
+//     parseInt(...) and a function called in place into JSON, and it does so all
+//     over the raw text, strings included: out of the text 'Array(1)' comes
+//     "[1]". Here each string is one token. (Only the escapes that yt-dlp does
+//     not know either, \v, \0 and octal ones, lose their backslash.)
+//   - The time it takes grows with the length of code and no faster, whatever
+//     somebody has written into the page, but for one thing: a single octal or
+//     hex number that is very long (parseJSInt). An octal one takes 0.1 s at
+//     256 KB and more than a second at 1 MB, so the caller has to limit the
+//     length.
+//
+// A call outside of a string does not become JSON, and a template string with an
+// expression in it is an error, as is a string or a comment that never closes.
+func JSLiteralToJSON(code string) (string, error) {
 	var sb strings.Builder
 	last := 0
-	for _, loc := range jsMainRe.FindAllStringIndex(code, -1) {
+	for _, loc := range jsMainRe.FindAllStringSubmatchIndex(code, -1) {
 		start, end := loc[0], loc[1]
+		if loc[2] >= 0 { // the last alternative of jsMainRe
+			return "", errors.New("js_to_json: a string or a comment never closes")
+		}
+		if code[start] == '`' && jsTemplateRe.MatchString(code[start:end]) {
+			return "", errors.New("js_to_json: a template string with an expression in a plain literal")
+		}
 		sb.WriteString(code[last:start])
-		repl, err := jsFixKV(code, start, code[start:end], vars, strict)
+		repl, err := jsFixKV(code, start, code[start:end])
 		if err != nil {
 			return "", err
 		}
@@ -121,84 +115,9 @@ func JSToJSON(code string, vars map[string]string, strict bool) (string, error) 
 	return sb.String(), nil
 }
 
-// jsCreateMap converts the array-of-pairs argument of `new Map(...)` into a
-// JSON object, preserving insertion order (mirrors Python dict + json.dumps).
-func jsCreateMap(inner string, vars map[string]string, strict bool) (string, error) {
-	converted, err := JSToJSON(inner, vars, strict)
-	if err != nil {
-		return "", err
-	}
-	dec := json.NewDecoder(strings.NewReader(converted))
-	dec.UseNumber()
-	var pairs [][]any
-	if err := dec.Decode(&pairs); err != nil {
-		return "", fmt.Errorf("js_to_json: new Map: %w", err)
-	}
-	seen := make(map[string]int, len(pairs)) // key → index in out
-	type kv struct {
-		k string
-		v any
-	}
-	out := make([]kv, 0, len(pairs))
-	for _, p := range pairs {
-		if len(p) != 2 {
-			return "", fmt.Errorf("js_to_json: new Map: pair of length %d", len(p))
-		}
-		key := jsMapKeyString(p[0])
-		if i, ok := seen[key]; ok {
-			out[i].v = p[1]
-			continue
-		}
-		seen[key] = len(out)
-		out = append(out, kv{key, p[1]})
-	}
-	var sb strings.Builder
-	sb.WriteByte('{')
-	for i, e := range out {
-		if i > 0 {
-			sb.WriteString(", ")
-		}
-		kb, _ := json.Marshal(e.k)
-		vb, err := json.Marshal(e.v)
-		if err != nil {
-			return "", fmt.Errorf("js_to_json: new Map value: %w", err)
-		}
-		sb.Write(kb)
-		sb.WriteString(": ")
-		sb.Write(vb)
-	}
-	sb.WriteByte('}')
-	return sb.String(), nil
-}
-
-// jsMapKeyString ports Python's json.dumps dict-key coercion (json/encoder.py
-// _iterencode_dict): str keys pass through as-is, and the non-string JSON
-// scalars that can appear as a decoded Map-pair key get Python's fixed
-// string forms — notably None → "null", not Go's fmt-default "<nil>".
-// json.Number (int/float) round-trips through its original source text,
-// matching Python's int()/float repr for the common case where the source
-// text is unchanged by decoding.
-func jsMapKeyString(v any) string {
-	switch t := v.(type) {
-	case nil:
-		return "null"
-	case bool:
-		if t {
-			return "true"
-		}
-		return "false"
-	case json.Number:
-		return t.String()
-	case string:
-		return t
-	default:
-		return fmt.Sprint(t)
-	}
-}
-
 // jsFixKV is the port of Python's fix_kv closure. code+start give access to
 // the byte preceding the match for the lookbehind emulations.
-func jsFixKV(code string, start int, v string, vars map[string]string, strict bool) (string, error) {
+func jsFixKV(code string, start int, v string) (string, error) {
 	switch v {
 	case "true", "false", "null":
 		return v, nil
@@ -214,31 +133,7 @@ func jsFixKV(code string, start int, v string, vars map[string]string, strict bo
 		return jsCommentRe.ReplaceAllString(v[1:], ""), nil
 	}
 	if c := v[0]; c == '\'' || c == '"' || c == '`' {
-		body := v[1 : len(v)-1]
-		if c == '`' {
-			var tmplErr error
-			body = jsTemplateRe.ReplaceAllStringFunc(body, func(m string) string {
-				expr := jsTemplateRe.FindStringSubmatch(m)[1]
-				evaluated, err := JSToJSON(expr, vars, strict)
-				if err != nil {
-					if tmplErr == nil {
-						tmplErr = err
-					}
-					return m
-				}
-				if evaluated != "" && evaluated[0] == '"' {
-					var s string
-					if json.Unmarshal([]byte(evaluated), &s) == nil {
-						return s
-					}
-				}
-				return evaluated
-			})
-			if tmplErr != nil {
-				return "", tmplErr
-			}
-		}
-		escaped := jsEscapeRe.ReplaceAllStringFunc(body, jsProcessEscape)
+		escaped := jsEscapeRe.ReplaceAllStringFunc(v[1:len(v)-1], jsProcessEscape)
 		return `"` + escaped + `"`, nil
 	}
 	if m := jsHexKeyRe.FindStringSubmatch(v); m != nil {
@@ -283,18 +178,8 @@ func jsFixKV(code string, start int, v string, vars map[string]string, strict bo
 	if (v[0] == 'e' || v[0] == 'E') && start > 0 && code[start-1] >= '0' && code[start-1] <= '9' {
 		return v, nil // Python (?<![0-9])[eE]: exponent of a numeric literal
 	}
-	if val, ok := vars[v]; ok {
-		if !strict && !json.Valid([]byte(val)) {
-			b, _ := json.Marshal(val)
-			return string(b), nil
-		}
-		return val, nil
-	}
-	if !strict {
-		b, _ := json.Marshal(v)
-		return string(b), nil
-	}
-	return "", fmt.Errorf("js_to_json: unknown value: %s", v)
+	b, _ := json.Marshal(v)
+	return string(b), nil
 }
 
 // parseJSInt mirrors Python's int(text, base): arbitrary precision, so a

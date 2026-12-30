@@ -131,6 +131,7 @@ func (t *mismatchTally) ipBlockShape() bool {
 // (a TV answer for a broadcast states isLiveContent, and reads VOD).
 func (p *PlayerAPI) finishExtraction(ctx context.Context, info *VideoInfo, wp *WatchPageResult, videoID string, tally *mismatchTally, wpParsed *VideoInfo) (*VideoInfo, error) {
 	if info != nil {
+		info.ExtractedAt = p.playbackNow()
 		info.FormatDiag.DRMSkipped, info.FormatDiag.CollapsedRenditions = extractionStateFrom(ctx).poolCounts()
 		// The whole extraction's language_map, the response that yielded info
 		// filling in whatever no earlier response stated.
@@ -1329,8 +1330,8 @@ func finalizeVideoInfo(ctx context.Context, result, wpParsed *VideoInfo, formatP
 
 // extractSTS is the signatureTimestamp a player call carries for the player
 // ytcfg names: the one ytcfg states, else the one read out of that player's
-// JS. 0 when there is no player URL, or neither source has it (no cipher
-// solver, an extraction error).
+// JS. 0 when there is no player URL, or neither source has it (no players
+// set, an extraction error).
 //
 // yt-dlp's order (_extract_signature_timestamp): ytcfg's "STS" first, the
 // player only when ytcfg has none — which spares the extraction a ~3 MB
@@ -1358,10 +1359,10 @@ func (p *PlayerAPI) extractSTS(ctx context.Context, ytcfg *YtcfgData) int {
 		return ytcfg.STS
 	}
 	playerURL := ytcfg.PlayerURL
-	if p.cipherSolver == nil {
+	if p.players == nil {
 		return 0
 	}
-	stsStr, err := p.cipherSolver.GetSts(ctx, playerURL)
+	stsStr, err := p.players.GetSts(ctx, playerURL)
 	if err != nil || stsStr == "" {
 		return 0
 	}
@@ -1461,10 +1462,7 @@ func (p *PlayerAPI) fetchWithClientOpts(ctx context.Context, videoID string, cli
 	// the golden standard here. Re-activated 2026-08-16 — the 10c2efd revert's
 	// suspicion of this binding was exonerated when the stall reproduced on
 	// baseline (root cause: ANDROID_VR client ranking, fixed in e9d1388).
-	// Minted via the sidecar's cached minter, which since 2026-08-24 the
-	// sidecar builds from its homepage (ytcfg, ytAtN) pair with /att/get as
-	// fallback (upstream provider parity, 495a47f); the visitorData gate
-	// stays as the "session established" precondition it always was, not as
+	// The visitorData gate is the "session established" precondition, not
 	// the binding.
 	//
 	// Failure is non-fatal: the request still runs without a token.
@@ -1888,8 +1886,7 @@ func (p *PlayerAPI) fetchWithEmbedded(ctx context.Context, videoID string, ytcfg
 	}
 
 	// Inject PO token for WEB_EMBEDDED (same rationale as fetchWithClient):
-	// bound to the video ID per upstream's PLAYER-context rule, minted via
-	// the sidecar's cached minter (homepage pair, /att/get fallback).
+	// bound to the video ID per upstream's PLAYER-context rule.
 	if !probeOnly && p.potProvider != nil && ytcfg != nil && ytcfg.VisitorData != "" {
 		if poToken, err := p.potProvider.GeneratePoTokenString(ctx, videoID, false); err == nil && poToken != "" {
 			postData["serviceIntegrityDimensions"] = map[string]any{"poToken": poToken}

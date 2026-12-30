@@ -86,12 +86,11 @@ func (p *PlayerAPI) CookielessHlsManifest(ctx context.Context, videoID, visitorD
 const AuthLevelVisionOSJSLess = -1
 
 // SetJSChallengeSolvable installs the report of whether the JS challenges of
-// the player at a given URL can be solved right now — cmd/moombox wires the
-// cipher composite's ChallengesSolvable (owner ruling RV-16): the sidecar is
-// ready, or the goja port of ejs, asked last (rulings RV-11 and RV-12), is
-// there and has not refused that player. A sidecar outage alone no longer
-// makes them unsolvable. nil (the default, and every test that sets none)
-// answers that they can, which is the healthy ranking.
+// the player at a given URL can be solved right now — cmd/moombox wires
+// cipher.WorkerSolver.ChallengesSolvable (owner ruling RV-16). They cannot
+// while no script worker can be started, or while the solver knows of no way
+// that works with that player. nil (the default, and every test that sets
+// none) answers that they can, which is the healthy ranking.
 func (p *PlayerAPI) SetJSChallengeSolvable(fn func(playerURL string) bool) {
 	p.jsChallengesSolvable = fn
 }
@@ -120,9 +119,9 @@ func (p *PlayerAPI) rememberedPlayerURL() string {
 }
 
 // jslessState is one extraction's JS-less ranking, owner decision 4 of the
-// yt-dlp parity plan: while no solver can answer the player's JS challenges
-// (the sidecar disabled or down AND goja refusing the player, owner ruling
-// RV-16; cipher.SidecarSwappable.ChallengesSolvable), yt-dlp's
+// yt-dlp parity plan: while nobody can answer the player's JS challenges
+// (no script worker, or none of the solver's ways works with the player,
+// owner ruling RV-16; cipher.WorkerSolver.ChallengesSolvable), yt-dlp's
 // _DEFAULT_JSLESS_CLIENTS — ('visionos',), the client whose URLs need no player
 // JS (_video.py:144, 2972-2977, 2994-3000; dae52d838, #17461) — is what
 // upstream asks when no JS runtime is available, with a warning that "some

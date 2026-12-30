@@ -81,7 +81,7 @@ func TestCredentialRefreshLineReportsITBytes(t *testing.T) {
 		want    any
 	}{
 		{"re-minted", nil, 68},
-		{"the re-mint failed", errors.New("sidecar down"), nil},
+		{"the re-mint failed", errors.New("no script worker"), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakePotProvider{generate: func(_ context.Context, b string, _ bool) (string, error) {
@@ -93,7 +93,7 @@ func TestCredentialRefreshLineReportsITBytes(t *testing.T) {
 			logs := &captureLogger{}
 			job := &JobContext{Job: &database.Job{ID: "test-job"}, Logger: logs}
 			info := &youtube.VideoInfo{Formats: []youtube.Format{{Itag: 140, URL: "https://example.invalid/videoplayback?id=1", Source: "web_creator"}}}
-			refreshGvsCredentials(context.Background(), job, info, 140, nil, nil, fake, binding, "test")
+			refreshGvsCredentials(context.Background(), job, info, 140, nil, &linkHolder{}, fake, binding, "test")
 			line := onlyPotLine(logs, "[POT] credential refresh")
 			if line == nil {
 				t.Fatalf("no [POT] credential refresh line: %v", logs.lines())

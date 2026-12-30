@@ -2,10 +2,11 @@ package worker
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"testing"
 
-	"github.com/vampiricwulf/Moombox/internal/cipher"
+	"github.com/vampiricwulf/Moombox/internal/config"
 	"github.com/vampiricwulf/Moombox/internal/cookies"
 	"github.com/vampiricwulf/Moombox/internal/database"
 	"github.com/vampiricwulf/Moombox/internal/youtube"
@@ -58,7 +59,7 @@ func TestRefreshGvsCredentialsAdoptsTheFreshPlayerURL(t *testing.T) {
 				Formats: []youtube.Format{{Itag: 140, URL: "https://setup.invalid/videoplayback?id=1&n=abc123", Source: "web_creator"}},
 			}
 
-			baseURL, _ := refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, nil, nil, "vd-123", "test")
+			baseURL, _ := refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, &linkHolder{}, nil, "vd-123", "test")
 
 			if baseURL != tc.wantURL {
 				t.Errorf("baseURL = %q, want %q", baseURL, tc.wantURL)
@@ -78,14 +79,13 @@ func TestRefreshGvsCredentialsAdoptsTheFreshPlayerURL(t *testing.T) {
 // named a player (G2). For one that named none it does the half that needs
 // no player — the POT and visitor data dropped, so the re-extraction the
 // engine's refresh path leads to starts from fresh ones — asks the solver
-// nothing, drops no solver for the empty player URL, and returns "".
+// nothing, reports no player, and returns "".
 //
 // Mutants: the PlayerURL gate restored on the DASH video, DASH audio or HLS
-// hook (that hook is nil); invalidate403Caches dropping a solver for "" (the
-// solver's "invalidated" line). The hook's own empty-player return is belt
-// and braces since audit W7: without it resolveFreshDashURL asks no solver
-// either (RoutedDecryptNInURL refuses an n it has no player for), and returns
-// "" for a URL it did not change.
+// hook (that hook is nil); a report for "" passed on to the solver. The hook's
+// own empty-player return is belt and braces since audit W7: without it
+// resolveFreshDashURL asks no solver either (RoutedDecryptNInURL refuses an n
+// it has no player for), and returns "" for a URL it did not change.
 func TestCipherFailureHooksNeedNoPlayerURL(t *testing.T) {
 	// The MPD's segments carry no n. Live ones carry one in the path, and
 	// without a player URL to solve it with the setup fails before any hook
@@ -116,24 +116,21 @@ func TestCipherFailureHooksNeedNoPlayerURL(t *testing.T) {
 				nCalls.Add(1)
 				return "solved", nil
 			}}
-			gojaLogs := &captureLogger{}
-			goja, err := cipher.NewGojaResolver(t.TempDir(), gojaLogs)
-			if err != nil {
-				t.Fatalf("NewGojaResolver: %v", err)
-			}
+			players, heard := playersThatHear(t)
 			info := &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlaybackWaitExempt: true} // no PlayerURL
 			h := &manifestHandler{}
 			var res *DownloadResult
+			var err error
 			if kind == "DASH" {
 				h.body = mpd
 				info.DashManifestURL, info.DashManifestSource = "http://m.invalid/api/manifest/dash/id/abc", "tv_auth"
 				serveInBubble(t, h)
-				res, err = DownloadDash(context.Background(), job, info, routed, goja, nil, nil)
+				res, err = DownloadDash(context.Background(), job, info, routed, players, nil, nil)
 			} else {
 				h.body = potTestMaster
 				info.HlsManifestURL, info.HlsManifestSource = "http://m.invalid/api/manifest/hls_variant/id/abc/file/index.m3u8", "tv_auth"
 				serveInBubble(t, h)
-				res, err = DownloadHls(context.Background(), job, info, routed, goja, nil, nil)
+				res, err = DownloadHls(context.Background(), job, info, routed, players, nil, nil)
 			}
 			if err != nil {
 				t.Fatalf("Download%s: %v", kind, err)
@@ -157,10 +154,48 @@ func TestCipherFailureHooksNeedNoPlayerURL(t *testing.T) {
 			if n := nCalls.Load(); n != 0 {
 				t.Errorf("the solver was asked %d times; with no player there is nothing to ask it", n)
 			}
-			for _, line := range gojaLogs.lines() {
-				if line[0] == "cipher: invalidated solver" {
-					t.Errorf("a solver was invalidated for the empty player URL: %v", line)
-				}
+			if got := heard(); len(got) != 0 {
+				t.Errorf("the solver has heard of a refused link of the players %q, but there is none", got)
+			}
+		})
+	}
+}
+
+// TestARefusedURLReportsItsPlayer follows Solver and Players from the worker's
+// dependencies to a recording, at its start and after a refresh: the n of the
+// URLs is solved by that solver, and a refused URL is reported to those
+// players.
+//
+// Mutant: either one not handed on at any step in between. Without the solver
+// the n stays unsolved and the setup fails; without the players nobody hears of
+// the refused URL.
+func TestARefusedURLReportsItsPlayer(t *testing.T) {
+	solver, _ := nSolver(solvedAs, nil)
+	players, heard := playersThatHear(t)
+	o := NewDownloadWorker(openTestDB(t), nil, &config.MoomboxConfig{}, &discardLogger{},
+		&DownloadWorkerDeps{Solver: solver, Players: players}).orchestrator
+	info := manifestlessPotInfo("tv_auth", "tv_auth")
+	info.PlayerURL = nPlayer
+	for i := range info.Formats {
+		info.Formats[i].URL += "&n=" + nChal
+	}
+	for name, setUp := range map[string]func(*JobContext) (*DownloadResult, error){
+		"start": func(job *JobContext) (*DownloadResult, error) {
+			return ManifestlessDashStrategy.Download(t.Context(), job, info, o.strategyDeps())
+		},
+		"refresh": func(job *JobContext) (*DownloadResult, error) {
+			return o.refreshDownload(t.Context(), job, info, false)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			job, _ := vodPotJob(t)
+			res, err := setUp(job)
+			if err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			res.VideoDownloader.OnCipherFailure()
+			if got := heard(); !slices.Equal(got, []string{nPlayer}) {
+				t.Errorf("the solver has heard of the players %q, want %q", got, nPlayer)
 			}
 		})
 	}

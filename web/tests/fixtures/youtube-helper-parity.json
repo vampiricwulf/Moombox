@@ -1,0 +1,11 @@
+{
+  "comment": "One rule, two languages: Go ythelper.Status.Warning and utils.js youtubeHelperWarning. `status` is what GET /api/status answers, cut down to the one field that the rule reads. A dashboard tab can also meet a version of Moombox that does not send the field, and then there is nothing to warn of.",
+  "cases": [
+    { "name": "no field", "status": {}, "warning": "" },
+    { "name": "all is well", "status": { "youtubeHelper": { "tokens": { "failing": false }, "signatures": { "failing": false } } }, "warning": "" },
+    { "name": "a first failure, which is no warning yet", "status": { "youtubeHelper": { "tokens": { "failing": false, "reason": "no answer", "nextCheck": "2026-12-29T12:00:30Z" }, "signatures": { "failing": false } } }, "warning": "" },
+    { "name": "tokens fail", "status": { "youtubeHelper": { "tokens": { "failing": true, "reason": "no answer", "since": "2026-12-29T12:00:00Z", "nextCheck": "2026-12-29T12:06:30Z" }, "signatures": { "failing": false } } }, "warning": "tokens" },
+    { "name": "signatures fail", "status": { "youtubeHelper": { "tokens": { "failing": false }, "signatures": { "failing": true, "reason": "no solver answers for player 0004de42", "since": "2026-12-29T12:00:00Z", "nextCheck": "2026-12-29T12:06:30Z" } } }, "warning": "signatures" },
+    { "name": "both fail", "status": { "youtubeHelper": { "tokens": { "failing": true, "reason": "the script worker cannot be started" }, "signatures": { "failing": true, "reason": "the script worker cannot be started" } } }, "warning": "both" }
+  ]
+}

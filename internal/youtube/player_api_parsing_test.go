@@ -551,7 +551,7 @@ func TestParseFormats_DefaultsSigKey(t *testing.T) {
 func TestDeduplicateFormats_SameAuthPrefersFirstInsertion(t *testing.T) {
 	// When two formats share the same itag AND auth level, the first one
 	// inserted into the pool wins. This is the guarantee
-	// parseFormatsWithCipher relies on to prefer adaptiveFormats over the
+	// parseFormats relies on to prefer adaptiveFormats over the
 	// legacy muxed formats[] array (adaptiveFormats is iterated first).
 	webAuth := AuthLevelWeb
 	pool := []Format{

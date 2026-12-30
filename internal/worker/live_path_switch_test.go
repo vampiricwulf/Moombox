@@ -56,10 +56,6 @@ func (s *gateSolver) N(context.Context, string, string) (string, error) {
 	return "", errors.New("n solve failed")
 }
 
-func (s *gateSolver) Batch(context.Context, string, []string, []string) (map[string]string, map[string]string, error) {
-	return nil, nil, errors.New("gateSolver: Batch not used")
-}
-
 // splitSender is a notification sender that runs onSplit when a quality
 // split is announced, ahead of the new part's refresh.
 type splitSender struct{ onSplit func() }
@@ -144,11 +140,11 @@ func TestLiveRefreshFailingOnTheChallengesSwitchesPathInANewPart(t *testing.T) {
 					t.Fatal(err)
 				}
 				o := w.orchestrator
-				o.routedCipher, o.cipherSolver, o.potProvider = failingSigSolver{}, nil, &bgutils.PotProvider{}
+				o.solver, o.potProvider = failingSigSolver{}, &bgutils.PotProvider{}
 				if tc.split {
 					gate := &gateSolver{}
 					gate.open.Store(true)
-					o.routedCipher = gate
+					o.solver = gate
 					o.notifier = splitSender{onSplit: func() { gate.open.Store(false) }}
 				}
 				o.SetFfmpegPath(filepath.Join(t.TempDir(), "no-ffmpeg"))
@@ -423,7 +419,7 @@ func TestNoJSCaptureRefreshesOnTheNoJSFormats(t *testing.T) {
 				ManifestlessDashStrategy = ms
 			}
 			before := len(ms.seen)
-			o := &DownloadOrchestrator{logger: discardLogger{}, routedCipher: failingSigSolver{}}
+			o := &DownloadOrchestrator{logger: discardLogger{}, solver: failingSigSolver{}}
 			if _, err := o.refreshDownload(context.Background(), job, info, false); err != nil && tc.wantVO {
 				t.Fatalf("refreshDownload = %v", err)
 			}
@@ -445,7 +441,7 @@ func TestNoJSCaptureRefreshesOnTheNoJSFormats(t *testing.T) {
 	}
 }
 
-// TestLiveLoopSeamsAreTheProductionMethods pins the live loop's two package
+// TestLiveLoopSeamsAreTheProductionMethods pins the live loop's three package
 // seams to the methods production runs.
 func TestLiveLoopSeamsAreTheProductionMethods(t *testing.T) {
 	if reflect.ValueOf(liveVideoInfo).Pointer() != reflect.ValueOf((*youtube.Service).GetVideoInfo).Pointer() {
@@ -453,6 +449,9 @@ func TestLiveLoopSeamsAreTheProductionMethods(t *testing.T) {
 	}
 	if reflect.ValueOf(runLiveDownloaders).Pointer() != reflect.ValueOf((*DownloadOrchestrator).runDownloaders).Pointer() {
 		t.Error("runLiveDownloaders is not (*DownloadOrchestrator).runDownloaders")
+	}
+	if reflect.ValueOf(liveQualityProbe).Pointer() != reflect.ValueOf((*DownloadOrchestrator).buildYouTubeProbeFn).Pointer() {
+		t.Error("liveQualityProbe is not (*DownloadOrchestrator).buildYouTubeProbeFn")
 	}
 }
 

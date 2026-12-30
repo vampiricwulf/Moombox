@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -110,7 +108,7 @@ func TestDashAndHlsSetupFailOnAnUnsolvedN(t *testing.T) {
 		maxAsked int32 // the solver is asked at most this often
 	}
 	rows := []row{
-		{name: "the solver fails", player: nPlayer, err: errors.New("sidecar down"), wantErr: true, maxAsked: 1},
+		{name: "the solver fails", player: nPlayer, err: errors.New("no script worker"), wantErr: true, maxAsked: 1},
 		{name: "the solver answers with the exception sentinel", player: nPlayer, answer: sentinelOf, wantErr: true, maxAsked: 1},
 		{name: "no player URL to solve with", answer: solvedAs, wantErr: true},
 		{name: "solved", player: nPlayer, answer: solvedAs, maxAsked: 2},
@@ -277,28 +275,12 @@ func TestDashInitializationURLGetsItsNSolved(t *testing.T) {
 // re-solve returns a URL only when it solved the n in it. It used to log
 // "fresh n-param decryption succeeded" and hand the engine whatever came
 // back — the URL unchanged when the n could not be solved or there was none,
-// or the player's exception sentinel installed as if it were the answer —
-// after a legacy goja pass that re-ran the solve RoutedDecryptNInURL's own
-// fallback had just run.
+// or the player's exception sentinel installed as if it were the answer.
 //
 // Mutants: the unchanged-URL case returning the URL (the no-n row hands it
 // back); cipher's sentinel check dropped (the sentinel row hands back the
 // sentinel URL); the old function restored (the sentinel row again).
 func TestResolveFreshDashURLHandsBackOnlyASolvedURL(t *testing.T) {
-	// A goja resolver that could not help if it were asked, so every row is
-	// decided by the routed answer. With a routed solver it is not asked at
-	// all: goja is the composite's to ask, last (owner rulings RV-11 and
-	// RV-12). Its player fetch is answered 404 (loopback, never proxied), a
-	// definite answer cipher does not retry, should that ever change.
-	playerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.NotFound(w, r)
-	}))
-	t.Cleanup(playerSrv.Close)
-	unfetchable := playerSrv.URL + "/s/player/cafef00d/player_ias.vflset/en_US/base.js"
-	goja, err := cipher.NewGojaResolver(t.TempDir(), &discardLogger{})
-	if err != nil {
-		t.Fatalf("NewGojaResolver: %v", err)
-	}
 	const withN = "https://r4---sn.googlevideo.com/videoplayback/id/abc.1/itag/299/n/" + nChal + "/sq/1"
 	for _, tc := range []struct {
 		name   string
@@ -309,13 +291,13 @@ func TestResolveFreshDashURLHandsBackOnlyASolvedURL(t *testing.T) {
 	}{
 		{"solved", withN, solvedAs, nil, strings.Replace(withN, nChal, nSolved, 1)},
 		{"the solver answers with the exception sentinel", withN, sentinelOf, nil, ""},
-		{"the solver fails", withN, nil, errors.New("sidecar down"), ""},
+		{"the solver fails", withN, nil, errors.New("no script worker"), ""},
 		{"the URL carries no n", "https://r4---sn.googlevideo.com/videoplayback/id/abc.1/itag/299/sq/1", solvedAs, nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			routed, _ := nSolver(tc.answer, tc.err)
 			logs := &captureLogger{}
-			got := resolveFreshDashURL(context.Background(), "job1", routed, goja, unfetchable, tc.orig, logs)
+			got := resolveFreshDashURL(context.Background(), "job1", routed, nPlayer, tc.orig, logs)
 			if got != tc.want {
 				t.Errorf("resolveFreshDashURL = %q, want %q", got, tc.want)
 			}
@@ -340,7 +322,7 @@ func TestResolveFreshDashURLHandsBackOnlyASolvedURL(t *testing.T) {
 // systemic — no candidate left once the broken itag is excluded, or
 // candidates left of which the re-selection picks none (here an audio
 // rendition, for a video stream) — each keep the resolve error: a signature
-// the routed solver failed with an error of its own, the sidecar up.
+// the solver failed with an error of its own, which is not systemic.
 //
 // Mutants: cipher's routed n failure back to a Warn and the URL as it came
 // (the n rows resolve); either of resolveManifestlessStream's give-ups
@@ -357,7 +339,7 @@ func TestVodAndManifestFreeTreatAnUnsolvedNAsAResolveFailure(t *testing.T) {
 
 	job, _ := vodPotJob(t)
 	result := &DownloadResult{HasVideo: true, VideoFormat: &video}
-	v, a, err := resolveVodURLs(context.Background(), job, result, []youtube.Format{video, other}, nil, nil, routed, nil, nPlayer)
+	v, a, err := resolveVodURLs(context.Background(), job, result, []youtube.Format{video, other}, nil, nil, routed, nPlayer)
 	if !errors.Is(err, cipher.ErrNUnsolved) || !errors.Is(err, errChallengesUnsolvable) {
 		t.Errorf("resolveVodURLs = %q, %q, %v; want a resolve failure carrying cipher.ErrNUnsolved, marked errChallengesUnsolvable", v, a, err)
 	}
@@ -370,7 +352,7 @@ func TestVodAndManifestFreeTreatAnUnsolvedNAsAResolveFailure(t *testing.T) {
 	asked.Store(0)
 	u, _, err := resolveManifestlessStream(context.Background(), []youtube.Format{video, other}, []DashStreamInfo{cand, cand2}, &cand,
 		0, 0, true, "", false, true,
-		routed, nil, nPlayer, map[int]bool{}, &discardLogger{})
+		routed, nPlayer, map[int]bool{}, &discardLogger{})
 
 	if !errors.Is(err, cipher.ErrNUnsolved) || !errors.Is(err, errChallengesUnsolvable) {
 		t.Errorf("resolveManifestlessStream = %q, %v; want cipher.ErrNUnsolved, marked errChallengesUnsolvable", u, err)
@@ -392,7 +374,7 @@ func TestVodAndManifestFreeTreatAnUnsolvedNAsAResolveFailure(t *testing.T) {
 	} {
 		u, _, err := resolveManifestlessStream(context.Background(), []youtube.Format{signed}, tc.candidates, &cand,
 			0, 0, true, "", false, true,
-			routed, nil, nPlayer, map[int]bool{}, &discardLogger{})
+			routed, nPlayer, map[int]bool{}, &discardLogger{})
 
 		if msg := fmt.Sprint(err); !strings.Contains(msg, tc.giveUp) || !strings.Contains(msg, "Sig not implemented") || errors.Is(err, errChallengesUnsolvable) {
 			t.Errorf("resolveManifestlessStream, %s = %q, %v; want the %q give-up carrying the solver's own error, unmarked", tc.name, u, err, tc.giveUp)
@@ -405,10 +387,9 @@ func TestVodAndManifestFreeTreatAnUnsolvedNAsAResolveFailure(t *testing.T) {
 // answered used to come back as the URL with its n as sent, err nil — which
 // the refresh installed, swapping a working URL for one that is refused. Now
 // such a refresh keeps the current URL, and the next one solves its own fresh
-// n again rather than reusing anything: a solver that recovered (the sidecar
-// back, its exception-sentinel answer no longer cached) is installed then.
-// Both refresh paths: the segmented one (refreshGvsCredentials) and the
-// whole-file one (refreshVodURL).
+// n again rather than reusing anything: the answer of a solver that has
+// recovered is installed then. Both refresh paths: the segmented one
+// (refreshGvsCredentials) and the whole-file one (refreshVodURL).
 //
 // Mutants: cipher's sentinel check dropped (the first refresh installs the
 // sentinel URL); RoutedResolveURL's routed failure back to a Warn (the first
@@ -420,7 +401,7 @@ func TestRefreshResolvesTheFreshNEachTime(t *testing.T) {
 		err    error
 	}{
 		{"the exception sentinel", sentinelOf, nil},
-		{"a solver error", nil, errors.New("sidecar restarting")},
+		{"a solver error", nil, errors.New("the script worker died")},
 	} {
 		for _, path := range []string{"segmented", "whole-file"} {
 			t.Run(path+"/"+first.name, func(t *testing.T) {
@@ -457,7 +438,7 @@ func TestRefreshResolvesTheFreshNEachTime(t *testing.T) {
 				if path == "segmented" {
 					info := &youtube.VideoInfo{PlayerURL: nPlayer, Formats: []youtube.Format{{Itag: 137, URL: current, Source: "tv_auth"}}}
 					refresh = func() string {
-						u, _ := refreshGvsCredentials(context.Background(), job, info, 137, routed, nil, nil, "vd", "test")
+						u, _ := refreshGvsCredentials(context.Background(), job, info, 137, routed, &linkHolder{}, nil, "vd", "test")
 						return u
 					}
 				} else {

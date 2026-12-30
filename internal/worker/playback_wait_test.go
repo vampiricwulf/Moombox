@@ -248,7 +248,7 @@ func TestDownloadVodWaitsOutThePreRollAd(t *testing.T) {
 
 	t.Run("a missing_pot shadow waits for its own response", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			fakeVodMint(t, "", errors.New("sidecar down"))
+			fakeVodMint(t, "", errors.New("no script worker"))
 			job, logs := vodPotJob(t)
 			now := time.Now()
 			info := vodPotInfo("web_creator", "web_creator")
@@ -703,7 +703,7 @@ func TestRefreshGvsCredentialsWaitsWithinItsBudget(t *testing.T) {
 							t.Errorf("refreshGvsCredentials panicked: %v", p)
 						}
 					}()
-					gotURL, gotToken = refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, nil, fake, "vd-123", "manifestless DASH audio")
+					gotURL, gotToken = refreshGvsCredentials(context.Background(), job, videoInfo, 140, solver, &linkHolder{}, fake, "vd-123", "manifestless DASH audio")
 					returnedAt = time.Since(start)
 				}()
 				<-done

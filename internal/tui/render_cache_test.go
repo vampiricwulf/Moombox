@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/vampiricwulf/Moombox/internal/database"
+	"github.com/vampiricwulf/Moombox/internal/ythelper"
 )
 
 // inSameSecond runs fn and reports whether the wall-clock second held still
@@ -613,7 +614,7 @@ func TestStatusBarTallyIsStoredNotRecomputed(t *testing.T) {
 // TestStatusBarCacheKeyCoversEveryInput is the completeness pin: a cache is
 // only as correct as its key, and the status bar has ten inputs — six setters
 // plus four fields written directly, because ShowChordHint and SelectedCount
-// are public and offline/sidecarDown are package-internal, with no setter
+// are public and offline/helperWarning are package-internal, with no setter
 // between any of them and the field. Each row requires the rendered bar to
 // move when that input does.
 //
@@ -672,7 +673,7 @@ func TestStatusBarCacheKeyCoversEveryInput(t *testing.T) {
 		{"chord hint", func(m *StatusBarModel) { m.ShowChordHint = true }},
 		{"selected count", func(m *StatusBarModel) { m.SelectedCount = 3 }},
 		{"offline", func(m *StatusBarModel) { m.offline = true }},
-		{"sidecar down", func(m *StatusBarModel) { m.sidecarDown = true }},
+		{"helper warning", func(m *StatusBarModel) { m.helperWarning = ythelper.WarnTokens }},
 		{"disk held", func(m *StatusBarModel) { m.SetDiskHeld(true) }},
 		{"backfill failed", func(m *StatusBarModel) {
 			m.SetBackfillStatus("UC456", "Another Channel", "videos", 0, BackfillError)

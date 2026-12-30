@@ -1,0 +1,659 @@
+package jsworker
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/vampiricwulf/Moombox/internal/jsengine"
+	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
+)
+
+// client is Moombox's side of a worker that runs in this process. The messages go
+// through memory. One goroutine may use it.
+type client struct {
+	t      *testing.T
+	worker *worker
+	out    io.Writer // where the worker's messages go
+	in     io.WriteCloser
+	exit   chan int // gets the worker's exit code
+
+	mu      sync.Mutex // guards the rest
+	last    int64
+	waiting map[int64]chan wire.Message
+}
+
+// newClient starts a worker. When the test ends, the worker does, and nothing of it
+// is left.
+func newClient(t *testing.T) *client {
+	t.Helper()
+	goroutines := runtime.NumGoroutine()
+	requests, in := io.Pipe()
+	fromWorker, out := io.Pipe()
+	c := &client{
+		t: t, worker: newWorker(out), out: out, in: in,
+		exit: make(chan int, 1), waiting: map[int64]chan wire.Message{},
+	}
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("panic: %v", r)
+			}
+		}()
+		c.exit <- c.worker.run("9.9.9", []string{"moombox", wire.Arg, wire.Protocol}, requests)
+	}()
+	hello := make(chan wire.Message, 1)
+	c.waiting[0] = hello // it has no number
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("panic: %v", r)
+			}
+		}()
+		c.receive(bufio.NewReader(fromWorker))
+		fromWorker.Close()
+	}()
+	t.Cleanup(func() {
+		in.Close()
+		if code := <-c.exit; code != 0 {
+			t.Errorf("the worker exits with %d, want 0", code)
+		}
+		c.mu.Lock()
+		missing := slices.Collect(maps.Values(c.waiting))
+		c.mu.Unlock()
+		for _, answer := range missing {
+			wait(answer)
+		}
+		for _, p := range c.worker.pages {
+			p.Lock()
+			p.close()
+			p.Unlock()
+		}
+		for _, p := range c.worker.players.loaded {
+			p.engine.Close()
+		}
+		out.Close()
+		// What a request does after its answer must not reach into the next test.
+		for end := time.Now().Add(time.Minute); runtime.NumGoroutine() > goroutines; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%d goroutines of the worker are left", runtime.NumGoroutine()-goroutines)
+			}
+		}
+	})
+	want := wire.Message{Hello: &wire.Hello{Protocol: wire.Protocol, Version: "9.9.9"}}
+	if first, ok := wait(hello); !ok || !reflect.DeepEqual(first, want) {
+		t.Fatalf("the first message is %+v, want Hello", first)
+	}
+	return c
+}
+
+// receive hands each answer to whoever waits for it. When no more come, those who
+// still wait find their channel closed.
+func (c *client) receive(messages *bufio.Reader) {
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for id, answer := range c.waiting {
+			close(answer)
+			delete(c.waiting, id)
+		}
+	}()
+	for {
+		m, err := wire.Read(messages)
+		if err == io.EOF {
+			return
+		}
+		if err != nil {
+			c.t.Errorf("reading the worker's messages: %v", err)
+			return
+		}
+		c.mu.Lock()
+		answer := c.waiting[m.ID]
+		delete(c.waiting, m.ID)
+		c.mu.Unlock()
+		if answer == nil {
+			c.t.Errorf("an answer to request %d, which waits for none: %s", m.ID, show(m))
+			continue
+		}
+		answer <- m
+	}
+}
+
+// send sends a request. The answer comes on the channel.
+func (c *client) send(op wire.Op, body any, files ...[]byte) <-chan wire.Message {
+	c.t.Helper()
+	m := wire.Message{Op: op, Files: files}
+	if body != nil {
+		text, err := json.Marshal(body)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		m.Body = text
+	}
+	answer := make(chan wire.Message, 1)
+	c.mu.Lock()
+	c.last += 7 // which numbers they are is up to Moombox
+	m.ID = c.last
+	c.waiting[m.ID] = answer
+	c.mu.Unlock()
+	if err := wire.Write(c.in, m); err != nil {
+		c.mu.Lock()
+		delete(c.waiting, m.ID)
+		c.mu.Unlock()
+		c.t.Fatalf("sending %s: %v", op, err)
+	}
+	return answer
+}
+
+// wait returns an answer, or false if none comes. The longest limit of a request in
+// these tests is 20 s.
+func wait(answer <-chan wire.Message) (m wire.Message, ok bool) {
+	select {
+	case m, ok = <-answer:
+	case <-time.After(30 * time.Second):
+	}
+	return m, ok
+}
+
+// ask sends a request that must not fail and returns the answer.
+func (c *client) ask(op wire.Op, body any, files ...[]byte) wire.Message {
+	c.t.Helper()
+	return c.mustWork(string(op), c.send(op, body, files...))
+}
+
+func (c *client) mustWork(what string, answer <-chan wire.Message) wire.Message {
+	c.t.Helper()
+	m, ok := wait(answer)
+	if !ok {
+		c.t.Fatalf("%s gives no answer", what)
+	}
+	if m.Err != nil {
+		c.t.Fatalf("%s gives an error of kind %s: %v", what, m.Err.Kind, m.Err)
+	}
+	return m
+}
+
+func (c *client) mustFail(what string, answer <-chan wire.Message, kind wire.Kind) {
+	c.t.Helper()
+	m, ok := wait(answer)
+	if !ok {
+		c.t.Fatalf("%s gives no answer", what)
+	}
+	if m.Err == nil || m.Err.Kind != kind || m.Body != nil || m.Files != nil {
+		c.t.Errorf("%s gives %s, want an error of kind %s and nothing else", what, show(m), kind)
+	}
+}
+
+// show describes an answer for a test that did not want it.
+func show(m wire.Message) string {
+	return fmt.Sprintf("the body %.80q, %d attachments and the error %v", m.Body, len(m.Files), m.Err)
+}
+
+// bodyOf returns what is in an answer.
+func bodyOf[T any](t *testing.T, m wire.Message) (body T) {
+	t.Helper()
+	if err := json.Unmarshal(m.Body, &body); err != nil {
+		t.Fatalf("the answer has the body %.200q: %v", m.Body, err)
+	}
+	return body
+}
+
+func (c *client) openPage() (page int) {
+	c.t.Helper()
+	if raceEnabled {
+		c.t.Skip("the page is too slow under the race detector")
+	}
+	return bodyOf[int](c.t, c.ask(wire.OpOpenPage, nil))
+}
+
+// botGuard runs script on a page in the place of Google's.
+func (c *client) botGuard(page int, script string) <-chan wire.Message {
+	c.t.Helper()
+	in := wire.BotGuardIn{Page: page, GlobalName: "standin", Ytcfg: json.RawMessage("{}")}
+	return c.send(wire.OpBotGuard, in, []byte(script), in.Ytcfg)
+}
+
+func (c *client) token(page int, binding string) <-chan wire.Message {
+	c.t.Helper()
+	return c.send(wire.OpToken, wire.TokenIn{Page: page, IntegrityToken: "AAAA", Binding: binding})
+}
+
+// load loads a player whose prepared text is given.
+func (c *client) load(player, prepared string) {
+	c.t.Helper()
+	c.ask(wire.OpLoad, wire.LoadIn{Player: player}, compiled(c.t, prepared))
+}
+
+func (c *client) solve(player string, ns ...string) <-chan wire.Message {
+	c.t.Helper()
+	return c.send(wire.OpSolve, wire.SolveIn{Player: player, Ns: ns})
+}
+
+// Scripts in the place of Google's.
+var (
+	echo  = makingTokens("return function(b){return b}") // its token is the binding
+	stuck = answering("setInterval(function(){},100)")   // until its 10 s are over
+)
+
+func TestAWorkerMakesTokens(t *testing.T) {
+	c := newClient(t)
+	page := c.openPage()
+	// As a part of the body this ytcfg would be too much for a line.
+	in := wire.BotGuardIn{
+		Page: page, Program: "P", GlobalName: "standin", Binding: json.RawMessage(`{"e":"x"}`),
+		Ytcfg: json.RawMessage(`{"text":"` + strings.Repeat("<", wire.MaxLine) + `"}`),
+	}
+	script := answering(`args[2].push(function(){return function(b){return b}});
+		done(JSON.stringify([program, args[0], window.yt.config_.text.length]))`)
+	answer := c.ask(wire.OpBotGuard, in, []byte(script), in.Ytcfg)
+	if want := `["P",{"e":"x"},1048576]`; answer.Body != nil || len(answer.Files) != 1 || string(answer.Files[0]) != want {
+		t.Errorf("BotGuard's answer is %s, want the attachment %s", show(answer), want)
+	}
+	wantBytes(t, "the binding", bodyOf[string](t, c.mustWork("a token", c.token(page, "vid"))), nil, "vid")
+
+	// Whoever still has the number of a closed page must not get at somebody else's.
+	c.ask(wire.OpClosePage, page)
+	if next := c.openPage(); next == page {
+		t.Errorf("the page after that has the number %d again", next)
+	}
+}
+
+// The time of a synctest bubble goes on only when nothing in it runs. So what does
+// not have to wait takes none.
+func TestAPageThatIsStuckHoldsUpNoOther(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newClient(t)
+		page, other := c.openPage(), c.openPage()
+		c.mustWork("BotGuard", c.botGuard(other, echo))
+		waiting := c.botGuard(page, stuck)
+		synctest.Wait() // until it does
+		start := time.Now()
+		c.mustWork("a token on another page", c.token(other, "vid"))
+		c.load("player", "_result.n = (challenge) => challenge + '_n'")
+		c.mustWork("solving", c.solve("player", "1"))
+		if took := time.Since(start); took != 0 {
+			t.Errorf("the other requests took %v, want no time", took)
+		}
+		c.mustFail("BotGuard on the page that is stuck", waiting, wire.KindTime)
+		if took := time.Since(start); took != 10*time.Second {
+			t.Errorf("the page was stuck for %v, want 10 s", took)
+		}
+	})
+}
+
+// On Windows a player that hangs in its script would keep the page's engine from
+// running any (see jsengine.New). So this one hangs before it has an engine.
+func TestAPlayerThatIsStuckHoldsUpNoOther(t *testing.T) {
+	c := newClient(t)
+	page := 0
+	if !raceEnabled {
+		page = c.openPage()
+		c.mustWork("BotGuard", c.botGuard(page, echo))
+	}
+	const script = "_result.n = (challenge) => challenge + '_n'"
+	code := compiled(t, script)
+	begun, goOn := make(chan struct{}), make(chan struct{})
+	create := newEngine
+	replaceNewEngine(t, func(memoryLimit int) (*jsengine.Engine, error) {
+		close(begun)
+		<-goOn
+		return create(memoryLimit)
+	})
+	release := sync.OnceFunc(func() { close(goOn) })
+	t.Cleanup(release)
+
+	loading := c.send(wire.OpLoad, wire.LoadIn{Player: "player"}, code)
+	<-begun
+	solving := c.solve("player", "1") // waits for the load
+	c.ask(wire.OpPrepare, wire.PrepareIn{By: wire.ByPort}, []byte(synthPlayer))
+	c.mustFail("nonsense", c.send("nonsense", nil), wire.KindRequest)
+	if page != 0 {
+		c.mustWork("a token", c.token(page, "vid"))
+	}
+	select {
+	case <-loading:
+		t.Fatal("the load is over before it could go on")
+	case <-solving:
+		t.Fatal("a player answers that is not loaded yet")
+	default:
+	}
+	release()
+	c.mustWork("loading", loading)
+	c.mustWork("solving", solving)
+}
+
+// replaceNewEngine has the worker get its engines from create until the test ends.
+func replaceNewEngine(t *testing.T, create func(memoryLimit int) (*jsengine.Engine, error)) {
+	original := newEngine
+	newEngine = create
+	t.Cleanup(func() { newEngine = original })
+}
+
+// barePage returns a page without jsdom, which would be too slow under the race
+// detector. Its tokens are the binding, as text.
+func barePage(t *testing.T) *page {
+	t.Helper()
+	e, err := newEngine(16 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const script = `globalThis[Symbol.for("mb")] = {
+		runTimers: () => Infinity,
+		token(integrityToken, binding) { this.over = true; this.result = () => binding; },
+	}`
+	if _, err := eval(within(t, time.Minute), e, script); err != nil {
+		t.Fatal(err)
+	}
+	return &page{engine: e, ran: true}
+}
+
+// Pages come and go here while others are in use. All other tests with a page skip
+// under the race detector, so this is what it sees of the pages' locks.
+func TestManyPagesAtOnce(t *testing.T) {
+	c := newClient(t)
+	type request struct {
+		page    int
+		binding string
+		answer  <-chan wire.Message
+	}
+	var tokens []request
+	var closings []<-chan wire.Message
+	var bare []*page // made before, because on Windows two engines wait for each other
+	for range 8 {
+		bare = append(bare, barePage(t))
+	}
+	var pages []int
+	for _, p := range bare {
+		number := c.worker.keep(p)
+		pages = append(pages, number)
+		if got := bodyOf[string](t, c.mustWork("a token", c.token(number, "first"))); got != "first" {
+			t.Errorf("page %d gives %q, want its token", number, got)
+		}
+		ask := func(binding string) {
+			tokens = append(tokens, request{number, binding, c.token(number, binding)})
+		}
+		ask("before a")
+		ask("before b")
+		closings = append(closings, c.send(wire.OpClosePage, number))
+		ask("after")
+	}
+	for _, r := range tokens {
+		m, ok := wait(r.answer)
+		switch {
+		case !ok:
+			t.Fatalf("page %d gives no answer", r.page)
+		case m.Err != nil && m.Err.Kind == wire.KindNotLoaded: // the page closed first
+		case m.Err != nil || bodyOf[string](t, m) != r.binding:
+			t.Errorf("page %d gives %s for %q, want its token", r.page, show(m), r.binding)
+		}
+	}
+	for _, closing := range closings {
+		c.mustWork("closing", closing)
+	}
+	for _, number := range pages {
+		c.wantClosed(number)
+	}
+}
+
+// slowly is a writer that gives everybody else time after each write.
+type slowly struct{ io.Writer }
+
+func (s slowly) Write(b []byte) (int, error) {
+	n, err := s.Writer.Write(b)
+	time.Sleep(5 * time.Millisecond)
+	return n, err
+}
+
+// These answers have an attachment, so each of them takes two writes. If another
+// message came between the two, reading would fail.
+func TestMessagesGoOutWhole(t *testing.T) {
+	c := newClient(t)
+	c.worker.out = slowly{c.out}
+	var answers []<-chan wire.Message
+	for range 8 {
+		answers = append(answers, c.send(wire.OpPrepare, wire.PrepareIn{By: wire.ByPort}, []byte(synthPlayer)))
+	}
+	for _, answer := range answers {
+		if m := c.mustWork("preparing", answer); len(m.Files) != 1 || len(m.Files[0]) == 0 {
+			t.Errorf("the answer is %s, want an attachment", show(m))
+		}
+	}
+}
+
+// wantClosed checks that a page is closed, and that the worker does not keep it.
+func (c *client) wantClosed(page int) {
+	c.t.Helper()
+	c.worker.pagesMu.Lock()
+	kept := c.worker.pages[page] != nil
+	c.worker.pagesMu.Unlock()
+	if kept {
+		c.t.Errorf("the worker still has page %d", page)
+	}
+	c.mustFail("a token on a closed page", c.token(page, "vid"), wire.KindNotLoaded)
+}
+
+func TestAPageThatFailedIsForgotten(t *testing.T) {
+	c := newClient(t)
+	page := c.openPage()
+	c.mustFail("a script that throws", c.botGuard(page, "throw 'no'"), wire.KindScript)
+	c.wantClosed(page)
+}
+
+// Whoever closes a page has no use for it any more, and does not wait for what still
+// runs on it.
+func TestClosingAPageThatIsBusy(t *testing.T) {
+	c := newClient(t)
+	page := c.openPage()
+	p := c.worker.pages[page]
+	begun, goOn := make(chan struct{}), make(chan struct{})
+	mayFinish := func(string) string { // BotGuard asks every few milliseconds
+		select {
+		case <-begun:
+		default:
+			close(begun)
+		}
+		select {
+		case <-goOn:
+			return "yes"
+		default:
+			return "no"
+		}
+	}
+	if err := p.engine.Define("mayFinish", mayFinish); err != nil {
+		t.Fatal(err)
+	}
+	busy := c.botGuard(page, answering("args[2].push(function(){});setInterval(function(){if(mayFinish()==='yes')done('answer')},5)"))
+	select {
+	case <-begun:
+	case m := <-busy:
+		t.Fatalf("BotGuard gives %s before it may", show(m))
+	}
+	c.ask(wire.OpClosePage, page)
+	c.mustFail("a token after that", c.token(page, "vid"), wire.KindNotLoaded)
+	close(goOn)
+	if m := c.mustWork("BotGuard", busy); len(m.Files) != 1 || string(m.Files[0]) != "answer" {
+		t.Errorf("BotGuard gives %s, want its answer", show(m))
+	}
+	closed := false
+	for end := time.Now().Add(30 * time.Second); !closed && time.Now().Before(end); time.Sleep(time.Millisecond) {
+		p.Lock()
+		closed = p.closed
+		p.Unlock()
+	}
+	if !closed {
+		t.Error("the page stays open")
+	}
+}
+
+func TestAPanicEndsOneRequest(t *testing.T) {
+	c := newClient(t)
+	stderr := redirect(t, &os.Stderr)
+	code := compiled(t, "_result.n = (challenge) => challenge + '_n'")
+	create := newEngine
+	replaceNewEngine(t, func(int) (*jsengine.Engine, error) { panic("out of order") })
+	c.mustFail("a load that panics", c.send(wire.OpLoad, wire.LoadIn{Player: "player"}, code), wire.KindScript)
+	newEngine = create
+	c.ask(wire.OpLoad, wire.LoadIn{Player: "player"}, code)
+	c.mustWork("solving", c.solve("player", "1"))
+
+	text := stderr()
+	if !strings.Contains(text, "out of order") || !strings.Contains(text, "TestAPanicEndsOneRequest") {
+		t.Errorf("stderr has %q, want what the panic says and who called", text)
+	}
+	// Moombox takes such a line for the reason why a worker died. This one lives.
+	for line := range strings.Lines(text) {
+		if strings.HasPrefix(line, "panic:") {
+			t.Errorf("stderr has the line %q", line)
+		}
+	}
+}
+
+// Without an answer the caller would wait for the request's whole limit, and Moombox
+// would take the worker for dead.
+func TestAnAnswerThatIsTooLarge(t *testing.T) {
+	c := newClient(t)
+	c.load("player", "_result.n = (challenge) => '<'.repeat(9000) + challenge + '_n'") // JSON takes 6 bytes for each <
+	var ns []string
+	for i := range 30 {
+		ns = append(ns, fmt.Sprint(i))
+	}
+	c.mustFail("answers that are too large as JSON", c.solve("player", ns...), wire.KindScript)
+	c.mustWork("some that are not", c.solve("player", ns[:3]...))
+
+	page := c.openPage()
+	c.mustWork("BotGuard", c.botGuard(page, makingTokens("return function(){return new Uint8Array(16<<20)}")))
+	took := allocated(func() { c.mustFail("a token of 21 MB", c.token(page, "vid"), wire.KindScript) })
+	if took > 42<<20 {
+		t.Errorf("a token of 21 MB took %d MB outside the engine, want it refused before it is copied again", took>>20)
+	}
+	c.wantClosed(page) // to its caller it has failed like any other, so nobody would ever close it
+}
+
+// allocated returns how many bytes Go allocates while f runs, whether it keeps them or
+// not.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// An interpreter has some megabytes, and its page stays open for long after it has run.
+// Nothing here collects garbage, so this also shows that the worker does.
+func TestAPageDoesNotKeepItsInterpreter(t *testing.T) {
+	const size = 24 << 20
+	inUse := func() int {
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		return int(stats.HeapAlloc)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		c := newClient(t)
+		page := c.openPage()
+		script := echo + "//" + strings.Repeat("x", size)
+		runtime.GC()
+		before := inUse()
+		c.mustWork("BotGuard", c.botGuard(page, script))
+		synctest.Wait() // until the worker has nothing left to do
+		if more := inUse() - before; more > size/2 {
+			t.Errorf("%d MB more are in use after an interpreter of %d MB", more>>20, size>>20)
+		}
+		runtime.KeepAlive(script)
+	})
+}
+
+func TestTheWorkerEndsWithItsInput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newClient(t)
+		c.botGuard(c.openPage(), stuck)
+		start := time.Now()
+		c.in.Close()
+		code := <-c.exit
+		if took := time.Since(start); code != 0 || took != 0 {
+			t.Errorf("the worker ends with %d after %v, want 0 at once, also while a request runs", code, took)
+		}
+		c.exit <- code // newClient wants to see it too
+	})
+}
+
+// redirect puts a file in the place of one of the program's standard files until
+// the test ends. The function that it returns gives what is in it.
+func redirect(t *testing.T, standard **os.File) (content func() string) {
+	t.Helper()
+	f, err := os.Create(filepath.Join(t.TempDir(), "standard"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := *standard
+	*standard = f
+	t.Cleanup(func() {
+		*standard = original
+		f.Close()
+	})
+	return func() string {
+		t.Helper()
+		text, err := os.ReadFile(f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+}
+
+// wantHello checks that out is the message with which a worker begins, and nothing
+// more.
+func wantHello(t *testing.T, out string) {
+	t.Helper()
+	messages := bufio.NewReader(strings.NewReader(out))
+	m, err := wire.Read(messages)
+	if err != nil || m.Hello == nil || *m.Hello != (wire.Hello{Protocol: wire.Protocol, Version: "9.9.9"}) {
+		t.Errorf("the output begins with %+v, %v, want Hello", m, err)
+	}
+	if _, err := wire.Read(messages); err != io.EOF {
+		t.Errorf("after Hello comes %v, want nothing", err)
+	}
+}
+
+// Moombox asks this at every start, and most often it has no argument.
+func TestAProgramWithoutArgumentsIsNoWorker(t *testing.T) {
+	if Requested([]string{"moombox"}) {
+		t.Error("a Moombox without arguments becomes a worker")
+	}
+}
+
+func TestAnotherProtocolIsRefused(t *testing.T) {
+	defer debug.SetGCPercent(debug.SetGCPercent(100)) // Main sets its own
+	for _, args := range [][]string{{wire.Arg, "0"}, {wire.Arg}} {
+		stdout, stderr := redirect(t, &os.Stdout), redirect(t, &os.Stderr)
+		code := Main("9.9.9", append([]string{"moombox"}, args...))
+		if printed := stderr(); code != wire.ExitOtherRelease || printed != "" {
+			t.Errorf("%q: Main returns %d and says %q, want %d and nothing", args, code, printed, wire.ExitOtherRelease)
+		}
+		wantHello(t, stdout())
+	}
+}
+
+func TestOnlyMessagesGoToTheStandardOutput(t *testing.T) {
+	defer debug.SetGCPercent(debug.SetGCPercent(100)) // Main sets its own
+	stdout, stderr := redirect(t, &os.Stdout), redirect(t, &os.Stderr)
+	Main("9.9.9", []string{"moombox", wire.Arg, "0"})
+	fmt.Print("printed by something else")
+	wantHello(t, stdout())
+	if got := stderr(); got != "printed by something else" {
+		t.Errorf("the standard error has %q, want what was printed", got)
+	}
+}

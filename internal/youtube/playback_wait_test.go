@@ -503,6 +503,9 @@ func TestExtractionVerdictIsUpstreamsFirstStatement(t *testing.T) {
 			if info.PlaybackWaitExempt != tc.wantExt {
 				t.Errorf("extraction's verdict = %v, want %v", info.PlaybackWaitExempt, tc.wantExt)
 			}
+			if !info.ExtractedAt.Equal(preRollNow) {
+				t.Errorf("the extraction says that it was made at %v, want %v", info.ExtractedAt, preRollNow)
+			}
 		})
 	}
 }

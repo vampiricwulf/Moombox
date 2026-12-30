@@ -35,9 +35,9 @@ func TestPlayerFetchRetryBounds(t *testing.T) {
 // A 429 says the CDN is struggling, and is.
 //
 // Mutants: Fetch calling fetchInternal once (the blip that clears on the
-// second GET fails it); the bound raised or dropped (the dead CDN is asked
-// more than three times); every ErrPlayerJSFetch retried (the 404 and 403
-// rows are asked three times).
+// third GET fails it); the bound raised or dropped (the dead CDN is asked
+// more than three times); every ErrPlayerJSFetch retried (the 404 row is
+// asked three times).
 func TestAColdPlayerFetchIsTriedThreeTimes(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -46,12 +46,10 @@ func TestAColdPlayerFetchIsTriedThreeTimes(t *testing.T) {
 		wantGets int32
 		wantErr  bool
 	}{
-		{"a blip that clears on the second GET", 1, http.StatusServiceUnavailable, 2, false},
-		{"one that clears on the third", 2, http.StatusServiceUnavailable, 3, false},
+		{"a blip that clears on the third GET", 2, http.StatusServiceUnavailable, 3, false},
 		{"a CDN that stays down", 99, http.StatusServiceUnavailable, 3, true},
 		{"a CDN that rate-limits, then serves", 1, http.StatusTooManyRequests, 2, false},
 		{"a player the CDN says is gone", 99, http.StatusNotFound, 1, true},
-		{"a player the CDN refuses", 99, http.StatusForbidden, 1, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -66,17 +64,17 @@ func TestAColdPlayerFetchIsTriedThreeTimes(t *testing.T) {
 					_, _ = w.Write([]byte("// player JS"))
 				}))
 				defer func() { playerHTTPClient = orig }()
-				pc, err := NewPlayerCache(t.TempDir(), nopPlayerCacheLogger{})
+				pc, err := NewPlayerCache(t.TempDir(), testLogger{})
 				if err != nil {
 					t.Fatal(err)
 				}
-				js, _, err := pc.Fetch(context.Background(), "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js")
+				got, err := pc.Fetch(context.Background(), "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js")
 				if tc.wantErr {
 					if !errors.Is(err, ErrPlayerJSFetch) {
 						t.Errorf("Fetch = %v, want ErrPlayerJSFetch once every attempt failed", err)
 					}
-				} else if err != nil || js != "// player JS" {
-					t.Errorf("Fetch = %q, %v; want the player once a GET is served", js, err)
+				} else if err != nil || got.JS != "// player JS" {
+					t.Errorf("Fetch = %q, %v; want the player once a GET is served", got.JS, err)
 				}
 				if got := gets.Load(); got != tc.wantGets {
 					t.Errorf("GETs = %d, want %d", got, tc.wantGets)
@@ -105,14 +103,14 @@ func TestAColdPlayerFetchCallerLeavesOnItsOwnContext(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}))
 		defer func() { playerHTTPClient = orig }()
-		pc, err := NewPlayerCache(t.TempDir(), nopPlayerCacheLogger{})
+		pc, err := NewPlayerCache(t.TempDir(), testLogger{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		start := time.Now()
-		_, _, err = pc.Fetch(ctx, "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js")
+		_, err = pc.Fetch(ctx, "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js")
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("Fetch = %v, want the caller's own deadline", err)
 		}

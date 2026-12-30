@@ -185,9 +185,6 @@ func (failingSigSolver) Sig(_ context.Context, _, _ string) (string, error) {
 func (failingSigSolver) N(_ context.Context, _, _ string) (string, error) {
 	return "", errors.New("n solve failed")
 }
-func (failingSigSolver) Batch(_ context.Context, _ string, _, _ []string) (map[string]string, map[string]string, error) {
-	return nil, nil, errors.New("batch solve failed")
-}
 
 // logLine returns the args of the first log line whose message starts with
 // prefix, as a key/value map (with the message under ""), or nil.
@@ -211,7 +208,7 @@ func logLine(logs *captureLogger, prefix string) map[string]any {
 // resolve the caller's list instead of the filtered pool fails the cipher
 // re-selection case (the alternate becomes the dropped web_creator 303).
 func TestDownloadVodMissingPotDegrades(t *testing.T) {
-	mintErr := errors.New("sidecar down")
+	mintErr := errors.New("no script worker")
 
 	for _, tc := range []struct {
 		name  string
@@ -384,7 +381,7 @@ func withShadow(f youtube.Format, source string) youtube.Format {
 // no swapped count fails both count assertions; keeping the Warn for a
 // swapped manual itag fails the manual row.
 func TestDownloadVodMissingPotSwapsToTheTokenFreeShadow(t *testing.T) {
-	mintErr := errors.New("sidecar down")
+	mintErr := errors.New("no script worker")
 
 	t.Run("web_creator pair with visionos shadows, mint fails", func(t *testing.T) {
 		// A pool of web_creator 302/251, each of which won its stream over a
@@ -570,7 +567,7 @@ func reextractJob(t *testing.T) (*JobContext, *captureLogger) {
 // timed one fails the incident row's deadline check; dropping the ctx.Err()
 // gate fails the cancelled-job row.
 func TestDownloadVodMissingPotReextractsCookieless(t *testing.T) {
-	mintErr := errors.New("sidecar down")
+	mintErr := errors.New("no script worker")
 
 	t.Run("the incident: no shadows, the cookieless copies rescue both streams", func(t *testing.T) {
 		fakeVodMint(t, "", mintErr)
@@ -619,7 +616,7 @@ func TestDownloadVodMissingPotReextractsCookieless(t *testing.T) {
 		if err == nil {
 			t.Fatalf("DownloadVod = %+v, nil — want the terminal error", res)
 		}
-		if want := "VOD: no formats usable without a GVS PO token (mint failed: sidecar down)"; err.Error() != want {
+		if want := "VOD: no formats usable without a GVS PO token (mint failed: no script worker)"; err.Error() != want {
 			t.Errorf("error = %q, want %q", err, want)
 		}
 		if n := calls.Load(); n != 1 {

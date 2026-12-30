@@ -15,7 +15,7 @@ func mustJSON(t *testing.T, s string) any {
 	return v
 }
 
-func TestJSToJSONExact(t *testing.T) {
+func TestJSLiteralToJSONExact(t *testing.T) {
 	// Cases where yt-dlp asserts the exact output string.
 	cases := []struct{ name, in, want string }{
 		{"single_quotes", "{\n            'clip':{'provider':'pseudo'}\n        }", "{\n            \"clip\":{\"provider\":\"pseudo\"}\n        }"},
@@ -35,12 +35,6 @@ func TestJSToJSONExact(t *testing.T) {
 		// so the value stays base-8 but is never folded into a quoted key.
 		// Python: js_to_json('{1.077:5}') == '{1.63:5}'.
 		{"octal_dot_lookbehind_fallthrough", `{1.077:5}`, `{1.63:5}`},
-		{"template_iife", "{a: `${e(\"\")}`}", `{"a": "\"e\"(\"\")"}`},
-		{"template_var", "`Hello ${name}`", `"Hello world"`},        // vars: name -> "world" (set below)
-		{"template_var_twice", "`${name}${name}`", `"XX"`},          // vars: name -> "X"
-		{"template_num_twice", "`${name}${name}`", `"55"`},          // vars: name -> 5
-		{"template_num_quoted", "`${name}\"${name}\"`", `"5\"5\""`}, // vars: name -> 5
-		{"template_unresolved", "`${name}`", `"name"`},              // no vars
 		// Regression: Python's int() is arbitrary-precision, so hex/octal
 		// literals beyond int64/uint64 range still convert to their exact
 		// decimal digits instead of aborting the whole conversion with a
@@ -54,17 +48,11 @@ func TestJSToJSONExact(t *testing.T) {
 		// forcing the math/big fallback rather than the uint64 fast path.
 		{"octal_key_beyond_uint64", `{07777777777777777777777:1}`, `{"73786976294838206463":1}`},
 	}
-	vars := map[string]map[string]string{
-		"template_var":        {"name": `"world"`},
-		"template_var_twice":  {"name": `"X"`},
-		"template_num_twice":  {"name": `5`},
-		"template_num_quoted": {"name": `5`},
-	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := JSToJSON(tc.in, vars[tc.name], false)
+			got, err := JSLiteralToJSON(tc.in)
 			if err != nil {
-				t.Fatalf("JSToJSON error: %v", err)
+				t.Fatalf("JSLiteralToJSON error: %v", err)
 			}
 			if got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
@@ -73,11 +61,12 @@ func TestJSToJSONExact(t *testing.T) {
 	}
 }
 
-func TestJSToJSONLoads(t *testing.T) {
+func TestJSLiteralToJSONLoads(t *testing.T) {
 	// Cases where yt-dlp asserts json.loads equality only.
 	cases := []struct{ name, in, want string }{
 		{"escapes_edge", `{abc_def:'1\'\\2\\\'3"4'}`, `{"abc_def": "1'\\2\\'3\"4"}`},
 		{"plain_bool", `{"abc": true}`, `{"abc": true}`},
+		{"no_value", `{a: undefined, b: void 0, c: null}`, `{"a": null, "b": null, "c": null}`},
 		{"trailing_comma_array", `["abc", "def",]`, `["abc","def"]`},
 		{"block_comments_array", "[/*comment\n*/\"abc\"/*comment\n*/,/*comment\n*/\"def\",/*comment\n*/]", `["abc","def"]`},
 		{"line_comments_array", "[//comment\n\"abc\" //comment\n,//comment\n\"def\",//comment\n]", `["abc","def"]`},
@@ -110,25 +99,13 @@ func TestJSToJSONLoads(t *testing.T) {
 		{"comment_containing_braces", "[1,//{},\n2]", `[1,2]`},
 		{"unnecessary_escapes", `"\^\$\#"`, `"^$#"`},
 		{"quote_escape_normalize", "'\"\\\"\"'", `"\"\"\""`},
-		{"date_and_paren_string", `[new Date("spam"), '("eggs")']`, `["spam", "(\"eggs\")"]`},
 		{"float_zeroes", `[0.077, 7.06, 29.064, 169.0072]`, `[0.077, 7.06, 29.064, 169.0072]`},
-		{"map_ctor", `new Map([["a", 5]])`, `{"a": 5}`},
-		// Regression: Python's json.dumps coerces a None dict key to the
-		// string "null" (json/encoder.py _iterencode_dict), not Go's
-		// fmt-default "<nil>". Python: js_to_json('new Map([[null, 5]])')
-		// == '{"null": 5}'.
-		{"map_null_key", `new Map([[null, 5]])`, `{"null": 5}`},
-		{"array_ctor_bare", `Array(5, 10)`, `[5, 10]`},
-		{"array_ctor_new", `new Array(15,5)`, `[15, 5]`},
-		{"map_of_arrays", `new Map([Array(5, 10),new Array(15,5)])`, `{"5": 10, "15": 5}`},
-		{"date_ctor_double", `new Date("123")`, `"123"`},
-		{"date_ctor_single", `new Date('2023-10-19')`, `"2023-10-19"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := JSToJSON(tc.in, nil, false)
+			got, err := JSLiteralToJSON(tc.in)
 			if err != nil {
-				t.Fatalf("JSToJSON error: %v", err)
+				t.Fatalf("JSLiteralToJSON error: %v", err)
 			}
 			if !reflect.DeepEqual(mustJSON(t, got), mustJSON(t, tc.want)) {
 				t.Errorf("loads mismatch:\n got  %s\n want %s", got, tc.want)
@@ -137,10 +114,10 @@ func TestJSToJSONLoads(t *testing.T) {
 	}
 }
 
-func TestJSToJSONBangPrefix(t *testing.T) {
-	got, err := JSToJSON("{\n            a: !0,\n            b: !1,\n            c: !!0,\n            d: !!42.42,\n            e: !!![],\n            f: !\"abc\",\n            g: !\"\",\n            !42: 42\n        }", nil, false)
+func TestJSLiteralToJSONBangPrefix(t *testing.T) {
+	got, err := JSLiteralToJSON("{\n            a: !0,\n            b: !1,\n            c: !!0,\n            d: !!42.42,\n            e: !!![],\n            f: !\"abc\",\n            g: !\"\",\n            !42: 42\n        }")
 	if err != nil {
-		t.Fatalf("JSToJSON error: %v", err)
+		t.Fatalf("JSLiteralToJSON error: %v", err)
 	}
 	want := `{"a": 0, "b": 1, "c": 0, "d": 42.42, "e": [], "f": "abc", "g": "", "42": 42}`
 	if !reflect.DeepEqual(mustJSON(t, got), mustJSON(t, want)) {
@@ -148,48 +125,28 @@ func TestJSToJSONBangPrefix(t *testing.T) {
 	}
 }
 
-func TestJSToJSONVars(t *testing.T) {
-	got, err := JSToJSON("{\n'null': a,\n'nullStr': b,\n'true': c,\n'trueStr': d,\n'false': e,\n'falseStr': f,\n'unresolvedVar': g,\n}",
-		map[string]string{"a": "null", "b": `"null"`, "c": "true", "d": `"true"`, "e": "false", "f": `"false"`, "g": "var"}, false)
-	if err != nil {
-		t.Fatalf("JSToJSON error: %v", err)
-	}
-	want := `{"null": null, "nullStr": "null", "true": true, "trueStr": "true", "false": false, "falseStr": "false", "unresolvedVar": "var"}`
-	if !reflect.DeepEqual(mustJSON(t, got), mustJSON(t, want)) {
-		t.Errorf("loads mismatch:\n got  %s\n want %s", got, want)
-	}
-
-	got, err = JSToJSON("{\n'int': a,\n'intStr': b,\n'float': c,\n'floatStr': d,\n}",
-		map[string]string{"a": "123", "b": `"123"`, "c": "1.23", "d": `"1.23"`}, false)
-	if err != nil {
-		t.Fatalf("JSToJSON error: %v", err)
-	}
-	want = `{"int": 123, "intStr": "123", "float": 1.23, "floatStr": "1.23"}`
-	if !reflect.DeepEqual(mustJSON(t, got), mustJSON(t, want)) {
-		t.Errorf("loads mismatch:\n got  %s\n want %s", got, want)
-	}
-
-	got, err = JSToJSON("{\n'object': a,\n'objectStr': b,\n'array': c,\n'arrayStr': d,\n}",
-		map[string]string{"a": "{}", "b": `"{}"`, "c": "[]", "d": `"[]"`}, false)
-	if err != nil {
-		t.Fatalf("JSToJSON error: %v", err)
-	}
-	want = `{"object": {}, "objectStr": "{}", "array": [], "arrayStr": "[]"}`
-	if !reflect.DeepEqual(mustJSON(t, got), mustJSON(t, want)) {
-		t.Errorf("loads mismatch:\n got  %s\n want %s", got, want)
+// TestJSLiteralToJSONLeavesTextAlone: a string comes out as it is, whatever it looks like.
+// yt-dlp turns each of these into JSON first, all over the text, strings included. Nobody
+// would notice: YouTube would only refuse the tokens of a challenge that has changed.
+//
+// Mutants: any one of yt-dlp's replacements.
+func TestJSLiteralToJSONLeavesTextAlone(t *testing.T) {
+	const text = `["Array(1)","new Map([[1,2]])","new Date('x')","new Foo(bar)","parseInt(' 12 ')","(function(a){return a})('x')"]`
+	if got, err := JSLiteralToJSON(text); err != nil || got != text {
+		t.Errorf("JSLiteralToJSON gives\n%s, %v, want\n%s", got, err, text)
 	}
 }
 
-func TestJSToJSONStrict(t *testing.T) {
-	if _, err := JSToJSON(`{a: unknownVar}`, nil, true); err == nil {
-		t.Fatal("strict mode should error on unknown identifier")
-	}
-	// strict + vars returns raw value without validity check
-	got, err := JSToJSON(`{'k': a}`, map[string]string{"a": "123"}, true)
-	if err != nil {
-		t.Fatalf("JSToJSON error: %v", err)
-	}
-	if !reflect.DeepEqual(mustJSON(t, got), mustJSON(t, `{"k": 123}`)) {
-		t.Errorf("got %s", got)
+// TestWhatIsNoPlainLiteral: a string or a comment that never closes is an error, and so is
+// a template string that computes something. Python makes something of them that is no JSON,
+// or that says something else.
+//
+// Mutants: the check for the last alternative of jsMainRe removed (a panic, for a quote at
+// the end); that for a template string's expression.
+func TestWhatIsNoPlainLiteral(t *testing.T) {
+	for _, code := range []string{"'", `{a: "b\"}`, "{a: 1 /* b}", "{a: `b ${c}`}"} {
+		if got, err := JSLiteralToJSON(code); err == nil {
+			t.Errorf("JSLiteralToJSON made %s of %s", got, code)
+		}
 	}
 }

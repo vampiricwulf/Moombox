@@ -24,23 +24,28 @@ Two more places are outside these settings:
 
 === "Windows"
 
-    - `%LOCALAPPDATA%\Moombox\sidecar` — the unpacked BotGuard helper
-      (Node.js and its scripts). Moombox recreates it if you delete it.
+    - `%LOCALAPPDATA%\Moombox\players` — YouTube player scripts that Moombox
+      has [prepared](youtube.md#signature-and-n-parameter-challenges), about
+      10 MB for each player version, so some tens of MB. Files unused for 7
+      days are deleted. Moombox recreates the folder if you delete it.
     - The single-instance lock, `moombox.lock`, is also kept per user under
       `%LOCALAPPDATA%`.
 
 === "Linux"
 
-    - `~/.cache/Moombox/sidecar` (or under `$XDG_CACHE_HOME`) — the unpacked
-      BotGuard helper. Moombox recreates it if you delete it.
+    - `~/.cache/Moombox/players` (or under `$XDG_CACHE_HOME`) — YouTube player
+      scripts that Moombox has
+      [prepared](youtube.md#signature-and-n-parameter-challenges), about 10 MB
+      for each player version, so some tens of MB. Files unused for 7 days are
+      deleted. Moombox recreates the folder if you delete it.
     - `~/.local/share/moombox/moombox.lock` — the single-instance lock, and
       `moombox-daemon.json` beside it, which tells `moombox add` which
       database the running Moombox has open.
 
 === "Docker"
 
-    The image sets `HOME=/data`, so the helper cache lives in
-    `/data/.cache` on the same volume as everything else.
+    The image sets `HOME=/data`, so the prepared players live in
+    `/data/.cache/Moombox/players`, on the same volume as everything else.
 
 ## Output
 

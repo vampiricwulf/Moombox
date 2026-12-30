@@ -105,8 +105,8 @@ terminal UI, and the only thing it asks you to install is FFmpeg.
 
     ---
 
-    Moombox's PO-token endpoint and bundled plugin let yt-dlp use the same
-    BotGuard solver.
+    Moombox's PO-token endpoint and bundled plugin let yt-dlp use the tokens
+    Moombox makes for YouTube.
 
     → [yt-dlp plugin](guide/ytdlp-plugin.md)
 
@@ -135,9 +135,9 @@ terminal UI, and the only thing it asks you to install is FFmpeg.
 | Linux arm64 | `moombox-linux-arm64` | As Linux x64, with smaller default download buffers. |
 | Docker (x64, arm64) | `ghcr.io/vampiricwulf/moombox` | FFmpeg is included in the image. |
 
-Everything runs from one file: the dashboard, the terminal UI and the
-BotGuard sidecar are built in. FFmpeg must be on your `PATH` (or set its path
-in Settings) for anything except the Docker image.
+Everything runs from one file, the dashboard and the terminal UI included.
+FFmpeg must be on your `PATH` (or set its path in Settings) for anything
+except the Docker image.
 
 ## Quick start
 

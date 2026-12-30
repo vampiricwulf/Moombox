@@ -69,6 +69,14 @@ container.
 The `networks:` block is a security measure, explained under
 [Network access in a container](#network-access-in-a-container).
 
+### Memory
+
+The compose file sets no memory limit. If you limit the memory, give the
+container at least 512 MB: with less, several downloads at once can use it up,
+and the system then ends the
+[YouTube helper](../guide/youtube.md#po-tokens-and-the-youtube-helper) or
+Moombox itself.
+
 ### Running with `docker run`
 
 ```bash
@@ -88,8 +96,8 @@ from the Docker host only.
 
 From a checkout of the repository, `docker build -t moombox .` (or
 `docker build --platform linux/arm64 -t moombox:arm64 .`) builds the same image,
-helper bundle and all, with no local Go or Node.js toolchain. In the compose
-file, comment out `image:` and uncomment `build: .`.
+with no local Go toolchain. In the compose file, comment out `image:` and
+uncomment `build: .`.
 
 ## The seeded configuration
 
@@ -114,8 +122,6 @@ cookie_file = "/data/cookies.txt"
 auto_check_updates = false
 
 [memory]
-
-[bgutils]
 
 [connectivity]
 ```
@@ -167,7 +173,7 @@ container):
 | `/data/staging/` | Downloads in progress. |
 | `/data/cookies.txt` | Your cookie file. |
 | `/data/browser-profile/` | Optional Firefox profile to import cookies from. |
-| `/data/.cache/Moombox/sidecar/` | The BotGuard helper's runtime, unpacked once and reused across container recreations. |
+| `/data/.cache/Moombox/players/` | YouTube player scripts that Moombox has prepared, so that a recreated container finds them again. About 10 MB for each player version, so some tens of MB. Those unused for 7 days are deleted. |
 
 To keep finished downloads on a bigger disk, add a second mount over the
 output directory:
@@ -206,7 +212,7 @@ user:
 |---|---|---|
 | `TZ` | unset (UTC) | Time zone for `${start_date}` / `${start_time}` in new file names and for log timestamps, for example `TZ=America/Los_Angeles`. Existing archives are not renamed. |
 | `MOOMBOX_NO_TUI` | `1` | Keeps Moombox headless even if the container has a terminal. Leave it set. |
-| `HOME` | `/data` | Keeps the helper's cache on the volume. |
+| `HOME` | `/data` | Keeps the prepared YouTube players on the volume. |
 | `MOOMBOX_CONFIG` | `/data/config.toml` | Where the entrypoint looks for (and seeds) the configuration, and the `-config` it starts Moombox with. `README-docker.txt` goes in the same folder. |
 
 The general variables in [Command line → Environment variables](../reference/cli.md#environment-variables)
@@ -326,7 +332,9 @@ docker compose up -d
 
 Your data stays in `./data`. On the first start of the new version Moombox
 migrates the database if needed and records the version change (an
-**Update Applied** notification is sent if you have webhooks set up).
+**Update Applied** notification is sent if you have webhooks set up). What
+changes when you come from 2.10.4 or earlier is listed in
+[Updating](updating.md#coming-from-2104-or-earlier).
 
 In the dashboard, **Check Now** under Settings → Updates still works, and the
 update dialog still shows release notes and **Skip this version**. **Update

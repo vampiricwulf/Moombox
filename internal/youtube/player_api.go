@@ -25,8 +25,7 @@ var apiClient = httpx.Client(30 * time.Second)
 // (video_id, VIDEO_ID) rule) through the provider's ordinary session cache. A
 // challenge-sourced variant used to be declared here; it never had a caller,
 // and it was deleted rather than left as an obligation on every implementer
-// (owner ruling R1, 2026-09-15). The sidecar protocol that would carry a
-// challenge is untouched.
+// (owner ruling R1, 2026-09-15).
 type PotTokenProvider interface {
 	GeneratePoTokenString(ctx context.Context, contentBinding string, bypassCache bool) (string, error)
 }
@@ -40,11 +39,11 @@ type PlayerAPI struct {
 	// theory at runtime (two-word header).
 	apiKey   string
 	apiKeyMu sync.RWMutex
-	// cipherSolver serves GetSts (the signature timestamp a player request
+	// players serves GetSts (the signature timestamp a player request
 	// carries). Sig and n are not solved here: the worker resolves the
 	// chosen format's URL after selection (cipher.ResolveFormatURL).
-	cipherSolver *cipher.GojaResolver
-	potProvider  PotTokenProvider
+	players     *cipher.Players
+	potProvider PotTokenProvider
 	// OnVisitorData is called when visitor data is extracted from a watch page.
 	OnVisitorData func(visitorData string)
 	// session is the signed-in session's identity as the last watch page
@@ -146,10 +145,10 @@ func NewPlayerAPI(auth *Auth, logger interface {
 	}
 }
 
-// SetCipherSolver sets the goja cipher resolver GetSts reads (signature
-// timestamp lookup).
-func (p *PlayerAPI) SetCipherSolver(solver *cipher.GojaResolver) {
-	p.cipherSolver = solver
+// SetPlayers sets the players that a player request's signature timestamp is
+// read from (extractSTS).
+func (p *PlayerAPI) SetPlayers(players *cipher.Players) {
+	p.players = players
 }
 
 // SetPotProvider sets the PO token provider used to inject tokens into WEB-family

@@ -17,20 +17,19 @@ import (
 // solves it, so Moombox stays on main (owner ruling RV-11). 129be0853
 // (#18135) made upstream's default 'recommended': 'tv' for a page on a
 // regular variant, 'tcl' for a page on a `tcl` one (tclVariantPath). The main
-// variant is the body every fetch of a regular player takes but the
-// sidecar's retry (tvVariantPath): the sidecar's first (playerURLForID), and
-// since a page's URL is rewritten to it (CanonicalPlayerURL), STS's and the
-// goja fallback's too.
+// variant is the body every fetch of a regular player takes but the solver's
+// second try (tvVariantPath): the solver's first (playerURLForID), and since a
+// page's URL is rewritten to it (CanonicalPlayerURL), STS's too.
 const mainVariantPath = "player_ias.vflset/en_US/base.js"
 
 // tvVariantPath is yt-dlp's 'tv' variant of the same player
-// (_PLAYER_JS_VARIANT_MAP['tv']): the body the sidecar solver has ejs solve
-// with when ejs cannot solve with the main one (sidecarSolver.solve, owner
-// ruling RV-11). The regular variants of one player id state one STS and give
-// one answer to a challenge, so a solver can use either; what differs is the
-// code ejs has to parse, and each ejs breakage so far took one of the two and
-// left the other. The path has no locale. Only fetchTVPlayerJS fetches it,
-// and never through PlayerCache, whose entries are keyed by player id alone.
+// (_PLAYER_JS_VARIANT_MAP['tv']): the body that is solved with when the main
+// one does not lead to an answer (WorkerSolver, owner ruling RV-11). The
+// regular variants of one player id state one STS and give one answer to a
+// challenge, so a solver can use either; what differs is the code ejs has to
+// parse, and each ejs breakage so far took one of the two and left the other.
+// The path has no locale. Only fetchTVPlayerJS fetches it, and never through
+// PlayerCache, whose entries are keyed by player id alone.
 const tvVariantPath = "tv-player-ias.vflset/tv-player-ias.js"
 
 // tclVariantPath and tvTCLVariantPath are the same two variants in the `tcl`
@@ -55,8 +54,8 @@ const (
 // solves both with its tv-player-ias-tcl one (run 2026-12-17 on the vendored
 // c47fb1b), so that body is the `tcl` family's one variant for that player:
 // what the disk cache holds under its key, what STS is read from, and what
-// the sidecar and the goja port — which has no tv retry of its own — are
-// both handed. Keyed as every player is, the `tcl` family by tclIDSuffix.
+// the solver works with. Keyed as every player is, the `tcl` family by
+// tclIDSuffix.
 var variantOverrides = map[string]string{
 	"75013312" + tclIDSuffix: tvTCLVariantPath,
 }
@@ -90,12 +89,12 @@ func familyVariantURL(playerURL string, tcl bool) string {
 }
 
 // tclIDSuffix marks the player id of a `tcl`-family player wherever this
-// package knows a player by its id: "<id>-tcl". The Solver interface, the
-// disk and solver caches (CacheKey), the STS cache, the sig spec store, the
-// player memory and the sidecar's own player key all take that one string, so
-// the two families of one player are two players to every one of them and
-// never stand in for each other. PlayerIDFromURL reads it off a URL and
-// playerURLForID turns it back into one; a URL never carries it.
+// package knows a player by its id: "<id>-tcl". The Solver interface, the disk
+// cache (CacheKey), the STS cache, the compiled players and the solver's own
+// record of a player all take that one string, so the two families of one
+// player are two players to every one of them and never stand in for each
+// other. PlayerIDFromURL reads it off a URL and playerURLForID turns it back
+// into one; a URL never carries it.
 const tclIDSuffix = "-tcl"
 
 // tclPathRe matches a player URL whose file is one of the `tcl` variants:
@@ -173,25 +172,21 @@ func TCLPlayerURL(playerURL string) string {
 // #18135): the family is the page's and is kept, because the page's
 // timestamp and challenges belong to it; the build within the family is
 // substituted. Upstream's regular substitute is 'tv'; Moombox's is 'main',
-// with 'tv' as the sidecar's retry (owner ruling RV-11). Upstream's `tcl`
+// with 'tv' as the solver's second try (owner ruling RV-11). Upstream's `tcl`
 // substitute is 'tcl' (player_ias_tcl), and so is Moombox's, with 'tv_tcl'
-// as the retry.
+// as the second.
 //
-// One variant per family means one body under each cache key. Moombox once
-// fetched the page's variant as given for STS and the goja fallback while
-// the sidecar fetched the main one, and the disk cache keys a player by its
-// id: the two overwrote each other's ~3 MB file in turn, each body-length
-// change read as a rotation that dropped the preprocessed copy and the
-// compiled solver, and a main fetch replayed the other variant's
-// If-Modified-Since / ETag, so a 304 handed the sidecar the other variant's
-// body (audit G50). The two families do not meet that way: a `tcl` player's
-// id carries tclIDSuffix into every key.
+// One variant per family means one body under each cache key. The disk cache
+// keys a player by its id, so two variants would overwrite each other's ~3 MB
+// file in turn, each time as if YouTube had changed the player, and a 304 for
+// one of them would hand out the other (audit G50). The two families do not
+// meet that way: a `tcl` player's id carries tclIDSuffix into every key.
 //
 // The locale goes BEYOND upstream: yt-dlp reads player_ias.vflset/de_DE as
 // the main variant already (its variant match takes any locale in place of
 // en_US, _get_player_id_variant_and_path) and fetches it as the page gave
 // it. Here it becomes en_US too, because the id-keyed entry must hold the
-// body the sidecar fetches, and playerURLForID asks for en_US.
+// body the solver asks for, and playerURLForID asks for en_US.
 //
 // The host is kept here: the URL a page stated is put on www.youtube.com
 // where it is read off the page (youtube's normalizePlayerJSURL, yt-dlp

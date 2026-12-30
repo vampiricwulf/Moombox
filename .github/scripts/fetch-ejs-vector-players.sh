@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Download the YouTube player bodies the ejs vector test reads
-# (TestEjsPortVectors, internal/cipher/ejs_vectors_test.go): every player and
+# (TestEjsPortVectors, internal/jsworker/vectors_test.go): every player and
 # variant internal/cipher/ejs_vectors.json names, or only the variants given.
 #
 #   fetch-ejs-vector-players.sh [variant...]     e.g.  main tv tv_es6 tcl

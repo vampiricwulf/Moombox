@@ -276,8 +276,8 @@ func TestVodDownloadersWireRefreshAndConnectivity(t *testing.T) {
 			job.YT = youtube.NewService(nil, &discardLogger{})
 			info := &youtube.VideoInfo{PlayerURL: "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js", StreamStatus: youtube.StreamVOD, Formats: srv.formats(tc.expire)}
 			res, err := VodStrategy.Download(context.Background(), job, info, &StrategyDeps{
-				RoutedCipherSolver: stubCipherSolver{},
-				IsOnline:           func() bool { return !offline.Load() },
+				Solver:   stubCipherSolver{},
+				IsOnline: func() bool { return !offline.Load() },
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -326,7 +326,8 @@ func TestVodMissingPotStreamRefreshesItsURL(t *testing.T) {
 		}
 		return formats
 	}
-	fakeVodMint(t, "", errors.New("sidecar down"))
+	fakeVodMint(t, "", errors.New("no script worker"))
+	refreshesMintNothing(t)
 	var rx atomic.Int32
 	orig := fetchCookielessFormats
 	fetchCookielessFormats = func(*youtube.Service, context.Context, string) ([]youtube.Format, error) {
@@ -342,7 +343,7 @@ func TestVodMissingPotStreamRefreshesItsURL(t *testing.T) {
 	job, _ := reextractJob(t)
 	job.Logger = discardLogger{} // two downloaders log at once
 	info := &youtube.VideoInfo{PlayerURL: "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js", StreamStatus: youtube.StreamVOD,
-		Formats: relabel(srv.formats(1), "web_creator", youtube.AuthLevelWebCreator)}
+		ExtractedAt: time.Now().Add(-6 * time.Hour), Formats: relabel(srv.formats(1), "web_creator", youtube.AuthLevelWebCreator)}
 	res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, func() bool { return true })
 	if err != nil {
 		t.Fatal(err)

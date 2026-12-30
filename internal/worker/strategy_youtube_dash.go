@@ -16,40 +16,32 @@ import (
 )
 
 // resolveFreshDashURL re-decrypts the n-param on the original
-// (pre-decryption) DASH stream URL using a freshly-resolved cipher.
-// Called from the OnCipherFailure callback after InvalidateSolver —
-// the next GetSolvers re-runs the player JS to pick up the rotated
-// cipher. Returns the new decrypted URL or "" on failure (which
-// falls through to the engine's legacy ErrQualityLost path so the
-// orchestrator's higher-level retry logic refreshes the manifest).
+// (pre-decryption) DASH stream URL. Called from the OnCipherFailure
+// callback once the player has heard of the refusal (invalidate403Caches),
+// to pick up a rotated cipher. Returns the new decrypted URL
+// or "" on failure (which falls through to the engine's legacy
+// ErrQualityLost path so the orchestrator's higher-level retry logic
+// refreshes the manifest).
 //
 // origURL must be the ORIGINAL stream BaseURL (before the initial
 // n-param decryption); otherwise we'd re-decrypt an already-decrypted
 // URL and produce garbage. DECISIONS #7.
 //
-// routedSolver is the composite cipher.Solver: the sidecar's V8 ejs first,
-// so it handles n on cb017549-family players, and goja last within it. The
-// goja resolver (cipherSolver) is asked directly only when routedSolver is
-// nil.
-//
 // An n that is not solved (cipher.ErrNUnsolved), or a URL that carries none
 // and so comes back as it went in, is "" too: an unchanged URL repairs
-// nothing. Both used to log "succeeded" and hand the engine the URL it had —
-// the unsolved n, after a second pass through a legacy goja path that ran the
-// very GetSolvers + DecryptN RoutedDecryptNInURL's own goja fallback had just
-// run, and that swallowed its own failure to solve (audit G9).
+// nothing (audit G9).
 //
 // jobID is included as the first key-value pair on every log line so a
 // 403-triage grep by job stays complete even when the retry path is the
 // only place that logged (audit: OnCipherFailure lines gain jobID).
-func resolveFreshDashURL(ctx context.Context, jobID string, routedSolver cipher.Solver, cipherSolver *cipher.GojaResolver, playerURL, origURL string, logger interface {
+func resolveFreshDashURL(ctx context.Context, jobID string, solver cipher.Solver, playerURL, origURL string, logger interface {
 	Warn(msg string, args ...any)
 	Info(msg string, args ...any)
 }) string {
 	if origURL == "" {
 		return ""
 	}
-	decrypted, err := cipher.RoutedDecryptNInURL(ctx, routedSolver, cipherSolver, playerURL, origURL)
+	decrypted, err := cipher.RoutedDecryptNInURL(ctx, solver, playerURL, origURL)
 	switch {
 	case err != nil:
 		logger.Warn("[Cipher] retry: n challenge unsolved — no fresh URL to swap in", "jobID", jobID, "err", err)
@@ -66,11 +58,8 @@ func resolveFreshDashURL(ctx context.Context, jobID string, routedSolver cipher.
 // Applies cipher decryption to manifest URL, n-parameter decryption to stream URLs,
 // and injects PO token into the manifest URL path.
 //
-// routedSolver is the composite cipher.Solver (sidecar primary, goja fallback)
-// and is used for all sig/n-param URL decryption; goja is asked last within
-// it.  cipherSolver (*GojaResolver) is the same goja, asked directly only
-// when routedSolver is nil, and is what the OnCipherFailure retry path
-// invalidates.
+// solver is used for all sig/n-param URL decryption; players only to hear of
+// a refused link (reportRefusedLink).
 //
 // A manifest whose n challenge no solver answers fails the setup
 // (cipher.ErrNUnsolved): its segment URLs would be refused, every one. yt-dlp
@@ -81,19 +70,17 @@ func resolveFreshDashURL(ctx context.Context, jobID string, routedSolver cipher.
 // block below), which a live capture answers from its HLS manifest
 // (missingPotFallback) and a VOD or post-live stream from its other formats
 // (vodMissingPotFallback).
-func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, routedSolver cipher.Solver, cipherSolver *cipher.GojaResolver, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
+func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, solver cipher.Solver, players *cipher.Players, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
 	if videoInfo.DashManifestURL == "" {
 		return nil, fmt.Errorf("no DASH manifest URL available")
 	}
 
 	dashURL := videoInfo.DashManifestURL
 
-	// Step 1: Decrypt the DASH manifest URL itself (signature cipher).
-	// Route through the composite solver (the sidecar, then the learned sig
-	// specs, then goja's port of ejs, asked last). Asked whatever the player URL
-	// and solvers: a URL that needs neither comes back as it is, and one whose
-	// query n has no player or solver to answer it is as unsolved as one the
-	// solvers failed (cipher.ErrNUnsolved).
+	// Step 1: Decrypt the DASH manifest URL itself (signature cipher). Asked
+	// whatever the player URL and solver: a URL that needs neither comes back as
+	// it is, and one whose query n has no player or solver to answer it is as
+	// unsolved as one the solver failed (cipher.ErrNUnsolved).
 	//
 	// The path n (/n/<challenge>/, the form a live manifest URL carries, and
 	// the one yt-dlp solves at this point: _video.py:3730-3741) is left as
@@ -104,7 +91,8 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 	// answer into a value no CDN accepts. So a path n no solver answers fails
 	// the setup at Step 4, after the token mint and the manifest fetch, where
 	// yt-dlp skips the manifest before either; the job ends the same way.
-	resolved, err := cipher.RoutedResolveURL(ctx, routedSolver, cipherSolver, cipher.ResolveURLRequest{
+	player := "" // that solved something in the manifest's URL, or in those of the streams
+	resolved, err := cipher.RoutedResolveURL(ctx, solver, cipher.ResolveURLRequest{
 		StreamURL: dashURL,
 		PlayerURL: videoInfo.DashPlayerURL(),
 	})
@@ -112,9 +100,11 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 	case errors.Is(err, cipher.ErrNUnsolved):
 		return nil, fmt.Errorf("DASH: n challenge unsolved in the manifest URL — its segments would be refused: %w", err)
 	case err != nil:
-		job.Logger.Warn("[Cipher] failed to decrypt DASH manifest URL", "err", err)
+		// No signature is asked for here, so what is left is that ctx ended
+		// while the n was being solved.
+		return nil, fmt.Errorf("DASH: resolve the manifest URL: %w", err)
 	case resolved.URL != dashURL:
-		dashURL = resolved.URL
+		dashURL, player = resolved.URL, videoInfo.DashPlayerURL()
 		job.Logger.Debug("[Cipher] decrypted DASH manifest URL")
 	}
 
@@ -125,13 +115,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 	// GVS PO token: bound per yt-dlp's get_webpo_content_binding rule —
 	// experiment flag → videoID, authenticated → datasyncID, otherwise
 	// visitorData — resolved once at extraction (withAttestation) and carried
-	// on videoInfo, so every strategy mints under the same identity. Minted
-	// via the cached /att/get minter, the same sourcing
-	// bgutil-ytdlp-pot-provider uses; the challenge-sourced fresh-per-mint
-	// minters exceed upstream and stay dormant (see GenerateGvsPoToken). If
-	// premieres 403 despite the yt-dlp-parity bindings, those minters are the
-	// next variable to trial, and the provenance log line should then also
-	// say whether a watch-page ytAtN challenge was present ("page"/"none").
+	// on videoInfo, so every strategy mints under the same identity.
 	// Activated 2026-08-16 after the 10c2efd revert's suspect — the bundled
 	// token-policy change — was exonerated (the stall reproduced on baseline;
 	// root cause was the ANDROID_VR client ranking, fixed in e9d1388).
@@ -188,10 +172,18 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		}
 	}
 
+	// The manifest and every segment are the same link to YouTube.
+	link := mediaLink{url: dashURL, since: madeAt(videoInfo), player: player, token: dashPoToken, tokenSince: linkNow()}
+
 	// Step 3: Fetch and parse DASH manifest
 	manifestData, status, err := fetchURL(ctx, dashURL)
 	if err != nil {
 		return nil, fmt.Errorf("fetch DASH manifest: %w", err)
+	}
+	if status == http.StatusForbidden {
+		refused := link
+		refused.judgedAtOnce, refused.guessed = true, guessedPot
+		reportRefusedLink(job, refused, players, potProvider, "the DASH manifest (HTTP 403)")
 	}
 	// A manifest refused (403) the token minted under a guessed binding was
 	// refused for that token, most likely: it is bound to an identity the
@@ -230,7 +222,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 	// rotates mid-stream. Without the snapshot, the closure would re-decrypt
 	// an already-decrypted URL and produce garbage. DECISIONS #7.
 	//
-	// Every BaseURL is asked, whatever the player URL and solvers, and the
+	// Every BaseURL is asked, whatever the player URL and solver, and the
 	// first whose n is unsolved fails the setup: the representations echo
 	// the one n the manifest was fetched with, so an n one of them cannot
 	// have answered none of them can — yt-dlp skips the manifest whole. A
@@ -255,7 +247,10 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		// downloaders/youtube/dash_manifest.py), so this is for the one that
 		// does.
 		if streams[i].Initialization != "" {
-			init, err := cipher.RoutedDecryptNInURL(ctx, routedSolver, cipherSolver, videoInfo.DashPlayerURL(), streams[i].Initialization)
+			init, err := cipher.RoutedDecryptNInURL(ctx, solver, videoInfo.DashPlayerURL(), streams[i].Initialization)
+			if err != nil && ctx.Err() != nil {
+				return nil, fmt.Errorf("DASH: resolve the initialization URL for itag %d: %w", streams[i].Itag, err)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("DASH: n challenge unsolved in the initialization URL for itag %d — its init segment would be refused: %w", streams[i].Itag, err)
 			}
@@ -264,12 +259,17 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		if streams[i].BaseURL == "" {
 			continue
 		}
-		decrypted, err := cipher.RoutedDecryptNInURL(ctx, routedSolver, cipherSolver, videoInfo.DashPlayerURL(), streams[i].BaseURL)
+		decrypted, err := cipher.RoutedDecryptNInURL(ctx, solver, videoInfo.DashPlayerURL(), streams[i].BaseURL)
+		if err != nil && ctx.Err() != nil {
+			// The setup is over, which says nothing about the challenge.
+			return nil, fmt.Errorf("DASH: resolve the segment URLs for itag %d: %w", streams[i].Itag, err)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("DASH: n challenge unsolved for itag %d — the manifest's segments would be refused: %w", streams[i].Itag, err)
 		}
 		if decrypted != streams[i].BaseURL {
 			streams[i].BaseURL = decrypted
+			link.player = videoInfo.DashPlayerURL()
 			decryptCount++
 		}
 	}
@@ -392,6 +392,8 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 	if videoStream != nil {
 		result.HasVideo = true
 		result.VideoPath = filepath.Join(job.StagingDir, "video_stream")
+		link.url = videoStream.BaseURL
+		result.VideoLink = holdLink(link)
 		result.VideoDownloader = newSegmentDownloader(engine.DownloaderOptions{
 			BaseURL:                  videoStream.BaseURL,
 			OutputFile:               result.VideoPath,
@@ -421,14 +423,16 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		// its refresh path, whose re-extraction resolves a player afresh
 		// (resolvePlayerURL). Gated on the PlayerURL, such a job's first 403
 		// invalidated nothing at all.
-		if routedSolver != nil || cipherSolver != nil {
+		if solver != nil {
 			origURL := originalBaseURLs[videoStream.Itag]
 			result.VideoDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, videoInfo.DashPlayerURL(), cipherSolver, potProvider, "DASH video")
+				if !invalidate403Caches(job, result.VideoLink.refused(result.VideoDownloader), players, potProvider, "DASH video") {
+					return "" // the rebuild gets another link: an n solved in this one helps nobody
+				}
 				if videoInfo.DashPlayerURL() == "" {
 					return ""
 				}
-				return resolveFreshDashURL(ctx, job.Job.ID, routedSolver, cipherSolver, videoInfo.DashPlayerURL(), origURL, job.Logger)
+				return resolveFreshDashURL(ctx, job.Job.ID, solver, videoInfo.DashPlayerURL(), origURL, job.Logger)
 			}
 		}
 	}
@@ -437,6 +441,8 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		result.HasAudio = true
 		result.AudioItag = audioStream.Itag
 		result.AudioPath = filepath.Join(job.StagingDir, "audio_stream")
+		link.url = audioStream.BaseURL
+		result.AudioLink = holdLink(link)
 		result.AudioDownloader = newSegmentDownloader(engine.DownloaderOptions{
 			BaseURL:                  audioStream.BaseURL,
 			OutputFile:               result.AudioPath,
@@ -459,14 +465,16 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 			},
 		})
 		// Gated as the video hook is; see there.
-		if routedSolver != nil || cipherSolver != nil {
+		if solver != nil {
 			origURL := originalBaseURLs[audioStream.Itag]
 			result.AudioDownloader.OnCipherFailure = func() string {
-				invalidate403Caches(job, videoInfo.DashPlayerURL(), cipherSolver, potProvider, "DASH audio")
+				if !invalidate403Caches(job, result.AudioLink.refused(result.AudioDownloader), players, potProvider, "DASH audio") {
+					return ""
+				}
 				if videoInfo.DashPlayerURL() == "" {
 					return ""
 				}
-				return resolveFreshDashURL(ctx, job.Job.ID, routedSolver, cipherSolver, videoInfo.DashPlayerURL(), origURL, job.Logger)
+				return resolveFreshDashURL(ctx, job.Job.ID, solver, videoInfo.DashPlayerURL(), origURL, job.Logger)
 			}
 		}
 	}

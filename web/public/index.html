@@ -601,13 +601,6 @@
                                 ></sl-icon>
                                 System
                             </sl-menu-item>
-                            <sl-menu-item value="bgutils">
-                                <sl-icon
-                                    slot="prefix"
-                                    name="shield-shaded"
-                                ></sl-icon>
-                                BotGuard
-                            </sl-menu-item>
                             <sl-menu-item value="twitch">
                                 <sl-icon
                                     slot="prefix"
@@ -1452,31 +1445,6 @@
                             ></span>
                         </div>
 
-                        <!-- BotGuard Sidecar Settings -->
-                        <div
-                            id="settings-bgutils"
-                            class="settings-section"
-                            style="display: none"
-                        >
-                            <h2>BotGuard Sidecar</h2>
-                            <p class="settings-help">
-                                The BotGuard sidecar is an embedded Node + JSDOM +
-                                bgutils-js subprocess that produces the PO tokens
-                                Google's BotGuard challenge accepts and solves
-                                YouTube's signature ciphers. When disabled, only an
-                                in-process goja path remains, which BotGuard
-                                rejects: no PO tokens are minted and current
-                                players' signatures cannot be solved, so
-                                PO-token-gated and signature-ciphered formats
-                                become unavailable. Formats that need neither keep
-                                working. Toggle requires restart.
-                            </p>
-                            <sl-switch id="cfg-bgutils-use-sidecar">
-                                Enable sidecar
-                                <span slot="help-text">Use the embedded Node sidecar for real BotGuard PO tokens and signature solving (default: on). When off, no PO tokens are minted, as the in-process DOM stand-in is too incomplete for BotGuard, and signatures are solved in-process. Requires restart.</span>
-                            </sl-switch>
-                        </div>
-
                         <!-- Twitch Settings -->
                         <div
                             id="settings-twitch"
@@ -1507,11 +1475,11 @@
                         >
                             <h2>Memory</h2>
                             <p class="settings-help">
-                                Soft caps on steady-state memory. Defaults sit
-                                above normal operating ranges so GC fires only
-                                on real growth, not routine streaming work.
-                                Set any field to 0 to disable that specific
-                                cap. See operations docs for tuning guidance.
+                                A soft cap on steady-state memory. The default
+                                sits above the normal operating range so GC
+                                fires only on real growth, not routine streaming
+                                work. Set it to 0 to disable the cap. See
+                                operations docs for tuning guidance.
                             </p>
                             <sl-input
                                 id="cfg-memory-go-soft-limit-mb"
@@ -1521,24 +1489,6 @@
                                 label="Go soft limit (MB)"
                                 placeholder="256"
                                 help-text="debug.SetMemoryLimit. Soft cap — Go GC ramps up near the limit but allocations succeed beyond it (no OOM). 0 disables. Default: 256."
-                            ></sl-input>
-                            <sl-input
-                                id="cfg-memory-sidecar-soft-limit-mb"
-                                type="number"
-                                min="0"
-                                max="65536"
-                                label="Sidecar soft limit (MB)"
-                                placeholder="200"
-                                help-text="When the sidecar stays above this, Moombox runs one V8 GC and, if it is still above it while idle, restarts the sidecar. 0 disables. Default: 200."
-                            ></sl-input>
-                            <sl-input
-                                id="cfg-memory-sidecar-hard-limit-mb"
-                                type="number"
-                                min="0"
-                                max="65536"
-                                label="Sidecar hard limit (MB)"
-                                placeholder="512"
-                                help-text="V8 --max-old-space-size for the sidecar. Hitting this OOM-aborts the sidecar (no graceful soft stop). Must be comfortably above the soft limit. 0 uses V8's default (~512–1500 MB). Default: 512. Requires restart."
                             ></sl-input>
                         </div>
 
@@ -2342,10 +2292,9 @@
             <div id="status-bar-right">
                 <span id="disk-indicator" style="display:none"></span>
                 <span id="status-warnings"></span>
-                <!-- role/tabindex/aria-label/data-action on this icon are managed at RUNTIME by
-                     updateStatusBar (app.js): while the first warning is actionable it is a button
-                     and a Tab stop, and while the only warning is the action-less sidecar alert the
-                     three are stripped so Tab does not land on a dead stop. The static attributes
+                <!-- title/aria-label/data-action on this icon are managed at RUNTIME by updateStatusBar
+                     (app.js). A tap does what the first warning is there for, or shows its text if it
+                     has no action, as the YouTube helper's has none. The static title and aria-label
                      below are the no-warnings (hidden) state. -->
                 <span id="status-warnings-icon" role="button" tabindex="0" title="Warnings" aria-label="Warnings"></span>
                 <span id="yt-indicator" title="YouTube" style="display:none">YT</span>

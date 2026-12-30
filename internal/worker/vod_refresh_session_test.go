@@ -115,7 +115,7 @@ func TestRefreshVodURLRemintsForAMovedVisitorSession(t *testing.T) {
 		{name: "a guessed pair moves to the fresh guess", setup: &setup{"vd-A", true},
 			source: "web_creator", freshKind: youtube.BindingVisitorData, freshBinding: "vd-B", freshGuessed: true,
 			wantURL: freshURL, wantToken: "tok-vd-B", wantMints: []mint{{"vd-A", true}, {"vd-B", true}}},
-		{name: "a failed re-mint keeps the current URL", source: "web_creator", freshKind: youtube.BindingVisitorData, freshBinding: "vd-B", mintErr: errors.New("sidecar down"),
+		{name: "a failed re-mint keeps the current URL", source: "web_creator", freshKind: youtube.BindingVisitorData, freshBinding: "vd-B", mintErr: errors.New("no script worker"),
 			wantToken: "tok-vd-A", wantMints: []mint{{"vd-A", true}, {"vd-B", true}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -273,7 +273,7 @@ func TestVodURLRefreshSeedsTheSetupGuess(t *testing.T) {
 	setup := &youtube.VideoInfo{StreamStatus: youtube.StreamVOD, PlayerURL: player,
 		GvsBinding: "vd-A", GvsBindingKind: youtube.BindingVisitorData, GvsBindingGuessed: true}
 	served := youtube.Format{Itag: 137, URL: old, ContentLength: "1000", Source: "web_creator"}
-	refresh := vodURLRefresh(context.Background(), job, setup, served, old, stubCipherSolver{}, nil, minter, "VOD video")
+	refresh := vodURLRefresh(context.Background(), job, setup, served, heldURL(old), stubCipherSolver{}, nil, minter, "VOD video")
 	if gotURL, gotToken := refresh(); gotURL != freshURL || gotToken != "tok-vd-B" {
 		t.Errorf("refresh = (%q, %q), want the fresh URL with tok-vd-B — the setup's guess seeds the state", gotURL, gotToken)
 	}
