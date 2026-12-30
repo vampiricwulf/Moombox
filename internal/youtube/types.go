@@ -436,10 +436,8 @@ type FormatDiag struct {
 // shapes also carry an encrypted n-param that ResolveFormatURL must
 // decrypt before the URL can be used.
 //
-// Stage 3 of the cipher pipeline rework defers cipher decryption from
-// parse-time to post-selection so we don't pay for decrypting 7-26
-// formats per stream when only 1-2 will actually be used. See
-// docs/plans/cipher-pipeline-rework.md.
+// That happens after the selection and not while the response is parsed,
+// because a response has 7 to 26 formats, and one or two are used.
 type Format struct {
 	Itag            int    `json:"itag"`
 	URL             string `json:"url,omitempty"`

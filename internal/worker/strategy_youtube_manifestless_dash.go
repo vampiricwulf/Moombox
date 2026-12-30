@@ -185,13 +185,11 @@ func DownloadManifestlessDash(
 		"audioItag", itagOf(audioStream),
 		"videoQuality", qualityOf(videoStream))
 
-	// Stage 3 of the cipher pipeline rework deferred sig+n decryption
-	// from parse-time to here: parseFormats leaves Format.URL raw (with
-	// EncryptedSig captured for sigCipher entries), and we resolve the
-	// chosen video + audio URLs right before constructing the segment
-	// downloader. Bound the re-selection to one fallback so a fully
-	// broken cipher state surfaces as a clean setup error rather than
-	// looping every itag.
+	// parseFormats leaves Format.URL raw (with EncryptedSig captured for
+	// sigCipher entries), and we resolve the chosen video + audio URLs right
+	// before constructing the segment downloader. Bound the re-selection to
+	// one fallback so a fully broken cipher state surfaces as a clean setup
+	// error rather than looping every itag.
 	excludedVideoItags := map[int]bool{}
 	excludedAudioItags := map[int]bool{}
 	if videoStream != nil {
