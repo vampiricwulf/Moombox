@@ -494,7 +494,7 @@ YouTube publishes each player version as several files. Moombox solves with
 the main one or, if that does not work, with the TV file of the same version.
 Behind its own solver stands yt-dlp's, unchanged, as the safety net. It is
 asked when Moombox's own finds no answer in either file, and it is slow: a new
-player version takes it 10 to 25 seconds on a fast PC, and longer on a small
+player version takes it about ten seconds on a fast PC, and longer on a small
 board. Moombox logs a warning, once per player version, when it has to use the
 TV file or yt-dlp's solver. Downloads carry on, and there is nothing to do.
 
@@ -505,8 +505,8 @@ Two more things help to get the answers right:
   even while the helper cannot run.
 - When YouTube refuses a link, yt-dlp's solver checks Moombox's answers in the
   background, once per player version. If they differ, Moombox uses yt-dlp's
-  from then on. Meanwhile the helper keeps one processor core busy, for 10 to
-  25 seconds on a fast PC and longer on a small board.
+  from then on. Meanwhile the helper keeps one processor core busy, for about
+  ten seconds on a fast PC and longer on a small board.
 
 A URL whose `n` no solver can answer is never sent. When the challenges
 cannot be solved at all — a new player version no solver understands yet, or
