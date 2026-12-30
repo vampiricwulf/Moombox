@@ -40,9 +40,11 @@ func playersThatHear(t *testing.T) (players *cipher.Players, heard func() []stri
 }
 
 // A rebuild reports the player of the link that was refused, and no other. The picture and
-// the sound of a capture can come from two clients, whose players are not the same.
+// the sound of a capture can come from two clients, whose players are not the same. When the
+// answer names the token, no player is at fault.
 //
-// Mutants: both reported when one was refused; the picture's link reported for the sound.
+// Mutants: both reported when one was refused; the picture's link reported for the sound; the
+// player reported although the token was named.
 func TestARebuildReportsThePlayerOfTheRefusedLink(t *testing.T) {
 	const own = "https://www.youtube.com/s/player/0fd1ce12/player_ias_tcl.vflset/en_US/base.js" // of the client that the picture comes from
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
@@ -56,6 +58,7 @@ func TestARebuildReportsThePlayerOfTheRefusedLink(t *testing.T) {
 	if err := refused.Start(t.Context()); err == nil || !refused.StoppedOnRefusal() {
 		t.Fatalf("Start = %v, StoppedOnRefusal = %v; want a run that stopped on a refusal", err, refused.StoppedOnRefusal())
 	}
+	forItsToken := refusedDownload(t)
 	job, _ := vodPotJob(t)
 	players, heard := playersThatHear(t)
 	o := &DownloadOrchestrator{logger: discardLogger{}, players: players}
@@ -67,6 +70,7 @@ func TestARebuildReportsThePlayerOfTheRefusedLink(t *testing.T) {
 		{"the picture's link refused", refused, good, []string{own}},
 		{"the sound's", good, refused, []string{nPlayer}},
 		{"both", refused, refused, []string{own, nPlayer}},
+		{"both, the picture's for its token", forItsToken, refused, []string{nPlayer}},
 		{"none", good, good, nil},
 		{"the picture's, and there is no sound", refused, nil, []string{own}},
 	} {

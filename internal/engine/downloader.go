@@ -869,12 +869,12 @@ type SegmentDownloader struct {
 	// block. Assign before Start.
 	OnFirstMediaWallclock func(wall time.Time)
 	// OnCipherFailure is called once on first 403 before any bytes
-	// written (likely cipher rotation). The callback should
-	// report the refused link to whoever solved it and OPTIONALLY return a
-	// freshly-resolved BaseURL. If the return is non-empty, the
-	// engine atomically swaps to the new URL via SetBaseURL and
-	// continues fetching segments. Returning "" preserves the
-	// legacy fall-through to ErrQualityLost.
+	// written (likely cipher rotation, unless RefusalNamesToken says that
+	// the answer named the token). The callback should report the refused
+	// link and OPTIONALLY return a freshly-resolved BaseURL. If the return
+	// is non-empty, the engine atomically swaps to the new URL via
+	// SetBaseURL and continues fetching segments. Returning "" preserves
+	// the legacy fall-through to ErrQualityLost.
 	OnCipherFailure func() string
 	// OnActivity reports the downloader's current wait reason. The engine
 	// reports wait reasons only and never emits ActivityNone: the consumer
