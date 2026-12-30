@@ -44,6 +44,10 @@ func TestMain(m *testing.M) {
 			os.Exit(playMoombox(os.Args[2]))
 		case wire.Arg:
 			here("worker")
+			if err := overhear(); err != nil {
+				fmt.Fprintln(os.Stderr, "stand-in:", err)
+				os.Exit(9)
+			}
 			os.Exit(jsworker.Main("9.9.9", os.Args))
 		case "child":
 			os.Exit(playChild(os.Args[2], os.Args[3]))
@@ -125,6 +129,35 @@ func tell(role string) net.Conn {
 		os.Exit(9)
 	}
 	return c
+}
+
+// overhear tells the test what this script worker is asked for.
+func overhear() error {
+	requests, pass, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	in := bufio.NewReader(os.Stdin)
+	os.Stdin = requests
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				fmt.Fprintln(os.Stderr, "stand-in:", r)
+			}
+			pass.Close()
+		}()
+		for {
+			m, err := wire.Read(in)
+			if err != nil {
+				return
+			}
+			tell(m.Op).Close()
+			if wire.Write(pass, m) != nil {
+				return
+			}
+		}
+	}()
+	return nil
 }
 
 // The jobs of the stand-in. Their error is what a report must not show.

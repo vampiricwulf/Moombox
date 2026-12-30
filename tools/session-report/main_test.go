@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vampiricwulf/Moombox/internal/jsworker/wire"
 )
 
 func TestMemoryOfThisProcess(t *testing.T) {
@@ -139,6 +141,7 @@ func TestPassAndFail(t *testing.T) {
 		{"everything at its limit", func(*report) {}, nil},
 		{"idle after a recording", func(r *report) { r.phases[2].both.median++ }, map[string]verdict{idle: fail}},
 		{"a peak", func(r *report) { r.phases[1].both.highest++ }, map[string]verdict{peak: fail}},
+		{"a peak while idle", func(r *report) { r.phases[0].both.highest = 131 * mb }, map[string]verdict{peak: fail}},
 		{"the first token", func(r *report) { r.tokens[0]++ }, map[string]verdict{token: fail}},
 		{"a token that was not cold", func(r *report) { r.helped = true }, map[string]verdict{token: fail}},
 		{"a token from nobody", func(r *report) { r.seen = false }, map[string]verdict{token: fail}},
@@ -434,7 +437,8 @@ func TestAnInterruptedSession(t *testing.T) {
 }
 
 // The worker here is the real one. So this notices, too, when its protocol has changed and
-// the tool has not.
+// the tool has not. A worker that is asked for less than one n, or for a player that is not
+// new, would answer sooner, and the times would be better than they are.
 func TestThePlayerAlone(t *testing.T) {
 	a := newAudience(t, "")
 	r := reportOn(t, t.Context(), "-keep", "-player", syntheticPlayer)
@@ -443,8 +447,18 @@ func TestThePlayerAlone(t *testing.T) {
 			t.Errorf("%s: %v, want the median of 5 between the lowest and the highest", name, s)
 		}
 	}
-	if got := a.roles(); !maps.Equal(got, map[string]int{"worker": 10}) {
-		t.Errorf("there came %v, want ten workers", got)
+	want := map[string]int{"worker": 10, wire.OpPrepare: 5, wire.OpLoad: 10, wire.OpSolve: 10}
+	if got := a.roles(); !maps.Equal(got, want) {
+		t.Errorf("there came %v, want %v", got, want)
+	}
+	if runtime.GOOS == "windows" {
+		file, err := os.Stat(testProgram(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, want := r.numbers(t, "The program file on Windows"), float64(file.Size())/1e6; len(n) != 2 || math.Abs(n[0]-want) > 0.06 {
+			t.Errorf("the file has %v MB, want %v", n, want)
+		}
 	}
 	a.wantAllInside(t, r.folder)
 	a.wantNoBrowser(t)
