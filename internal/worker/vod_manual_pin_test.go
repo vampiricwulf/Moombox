@@ -112,7 +112,7 @@ func TestDownloadVodSaysWhyASegmentedPinIsNotTaken(t *testing.T) {
 				fakeVodMint(t, "", errors.New("no script worker"))
 				pot = &bgutils.PotProvider{}
 			}
-			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), stubCipherSolver{}, pot, nil)
+			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), stubCipherSolver{}, nil, pot, nil)
 			if err != nil {
 				t.Fatalf("DownloadVod: %v", err)
 			}
@@ -148,7 +148,7 @@ func TestDownloadVodNamesTheTokenBeforeTheSegments(t *testing.T) {
 	pin := 137
 	job.Job.SelectedVideoItag = &pin
 	res, err := DownloadVod(context.Background(), job, segmentedVodInfo(winner, vodFormat(136, 1280, 720, h264, withLength), vodFormat(140, 0, 0, aac, withLength)),
-		stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 	if err != nil {
 		t.Fatalf("DownloadVod: %v", err)
 	}
@@ -317,7 +317,7 @@ func TestDownloadVodHonoursADamagedPin(t *testing.T) {
 				fakeVodMint(t, "", errors.New("no script worker"))
 				pot = &bgutils.PotProvider{}
 			}
-			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), solver, pot, nil)
+			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), solver, nil, pot, nil)
 			if err != nil {
 				t.Fatalf("DownloadVod: %v", err)
 			}
@@ -397,7 +397,7 @@ func TestDownloadVodReselectionKeepsThePinVerdict(t *testing.T) {
 				fakeVodMint(t, "", errors.New("no script worker"))
 				pot = &bgutils.PotProvider{}
 			}
-			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), failingSigSolver{}, pot, nil)
+			res, err := DownloadVod(context.Background(), job, segmentedVodInfo(tc.formats...), failingSigSolver{}, nil, pot, nil)
 			if err != nil {
 				t.Fatalf("DownloadVod: %v", err)
 			}

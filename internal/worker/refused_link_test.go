@@ -236,7 +236,7 @@ func TestTheLastRefusalOfAVideoIsReported(t *testing.T) {
 	stubRefreshVideoInfo(t, info)
 	job, _ := vodPotJob(t)
 	job.YT = youtube.NewService(nil, &discardLogger{})
-	res, err := DownloadVod(t.Context(), job, info(), stubCipherSolver{}, pot, func() bool { return true })
+	res, err := DownloadVod(t.Context(), job, info(), stubCipherSolver{}, nil, pot, func() bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ func TestATokenThatWaitedForAnAdIsAskedForAgain(t *testing.T) {
 				info := adStamped(vodPotInfo(tc.video, tc.audio), time.Now().Add(ad))
 				info.StreamStatus = youtube.StreamVOD
 				r := startStrategy(t, func() (*DownloadResult, error) {
-					return DownloadVod(context.Background(), job, info, stubCipherSolver{}, pot, nil)
+					return DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, pot, nil)
 				})
 				synctest.Wait()
 				if tc.refused {
@@ -318,8 +318,9 @@ func TestATokenThatWaitedForAnAdIsAskedForAgain(t *testing.T) {
 }
 
 // A manifest-free capture renews its link in place, every five hours at the latest. What is
-// refused afterwards is the new one: its token, its age, and the player of the response that
-// it came from. The renewal itself reports nothing.
+// refused afterwards is the new one: its token, its age, and the player that has solved
+// something in it, of which the solver hears. The two downloads can come from two clients, and
+// each of these has its player. The renewal itself reports nothing.
 //
 // When the response cannot be read, only the token is new, on a URL that is hours old. The one
 // from the setup is even older, and does not come back. And at the end of the link nobody
@@ -342,7 +343,8 @@ func captureReportsTheLinkThatItHas(t *testing.T, which int) {
 		for i := range info.Formats {
 			info.Formats[i].URL = strings.Replace(info.Formats[i].URL, "127.0.0.1:1", host+saying(6*time.Hour), 1) + "&n=" + nChal
 		}
-		info.PlayerURL, info.PlaybackWaitExempt, info.ExtractedAt = player, true, time.Now()
+		info.Formats[which].PlayerURL = player // the other one has the extraction's
+		info.PlaybackWaitExempt, info.ExtractedAt = true, time.Now()
 		info.GvsBinding, info.GvsBindingKind = visitor, youtube.BindingVisitorData
 		return info
 	}
@@ -351,31 +353,31 @@ func captureReportsTheLinkThatItHas(t *testing.T, which int) {
 	built := recordDownloaders(t)
 	solver, solved := nSolver(solvedAs, nil)
 	maker := &recordingMaker{numbered: true}
+	players, blamed := playersThatHear(t)
 	job, _ := vodPotJob(t)
 	job.YT = youtube.NewService(cookies.NewCookieJar(), discardLogger{})
 	job.YT.SetVisitorData(visitor)
-	res, err := DownloadManifestlessDash(t.Context(), job, responses(nPlayer, "setup.invalid"), solver, nil, bgutils.NewPotProvider(maker, discardLogger{}), nil)
+	res, err := DownloadManifestlessDash(t.Context(), job, responses(nPlayer, "setup.invalid"), solver, players, bgutils.NewPotProvider(maker, discardLogger{}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	asks, link := (*built)[which], []*linkHolder{res.VideoLink, res.AudioLink}[which]
+	asks := (*built)[which]
 	hook := []*engine.SegmentDownloader{res.VideoDownloader, res.AudioDownloader}[which].OnCipherFailure
-	check := func(when, player string, visitorStays bool) {
+	check := func(when string, visitorStays bool, player ...string) {
 		t.Helper()
-		if got := link.get().player; got != player {
-			t.Errorf("%s: the link's player is %q, want %q", when, got, player)
+		if got := blamed(); !slices.Equal(got, player) {
+			t.Errorf("%s: the solver has heard of %q, want %q", when, got, player)
 		}
 		if stays := job.YT.GetVisitorData() != ""; stays != visitorStays {
 			t.Errorf("%s: the visitor session stays: %v, want %v", when, stays, visitorStays)
 		}
 	}
-	check("at first", nPlayer, true)
 	time.Sleep(45 * time.Second)
 	if url := hook(); !strings.HasPrefix(url, "http://setup.invalid/") {
 		t.Errorf("the hook gives %q, want the setup's URL solved again: the link is still that one", url)
 	}
 	maker.heard(t, "the setup's link", linkAges{45 * time.Second, 45 * time.Second}, "mint vd-setup", "link refused token-for-vd-setup-1")
-	check("the setup's link", nPlayer, false)
+	check("the setup's link", false, nPlayer)
 
 	job.YT.SetVisitorData(visitor)
 	time.Sleep(5 * time.Hour)
@@ -383,14 +385,14 @@ func captureReportsTheLinkThatItHas(t *testing.T, which int) {
 		t.Errorf("the renewal gives %q", url)
 	}
 	maker.heard(t, "the renewal", linkAges{}, renewal)
-	check("the renewal", newPlayer, true)
+	check("the renewal", true)
 
 	time.Sleep(5*time.Hour + 50*time.Minute)
 	if url, _ := asks.OnCredentialRefresh(); !strings.HasPrefix(url, "http://fresh.invalid/") {
 		t.Errorf("at the end of the link the recovery gives %q", url)
 	}
 	maker.heard(t, "a refusal at the end of the link", linkAges{}, renewal)
-	check("a refusal at the end of the link", newPlayer, true)
+	check("a refusal at the end of the link", true)
 
 	time.Sleep(45 * time.Second)
 	solved.Store(0)
@@ -398,7 +400,7 @@ func captureReportsTheLinkThatItHas(t *testing.T, which int) {
 		t.Errorf("the hook gives %q, want nothing: the setup's URL was replaced long ago", url)
 	}
 	maker.heard(t, "the hook", linkAges{45 * time.Second, 45 * time.Second}, "link refused token-for-vd-setup-3")
-	check("the hook", newPlayer, false)
+	check("the hook", false, newPlayer)
 
 	fresh = func() *youtube.VideoInfo { return nil }
 	time.Sleep(3 * time.Hour)
@@ -409,6 +411,7 @@ func captureReportsTheLinkThatItHas(t *testing.T, which int) {
 	asks.OnCredentialRefresh()
 	maker.heard(t, "two recoveries without a new URL", linkAges{time.Second, 3*time.Hour + 46*time.Second},
 		"link refused token-for-vd-setup-3", renewal, "link refused token-for-vd-setup-4", renewal)
+	check("two recoveries without a new URL", false, newPlayer, newPlayer)
 }
 
 // saying is the piece of a live link's path that says when the link ends: so long from now.
@@ -424,32 +427,35 @@ func saying(left time.Duration) string {
 // one of the setup, and drop the visitor session. At the end of the link they do nothing, and
 // no n is solved in a link that is over: the rebuild gets another one.
 //
-// The link's player is the one that solved something in it. If nothing had to be solved, there
-// is none, although the extraction names one.
+// The solver hears of the player that solved something in the link. That is the one of the
+// client which the playlist or the manifest came from. If nothing had to be solved, it hears of
+// none.
 func TestTheHooksOfACaptureReportItsLink(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		hls    bool
-		n      string // the challenge in the link
-		after  time.Duration
-		over   bool
-		player string
+		name    string
+		hls     bool
+		n       string // the challenge in the link
+		after   time.Duration
+		over    bool
+		players []string // that the solver hears of by each hook
 	}{
-		{"HLS", true, "/n/" + nChal, 71 * time.Second, false, nPlayer},
-		{"HLS, without a challenge", true, "", 71 * time.Second, false, ""},
-		{"HLS, at its end", true, "/n/" + nChal, 350 * time.Minute, true, nPlayer},
-		{"DASH", false, "", 45 * time.Second, false, nPlayer},
-		{"DASH, at its end", false, "", 350 * time.Minute, true, nPlayer},
+		{"HLS", true, "/n/" + nChal, 71 * time.Second, false, []string{nPlayer}},
+		{"HLS, without a challenge", true, "", 71 * time.Second, false, nil},
+		{"HLS, at its end", true, "/n/" + nChal, 350 * time.Minute, true, nil},
+		{"DASH", false, "", 45 * time.Second, false, []string{nPlayer}},
+		{"DASH, at its end", false, "", 350 * time.Minute, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				solver, solved := nSolver(solvedAs, nil)
 				maker := &recordingMaker{}
 				pot := bgutils.NewPotProvider(maker, discardLogger{})
+				players, blamed := playersThatHear(t)
 				job, _ := vodPotJob(t)
 				job.YT = youtube.NewService(cookies.NewCookieJar(), discardLogger{})
 				job.YT.SetVisitorData("vd")
-				info := &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlaybackWaitExempt: true, PlayerURL: nPlayer, ExtractedAt: time.Now(),
+				info := &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlaybackWaitExempt: true, ExtractedAt: time.Now(),
+					PlayerURL: fallbackPlayer, HlsManifestPlayerURL: nPlayer, DashManifestPlayerURL: nPlayer,
 					GvsBinding: "ACCOUNT", GvsBindingKind: youtube.BindingDataSyncID}
 				setUp, body, hooks := DownloadDash, strings.ReplaceAll(nMPD, "/id/abc.1", saying(6*time.Hour)+"/id/abc.1"), 2
 				info.DashManifestURL, info.DashManifestSource = "http://m.invalid/api/manifest/dash/id/abc", "web_safari"
@@ -458,16 +464,13 @@ func TestTheHooksOfACaptureReportItsLink(t *testing.T) {
 					info.HlsManifestURL, info.HlsManifestSource = "http://m.invalid/api/manifest/hls_variant"+saying(6*time.Hour)+"/id/abc"+tc.n+"/file/index.m3u8", "web_safari"
 				}
 				serveInBubble(t, &manifestHandler{body: body})
-				res, err := setUp(t.Context(), job, info, solver, nil, pot, nil)
+				res, err := setUp(t.Context(), job, info, solver, players, pot, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
 				maker.heard(t, "the setup", linkAges{}, "mint ACCOUNT")
 				if !tc.hls { // so that one can tell which of the two links a hook reports
 					res.AudioLink.renew(mediaLink{token: "the-sound's", tokenSince: time.Now()})
-				}
-				if got := res.VideoLink.get().player; got != tc.player {
-					t.Errorf("the link's player is %q, want %q", got, tc.player)
 				}
 				time.Sleep(tc.after)
 				solved.Store(0)
@@ -480,6 +483,9 @@ func TestTheHooksOfACaptureReportItsLink(t *testing.T) {
 					told = []string{"link refused token-for-ACCOUNT", "link refused the-sound's"}[:hooks]
 				}
 				maker.heard(t, "the hooks", linkAges{tc.after, tc.after}, told...)
+				if got, want := blamed(), slices.Repeat(tc.players, hooks); !slices.Equal(got, want) {
+					t.Errorf("the solver has heard of %q, want %q", got, want)
+				}
 				if dropped := job.YT.GetVisitorData() == ""; dropped == tc.over {
 					t.Errorf("the visitor session dropped: %v", dropped)
 				}
@@ -861,9 +867,14 @@ func TestTheLastLinkBeforeTheLoopGivesUpIsReported(t *testing.T) {
 // when that began. But with a token for a guessed binding the guess is to blame, and the refusal
 // must not count. So the maker hears of a link that has only just begun, even if the setup had
 // to wait first, as these have.
+//
+// The solver hears of the player that solved the n in the master playlist's address, also
+// without a token. A manifest is asked for with its n as YouTube has sent it, so no player has
+// had a part in that.
 func TestARefusedSetupReportsItsLink(t *testing.T) {
 	const first, second = "/pot/token-for-ACCOUNT-1", "/pot/token-for-ACCOUNT-2"
 	anew := []string{"mint ACCOUNT", "link refused token-for-ACCOUNT-1", "mint ACCOUNT", "link refused token-for-ACCOUNT-2"}
+	twice := []string{nPlayer, nPlayer}
 	for _, tc := range []struct {
 		name    string
 		hls     bool
@@ -871,37 +882,41 @@ func TestARefusedSetupReportsItsLink(t *testing.T) {
 		guessed bool // the binding of the token
 		status  int
 		told    []string // by two setups
+		players []string // that the solver hears of by them
 		links   []string // what the two links end with
 	}{
-		{"HLS, refused", true, "web_safari", false, http.StatusForbidden, anew, []string{first, second}},
-		{"HLS, gone", true, "web_safari", false, http.StatusGone, anew, []string{first, second}},
-		{"HLS, refused without a token", true, "visionos", false, http.StatusForbidden, nil, []string{"", ""}},
-		{"HLS, not found", true, "web_safari", false, http.StatusNotFound, []string{"mint ACCOUNT"}, []string{first, first}},
-		{"DASH, refused", false, "web_safari", false, http.StatusForbidden, anew, []string{first, second}},
-		{"DASH, refused for the guess", false, "web_safari", true, http.StatusForbidden, anew, []string{first, second}},
-		{"DASH, gone", false, "web_safari", false, http.StatusGone, []string{"mint ACCOUNT"}, []string{first, first}},
+		{"HLS, refused", true, "web_safari", false, http.StatusForbidden, anew, twice, []string{first, second}},
+		{"HLS, gone", true, "web_safari", false, http.StatusGone, anew, twice, []string{first, second}},
+		{"HLS, refused without a token", true, "visionos", false, http.StatusForbidden, nil, twice, []string{"", ""}},
+		{"HLS, not found", true, "web_safari", false, http.StatusNotFound, []string{"mint ACCOUNT"}, nil, []string{first, first}},
+		{"DASH, refused", false, "web_safari", false, http.StatusForbidden, anew, nil, []string{first, second}},
+		{"DASH, refused for the guess", false, "web_safari", true, http.StatusForbidden, anew, nil, []string{first, second}},
+		{"DASH, gone", false, "web_safari", false, http.StatusGone, []string{"mint ACCOUNT"}, nil, []string{first, first}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var links []string
 				serveInBubble(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					links = append(links, strings.TrimPrefix(r.URL.Path, "/m"))
+					_, end, _ := strings.Cut(r.URL.Path, "/m")
+					links = append(links, end)
 					w.WriteHeader(tc.status)
 				}))
 				maker := &recordingMaker{numbered: true}
 				pot := bgutils.NewPotProvider(maker, discardLogger{})
+				solver, _ := nSolver(solvedAs, nil)
+				players, blamed := playersThatHear(t)
 				job, _ := vodPotJob(t)
 				info := &youtube.VideoInfo{StreamStatus: youtube.StreamLive, GvsBinding: "ACCOUNT", GvsBindingKind: youtube.BindingDataSyncID, GvsBindingGuessed: tc.guessed,
-					ExtractedAt: time.Now().Add(-streamEndVerifyInterval)}
-				setup := DownloadDash
+					PlayerURL: fallbackPlayer, HlsManifestPlayerURL: nPlayer, ExtractedAt: time.Now().Add(-streamEndVerifyInterval)}
+				setup, address := DownloadDash, "http://m.invalid/n/"+nChal+"/m"
 				if tc.hls {
 					setup = DownloadHls
-					info.HlsManifestURL, info.HlsManifestSource = "http://m.invalid/m", tc.source
+					info.HlsManifestURL, info.HlsManifestSource = address, tc.source
 				} else {
-					info.DashManifestURL, info.DashManifestSource = "http://m.invalid/m", tc.source
+					info.DashManifestURL, info.DashManifestSource = address, tc.source
 				}
 				for range 2 {
-					if res, err := setup(t.Context(), job, info, nil, nil, pot, nil); err == nil {
+					if res, err := setup(t.Context(), job, info, solver, players, pot, nil); err == nil {
 						t.Fatalf("the setup = %+v, want it to fail", res)
 					}
 				}
@@ -912,6 +927,9 @@ func TestARefusedSetupReportsItsLink(t *testing.T) {
 				maker.heard(t, "two setups", linkAges{0, age}, tc.told...)
 				if !slices.Equal(links, tc.links) {
 					t.Errorf("the links ended with %q, want %q: one request for each setup", links, tc.links)
+				}
+				if got := blamed(); !slices.Equal(got, tc.players) {
+					t.Errorf("the solver has heard of %q, want %q", got, tc.players)
 				}
 			})
 		})

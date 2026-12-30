@@ -26,9 +26,8 @@ import (
 // solver answers the `/n/` challenge in the master URL before fetching —
 // yt-dlp does the same in extractor/youtube/_video.py:3684-3690. Without this,
 // YouTube's CDN returns HTTP 403 on every segment for streams whose master URL
-// ships with an encrypted n in its path (cb017549-family players). players is
-// used only by the OnCipherFailure hook, which drops what is kept of the
-// refused URL's player.
+// ships with an encrypted n in its path (cb017549-family players). players only
+// hears of a refused link (reportRefusedLink).
 //
 // So a master URL whose n no solver answers is not fetched, as yt-dlp uses
 // an HLS manifest only `if solved_n or not n_challenge` (_video.py:3692-3713,
@@ -214,9 +213,9 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 			},
 		})
 		held := holdLink(link)
-		// Wire OnCipherFailure for HLS so a 403 burst invalidates POT /
-		// visitor data / cipher caches. The playlist URL has POT in its path
-		// so we can't hot-swap it mid-loop; return "" and let the next
+		// Wire OnCipherFailure for HLS so a 403 burst reports the link and drops
+		// the visitor data (invalidate403Caches). The playlist URL has POT in its
+		// path so we can't hot-swap it mid-loop; return "" and let the next
 		// orchestrator-driven refresh rebuild the strategy with fresh values.
 		// Installed whenever a solver is, whatever the extraction's
 		// PlayerURL, as the DASH hooks are: the POT and visitor-data halves
@@ -235,9 +234,7 @@ func DownloadHls(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	}
 
 	result := &DownloadResult{
-		IsHls:          true,
-		VideoPlayerURL: videoInfo.HlsPlayerURL(),
-		AudioPlayerURL: videoInfo.HlsPlayerURL(),
+		IsHls: true,
 		// An HLS variant maps to no player-response format, so no
 		// VideoFormat says how long a segment runs; the finalize's join
 		// point (owner decision CJ-3) needs it for an MPEG-TS that joined

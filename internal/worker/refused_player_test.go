@@ -1,20 +1,17 @@
 package worker
 
 import (
-	"io"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/vampiricwulf/Moombox/internal/bgutils"
 	"github.com/vampiricwulf/Moombox/internal/cipher"
-	"github.com/vampiricwulf/Moombox/internal/cookies"
 	"github.com/vampiricwulf/Moombox/internal/engine"
 	"github.com/vampiricwulf/Moombox/internal/youtube"
 )
@@ -39,84 +36,6 @@ func playersThatHear(t *testing.T) (players *cipher.Players, heard func() []stri
 		defer mu.Unlock()
 		defer func() { told = nil }()
 		return told
-	}
-}
-
-// After a refused link of a live capture or a manifest everything goes that it was made with:
-// the token and what the next ones would be made from, the visitor data, and what was learned
-// from the player. The player's script stays. A recovery has 10 to 45 s, and downloading and
-// preparing the player again would take a good part of them each time. The solver hears of
-// the link, and asks YouTube whether the script is still the current one.
-//
-// Mutants: the raw script dropped; the solver not told, or told after the pattern has gone;
-// the pattern, the timestamp or the visitor data left; the token provider not told.
-func TestARefusedLinkKeepsTheRawPlayer(t *testing.T) {
-	const script = "var player = {signatureTimestamp:20001};"
-	var asked atomic.Int32
-	yt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked.Add(1)
-		w.Header().Set("Last-Modified", "Mon, 23 Nov 2026 05:32:19 GMT")
-		if r.Header.Get("If-Modified-Since") != "" {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-		_, _ = io.WriteString(w, script)
-	}))
-	defer yt.Close()
-	playerURL := yt.URL + "/s/player/cafef00d/player_ias.vflset/en_US/base.js"
-	dir := t.TempDir()
-	players, err := cipher.NewPlayers(dir, discardLogger{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	timestamp := func() {
-		t.Helper()
-		if got, err := players.GetSts(t.Context(), playerURL); err != nil || got != "20001" {
-			t.Errorf("the timestamp is %q, %v, want 20001", got, err)
-		}
-	}
-	timestamp()
-	timestamp() // the first one came with a new script, and is not kept
-	kept := filepath.Join(dir, "player_cache", cipher.CacheKey(playerURL))
-	pattern := kept + ".sigspec.json"
-	if err := os.WriteFile(pattern, []byte(`{"3":[2,0,1]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var heard []string
-	players.OnLinkRefused(func(playerURL string) {
-		heard = append(heard, playerURL)
-		if !fileExists(pattern) {
-			t.Error("the pattern was gone before the solver has heard of the link")
-		}
-	})
-	maker := &recordingMaker{}
-	pot := bgutils.NewPotProvider(maker, discardLogger{})
-	job, _ := vodPotJob(t)
-	job.YT = youtube.NewService(cookies.NewCookieJar(), discardLogger{})
-	job.YT.SetVisitorData("visitor")
-
-	now := time.Now()
-	invalidate403Caches(job, mediaLink{since: now, player: playerURL, token: "of the link", tokenSince: now}, players, pot, "test")
-
-	if raw, err := os.ReadFile(kept + ".js"); string(raw) != script {
-		t.Errorf("the raw script is %q, %v, want it as it was", raw, err)
-	}
-	if want := []string{playerURL}; !slices.Equal(heard, want) {
-		t.Errorf("the solver has heard of the players %q, want %q", heard, want)
-	}
-	if fileExists(pattern) {
-		t.Error("the learned pattern is still there")
-	}
-	before := asked.Load()
-	timestamp()
-	if asked.Load() == before {
-		t.Error("the timestamp is still the one from before")
-	}
-	if got := job.YT.GetVisitorData(); got != "" {
-		t.Errorf("the visitor data is %q, want none", got)
-	}
-	if told, want := maker.told(), []string{"link refused of the link"}; !slices.Equal(told, want) {
-		t.Errorf("the token maker was told %q, want %q", told, want)
 	}
 }
 
@@ -161,47 +80,54 @@ func TestARebuildReportsThePlayerOfTheRefusedLink(t *testing.T) {
 	}
 }
 
-// A setup whose own master playlist or manifest is refused reports the player as well: that
-// address can hold an n, and then the player has had a part in it. What is only missing is
-// no refusal.
-//
-// Mutants: the player not named by DownloadHls or DownloadDash, or the extraction's named in
-// place of the manifest's.
-func TestARefusedSetupReportsItsPlayer(t *testing.T) {
-	const own = "https://www.youtube.com/s/player/0fd1ce12/player_ias_tcl.vflset/en_US/base.js"
-	for _, c := range []struct {
-		name   string
-		setup  string
-		status int
-		want   []string
-	}{
-		{"HLS, refused", "HLS", http.StatusForbidden, []string{own}},
-		{"HLS, gone", "HLS", http.StatusGone, []string{own}},
-		{"HLS, not found", "HLS", http.StatusNotFound, nil},
-		{"DASH, refused", "DASH", http.StatusForbidden, []string{own}},
-		{"DASH, gone", "DASH", http.StatusGone, nil},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(c.status) }))
-			defer srv.Close()
-			job, _ := vodPotJob(t)
-			players, heard := playersThatHear(t)
-			info := &youtube.VideoInfo{StreamStatus: youtube.StreamLive, PlayerURL: nPlayer}
-			setup := DownloadDash
-			if c.setup == "HLS" {
-				setup = DownloadHls
-				info.HlsManifestURL, info.HlsManifestSource, info.HlsManifestPlayerURL = srv.URL+"/n/"+nChal+"/m", "tv_auth", own
-			} else {
-				info.DashManifestURL, info.DashManifestSource, info.DashManifestPlayerURL = srv.URL+"/m?n="+nChal, "tv_auth", own
-			}
-			pot := bgutils.NewPotProvider(&recordingMaker{}, discardLogger{})
-			solver, _ := nSolver(solvedAs, nil)
-			if res, err := setup(t.Context(), job, info, solver, players, pot, nil); err == nil {
-				t.Fatalf("the setup = %+v, want it to fail", res)
-			}
-			if got := heard(); !slices.Equal(got, c.want) {
-				t.Errorf("the solver has heard of %q, want %q", got, c.want)
-			}
+// The refresh of a whole file answers a refusal. So the solver hears of the player that has
+// solved something in the refused link: at first that of the client which the stream came from,
+// and after a renewal that of the new response. It hears of none when nothing had to be solved,
+// nor when the link has come to its end.
+func TestARefusedVideoLinkReachesTheSolver(t *testing.T) {
+	const first, second = "https://www.youtube.com/s/player/00000001/player_ias.vflset/en_US/base.js", "https://www.youtube.com/s/player/00000002/player_ias.vflset/en_US/base.js"
+	for which, download := range []string{"the picture", "the sound"} {
+		t.Run(download, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				response := func(player string) *youtube.VideoInfo {
+					info := vodPotInfo("tv_auth", "tv_auth")
+					info.StreamStatus, info.ExtractedAt = youtube.StreamVOD, time.Now()
+					for i := range info.Formats {
+						info.Formats[i].URL += fmt.Sprintf("&expire=%d", time.Now().Add(6*time.Hour).Unix())
+					}
+					info.Formats[which].URL += "&n=" + nChal
+					info.Formats[which].PlayerURL = player
+					return info
+				}
+				stubRefreshVideoInfo(t, func() *youtube.VideoInfo { return response(second) })
+				built := recordDownloaders(t)
+				solver, _ := nSolver(solvedAs, nil)
+				players, heard := playersThatHear(t)
+				job, _ := vodPotJob(t)
+				job.YT = youtube.NewService(nil, &discardLogger{})
+				if _, err := VodStrategy.Download(t.Context(), job, response(first), &StrategyDeps{Solver: solver, Players: players}); err != nil {
+					t.Fatal(err)
+				}
+				for _, c := range []struct {
+					link   string
+					stream int
+					after  time.Duration
+					want   []string
+				}{
+					{"the first link", which, time.Minute, []string{first}},
+					{"the one after it", which, time.Minute, []string{second}},
+					{"the other stream's, which has no challenge", 1 - which, time.Minute, nil},
+					{"one at its end", which, 6 * time.Hour, nil},
+				} {
+					time.Sleep(c.after)
+					if url, _ := (*built)[c.stream].OnCredentialRefresh(); url == "" {
+						t.Errorf("%s: it is not renewed", c.link)
+					}
+					if got := heard(); !slices.Equal(got, c.want) {
+						t.Errorf("%s: the solver has heard of %q, want %q", c.link, got, c.want)
+					}
+				}
+			})
 		})
 	}
 }

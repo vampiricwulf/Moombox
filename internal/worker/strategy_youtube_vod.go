@@ -24,10 +24,11 @@ var errEmptyGvsToken = errors.New("PO token generator returned an empty token")
 // For YouTube VODs, format URLs point to complete files (not segmented).
 // Downloads video and audio streams as whole files via HTTP GET.
 //
-// solver is used for sig + n decryption on the chosen format URL(s).
+// solver is used for sig + n decryption on the chosen format URL(s); players
+// only hears of a refused link (reportRefusedLink).
 // isOnline is the connectivity check the downloaders wait an outage out on,
 // as on the live strategies; nil disables the wait.
-func DownloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, solver cipher.Solver, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
+func DownloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, solver cipher.Solver, players *cipher.Players, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
 	// A run (downloadVod) that cannot record what it selected fails, before
 	// anything is built or written, with one of two causes that a run over
 	// other formats or another binding answers — each at most once, in
@@ -38,7 +39,7 @@ func DownloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 	st := &vodDegrades{}
 	info, trusted := videoInfo, false
 	for {
-		res, err := downloadVod(ctx, job, info, st, solver, potProvider, isOnline)
+		res, err := downloadVod(ctx, job, info, st, solver, players, potProvider, isOnline)
 		if err == nil || ctx.Err() != nil {
 			return res, err
 		}
@@ -139,7 +140,7 @@ func (st *vodDegrades) gvsToken(ctx context.Context, p *bgutils.PotProvider, inf
 // (errChallengesUnsolvable) — the first selection's, or a missing_pot
 // degrade's — ends the run, for DownloadVod's challenge-free degrade to
 // answer.
-func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, st *vodDegrades, solver cipher.Solver, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
+func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, st *vodDegrades, solver cipher.Solver, players *cipher.Players, potProvider *bgutils.PotProvider, isOnline func() bool) (*DownloadResult, error) {
 	// formats is the list this run selects from: the extraction's, or the
 	// challenge-free degrade's once a run has failed on the player's JS
 	// challenges (st.formats) — the list a missing_pot degrade then merges
@@ -453,7 +454,7 @@ func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 			SegmentWorkers:      job.Config.SegmentWorkers,
 			PoToken:             videoPoToken,
 			IsOnline:            isOnline,
-			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.VideoFormat, result.VideoLink, solver, vodRefreshMinter(potProvider), "VOD video"),
+			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.VideoFormat, result.VideoLink, solver, players, vodRefreshMinter(potProvider), "VOD video"),
 			Logger:              newScopedLogger(job.Logger, "jobID", job.Job.ID, "stream", "video"),
 		})
 	}
@@ -471,7 +472,7 @@ func downloadVod(ctx context.Context, job *JobContext, videoInfo *youtube.VideoI
 			SegmentWorkers:      job.Config.SegmentWorkers,
 			PoToken:             audioPoToken,
 			IsOnline:            isOnline,
-			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.AudioFormat, result.AudioLink, solver, vodRefreshMinter(potProvider), "VOD audio"),
+			OnCredentialRefresh: vodURLRefresh(ctx, job, videoInfo, *result.AudioFormat, result.AudioLink, solver, players, vodRefreshMinter(potProvider), "VOD audio"),
 			Logger:              newScopedLogger(job.Logger, "jobID", job.Job.ID, "stream", "audio"),
 		})
 	}

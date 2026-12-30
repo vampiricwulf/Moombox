@@ -55,7 +55,7 @@ func TestDownloadVodKeepsAWebFamilyItag18(t *testing.T) {
 	t.Run("a failed mint saves the 360p bare", func(t *testing.T) {
 		calls := fakeVodMint(t, "", errors.New("no script worker"))
 		job, logs := vodPotJob(t)
-		res, err := DownloadVod(context.Background(), job, vod18Info(), stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, vod18Info(), stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if err != nil {
 			t.Fatalf("DownloadVod = %v, want the web-family 18 downloaded bare", err)
 		}
@@ -81,7 +81,7 @@ func TestDownloadVodKeepsAWebFamilyItag18(t *testing.T) {
 		job, _ := vodPotJob(t)
 		info := vod18Info()
 		info.Formats = info.Formats[2:]
-		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if err != nil {
 			t.Fatalf("DownloadVod: %v", err)
 		}
@@ -313,7 +313,7 @@ func TestDownloadVodGuessedBindingCountsAsMissing(t *testing.T) {
 			calls := fakeVodMint(t, token, tc.mintErr)
 			job, logs := vodPotJob(t)
 			job.Job.SelectedVideoItag, job.Job.SelectedAudioItag, job.Job.QualityPreference = tc.pin, tc.audioPin, tc.quality
-			res, err := DownloadVod(context.Background(), job, tc.info, stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+			res, err := DownloadVod(context.Background(), job, tc.info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 			if n := int(calls.Load()); n != tc.wantMints {
 				t.Errorf("mint ran %d times, want %d", n, tc.wantMints)
 			}
@@ -372,7 +372,7 @@ func TestDownloadVodGuessedBindingCountsAsMissing(t *testing.T) {
 		info := guessed(vod18TvAudio())
 		rx := fakeCookieless(t, []youtube.Format{cookielessCopy(info.Formats[1])}, nil)
 		job, logs := reextractJob(t)
-		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		res, err := DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if err != nil {
 			t.Fatalf("DownloadVod: %v", err)
 		}
@@ -388,7 +388,7 @@ func TestDownloadVodGuessedBindingCountsAsMissing(t *testing.T) {
 		mintErr := errors.New("no script worker")
 		fakeVodMint(t, "", mintErr)
 		job, _ := vodPotJob(t)
-		_, err := DownloadVod(context.Background(), job, guessed(vodPotInfo("web_creator", "web_creator")), stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+		_, err := DownloadVod(context.Background(), job, guessed(vodPotInfo("web_creator", "web_creator")), stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 		if !errors.Is(err, mintErr) || !strings.Contains(err.Error(), "no formats usable without a GVS PO token") {
 			t.Errorf("err = %v, want the degrade's failure, wrapping the mint's own", err)
 		}

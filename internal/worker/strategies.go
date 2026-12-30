@@ -26,7 +26,7 @@ type StrategyDeps struct {
 
 	// Players keeps the scripts of YouTube's players, and what was learned
 	// from them. A strategy needs it for one thing: to say which player's URL
-	// was refused (invalidate403Caches).
+	// was refused (reportRefusedLink).
 	Players *cipher.Players
 
 	// PotProvider mints PO tokens for GVS (Google Video Server) requests.
@@ -216,7 +216,7 @@ func (manifestlessDashStrategyT) Kind() string { return "manifestless_dash" }
 func (hlsStrategyT) Kind() string              { return "hls" }
 
 func (vodStrategyT) Download(ctx context.Context, job *JobContext, info *youtube.VideoInfo, deps *StrategyDeps) (*DownloadResult, error) {
-	return DownloadVod(ctx, job, info, deps.Solver, deps.PotProvider, deps.IsOnline)
+	return DownloadVod(ctx, job, info, deps.Solver, deps.Players, deps.PotProvider, deps.IsOnline)
 }
 
 func (dashStrategyT) Download(ctx context.Context, job *JobContext, info *youtube.VideoInfo, deps *StrategyDeps) (*DownloadResult, error) {
@@ -272,12 +272,6 @@ type DownloadResult struct {
 	// segment (streamIdentityChanged).
 	VideoItag int
 	AudioItag int
-	// VideoPlayerURL / AudioPlayerURL name YouTube's player that each live
-	// download's link was made with, "" when that is unknown. When YouTube
-	// refuses the link, its player is what gets the blame (renewRefusedLink).
-	// The two can differ, because the streams can come from two clients.
-	VideoPlayerURL string
-	AudioPlayerURL string
 	// SegmentDurationSec is the live stream's advertised per-segment
 	// duration where no VideoFormat/AudioFormat carries it (0 when unknown):
 	// the live HLS path, whose variants map to no player-response format, sets
@@ -382,6 +376,9 @@ func refusedForAge(link mediaLink, now time.Time) bool {
 func reportRefusedLink(job *JobContext, link mediaLink, players *cipher.Players, potProvider gvsTokenMinter, what string) bool {
 	now := linkNow()
 	about := []any{"jobID", job.Job.ID, "link", what, "linkAge", now.Sub(link.since).Round(time.Second).String()}
+	if link.player != "" {
+		about = append(about, "playerID", cipher.PlayerIDOf(link.player))
+	}
 	if refusedForAge(link, now) {
 		job.Logger.Info("[POT] a link has come to its end — it is renewed, and everything else stays", about...)
 		return false
@@ -502,11 +499,10 @@ func minterUsable(m gvsTokenMinter) bool {
 // "stream access expired? retrieve a fresh manifest" both go back to the
 // player response rather than refreshing the URL alone, because the URL's
 // own expiry/session parameters (`expire`, `ei`, …) come from the player
-// response, not from cipher decryption — re-resolving a cached, already-
-// expired Format through a freshly invalidated cipher solver still
-// reproduces the SAME expired URL byte-for-byte. So this function re-fetches
-// the player response (job.YT.GetVideoInfo — the same call the job-start and
-// quality-recovery paths use to obtain VideoInfo) and resolves the chosen
+// response, not from cipher decryption — solving a cached, already-expired
+// Format again reproduces the SAME expired URL byte-for-byte. So this function
+// re-fetches the player response (job.YT.GetVideoInfo — the same call the job-start
+// and quality-recovery paths use to obtain VideoInfo) and resolves the chosen
 // itag from ITS formats, falling back to the caller's cached
 // videoInfo.Formats/PlayerURL only if that fetch fails. GetVideoInfo itself
 // does not decrypt sig/n — parsing leaves Format.URL raw — so
@@ -577,14 +573,14 @@ func minterUsable(m gvsTokenMinter) bool {
 //
 // A recovery reports the refused link first (invalidate403Caches) and then renews
 // it here, like the live downloaders' proactive renewal before their URL expires
-// (liveURLRenewal, audit G48), for which nobody has refused anything: the shared
-// cipher solver, the POT caches and the session's visitor data are all still good.
-// Dropping them there would cost a player-JS recompile for the sibling downloader
-// for nothing (the cost the verifier of yt-live-5 named), and, for a token bound
-// to the visitor session, hand the re-extraction a session of its own, whose URL
-// the binding guard below then refuses to install — leaving the renewal a token
-// alone and the URL to expire after all. The token is re-minted fresh
-// (bypassCache) in both, as yt-dlp mints each re-extraction's own.
+// (liveURLRenewal, audit G48), for which nobody has refused anything: the finished
+// tokens, what was learned from the player and the session's visitor data are all
+// still good. A report there would cost every job its tokens and have the solver
+// ask YouTube about the player's script, for nothing. And without the visitor data
+// the re-extraction would run under a session of its own. For a token bound to the
+// old one the binding guard below then refuses to install its URL — leaving the
+// renewal a token alone and the URL to expire after all. The token is re-minted
+// fresh (bypassCache) in both, as yt-dlp mints each re-extraction's own.
 //
 // link learns what the engine gets.
 func refreshGvsCredentials(

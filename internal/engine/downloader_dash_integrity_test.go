@@ -761,8 +761,7 @@ func TestDashInitFailureEndsTheStartBeforeAnyMedia(t *testing.T) {
 // part as the cancel it is — not ErrInitSegmentUnavailable, which would log
 // an Error and read as a stream that could not be had — and spends no
 // credential refresh on a retry that will never be sent (a player-response
-// round trip, a mint, and a wipe of the cipher solver the sibling downloader
-// shares).
+// round trip, a mint, and the loss of the tokens of all other jobs).
 //
 // Mutants:
 //   - Start without its cancel check ahead of the wrap: Start returns

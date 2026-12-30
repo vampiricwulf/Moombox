@@ -445,7 +445,7 @@ func TestRefreshResolvesTheFreshNEachTime(t *testing.T) {
 					fakeCookielessCtx(t, nil, nil)
 					st := newVodRefreshState(nil, youtube.Format{Itag: 137, URL: current, ContentLength: "1000", Source: "tv_auth"}, current)
 					refresh = func() string {
-						u, _ := refreshVodURL(context.Background(), job, nPlayer, st, routed, nil, "vd", "VOD video")
+						u, _ := refreshVodURL(context.Background(), job, nPlayer, st, routed, nil, nil, "vd", "VOD video")
 						return u
 					}
 				}

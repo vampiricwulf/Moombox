@@ -17,8 +17,8 @@ import (
 
 // resolveFreshDashURL re-decrypts the n-param on the original
 // (pre-decryption) DASH stream URL. Called from the OnCipherFailure
-// callback once invalidate403Caches has dropped what is kept of the
-// player, to pick up a rotated cipher. Returns the new decrypted URL
+// callback once the player has heard of the refusal (invalidate403Caches),
+// to pick up a rotated cipher. Returns the new decrypted URL
 // or "" on failure (which falls through to the engine's legacy
 // ErrQualityLost path so the orchestrator's higher-level retry logic
 // refreshes the manifest).
@@ -58,8 +58,8 @@ func resolveFreshDashURL(ctx context.Context, jobID string, solver cipher.Solver
 // Applies cipher decryption to manifest URL, n-parameter decryption to stream URLs,
 // and injects PO token into the manifest URL path.
 //
-// solver is used for all sig/n-param URL decryption; players only by the
-// OnCipherFailure hook, which drops what is kept of the refused URL's player.
+// solver is used for all sig/n-param URL decryption; players only to hear of
+// a refused link (reportRefusedLink).
 //
 // A manifest whose n challenge no solver answers fails the setup
 // (cipher.ErrNUnsolved): its segment URLs would be refused, every one. yt-dlp
@@ -339,7 +339,7 @@ func DownloadDash(ctx context.Context, job *JobContext, videoInfo *youtube.Video
 		})
 	}
 
-	result := &DownloadResult{VideoPlayerURL: videoInfo.DashPlayerURL(), AudioPlayerURL: videoInfo.DashPlayerURL()}
+	result := &DownloadResult{}
 
 	// Populate stream dimensions for quality monitoring
 	if videoStream != nil {

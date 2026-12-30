@@ -125,7 +125,7 @@ func TestDownloadVodFallsBackToChallengeFreeFormats(t *testing.T) {
 			job, logs := reextractJob(t)
 			rec := &warnRecorder{captureLogger: logs}
 			job.Logger = rec
-			res, err := DownloadVod(context.Background(), job, info, tc.solver, nil, nil)
+			res, err := DownloadVod(context.Background(), job, info, tc.solver, nil, nil, nil)
 			if err != nil {
 				t.Fatalf("DownloadVod = %v, want the visionos copies", err)
 			}
@@ -166,7 +166,7 @@ func TestDownloadVodFallsBackToChallengeFreeFormats(t *testing.T) {
 		calls := fakeCookieless(t, visionosCopies(info), nil)
 		job, _ := reextractJob(t)
 		solver := &challengeSolver{sigErr: errors.New("context deadline exceeded")}
-		_, err := DownloadVod(context.Background(), job, info, solver, nil, nil)
+		_, err := DownloadVod(context.Background(), job, info, solver, nil, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "primary and alternate") || errors.Is(err, errChallengesUnsolvable) {
 			t.Errorf("DownloadVod = %v, want the re-selection's own failure, unmarked", err)
 		}
@@ -179,7 +179,7 @@ func TestDownloadVodFallsBackToChallengeFreeFormats(t *testing.T) {
 		calls := fakeCookieless(t, nil, errors.New("visionos 403"))
 		job, logs := reextractJob(t)
 		solver := &challengeSolver{sigErr: fmt.Errorf("%w: it does not start", cipher.ErrSolverUnavailable)}
-		_, err := DownloadVod(context.Background(), job, tvChallengeInfo(true), solver, nil, nil)
+		_, err := DownloadVod(context.Background(), job, tvChallengeInfo(true), solver, nil, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "without solving the player JS") || !errors.Is(err, cipher.ErrSolverUnavailable) {
 			t.Errorf("DownloadVod = %v, want the no-format error carrying the cause", err)
 		}
@@ -214,7 +214,7 @@ func TestDownloadVodFallsBackToChallengeFreeFormats(t *testing.T) {
 		info.Formats[1] = wc(info.Formats[1])
 		calls := fakeCookieless(t, append(visionosCopies(info)[:1], vrAudio), nil)
 		job, logs := reextractJob(t)
-		_, err := DownloadVod(context.Background(), job, info, &challengeSolver{n: sentinelOf}, &bgutils.PotProvider{}, nil)
+		_, err := DownloadVod(context.Background(), job, info, &challengeSolver{n: sentinelOf}, nil, &bgutils.PotProvider{}, nil)
 		if !errors.Is(err, errMissingPot) || !strings.Contains(err.Error(), "the audio stream has no copy usable without a GVS PO token") {
 			t.Fatalf("DownloadVod = %v, want the missing_pot failure naming the lost audio", err)
 		}

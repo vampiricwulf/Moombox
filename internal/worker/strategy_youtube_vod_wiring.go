@@ -230,12 +230,12 @@ func (st *vodRefreshState) handOut(info *youtube.VideoInfo, f *youtube.Format, l
 // resolved from served; together they seed the stream's vodRefreshState, which
 // the token fallback steps from. The GVS binding is resolved once, here, for the
 // reason refreshGvsCredentials' doc gives.
-func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, served youtube.Format, link *linkHolder, solver cipher.Solver, potProvider gvsTokenMinter, tag string) func() (string, string) {
+func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.VideoInfo, served youtube.Format, link *linkHolder, solver cipher.Solver, players *cipher.Players, potProvider gvsTokenMinter, tag string) func() (string, string) {
 	binding, _ := gvsBinding(job, videoInfo)
 	st := vodRefreshStateOf(videoInfo, served, link)
 	st.bindingGuessed = videoInfo != nil && videoInfo.GvsBindingGuessed
 	return func() (string, string) {
-		return refreshVodURL(ctx, job, videoInfo.PlayerURL, st, solver, potProvider, binding, tag)
+		return refreshVodURL(ctx, job, videoInfo.PlayerURL, st, solver, players, potProvider, binding, tag)
 	}
 }
 
@@ -337,7 +337,7 @@ func vodURLRefresh(ctx context.Context, job *JobContext, videoInfo *youtube.Vide
 // — an empty URL keeps the current one, an empty token the current token, and
 // the chunk's 403 then stands. st is the stream's state (vodURLRefresh), held
 // locked throughout.
-func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *vodRefreshState, solver cipher.Solver, potProvider gvsTokenMinter, binding, tag string) (baseURL, poToken string) {
+func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *vodRefreshState, solver cipher.Solver, players *cipher.Players, potProvider gvsTokenMinter, binding, tag string) (baseURL, poToken string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	refreshCtx, cancel := context.WithTimeout(ctx, credentialRefreshTimeoutFor(job.Config))
@@ -345,7 +345,7 @@ func refreshVodURL(ctx context.Context, job *JobContext, playerURL string, st *v
 
 	now := linkNow()
 	if !now.Before(st.adEnd) {
-		reportRefusedLink(job, st.link.get(), nil, potProvider, tag)
+		reportRefusedLink(job, st.link.get(), players, potProvider, tag)
 	}
 	if st.binding != "" {
 		binding = st.binding

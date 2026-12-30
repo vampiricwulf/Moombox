@@ -215,7 +215,7 @@ func TestDownloadVodWaitsOutThePreRollAd(t *testing.T) {
 			info.Formats[1].AvailableAt = now.Add(15 * time.Second)
 
 			r := startStrategy(t, func() (*DownloadResult, error) {
-				return DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, nil)
+				return DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, nil, nil)
 			})
 			synctest.Wait()
 			if r.returned() {
@@ -263,7 +263,7 @@ func TestDownloadVodWaitsOutThePreRollAd(t *testing.T) {
 			}
 
 			r := startStrategy(t, func() (*DownloadResult, error) {
-				return DownloadVod(context.Background(), job, info, stubCipherSolver{}, &bgutils.PotProvider{}, nil)
+				return DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, &bgutils.PotProvider{}, nil)
 			})
 			synctest.Wait()
 			if r.returned() {
@@ -289,7 +289,7 @@ func TestDownloadVodWaitsOutThePreRollAd(t *testing.T) {
 			info := adStamped(vodPotInfo("web_creator", "web_creator"), time.Now().Add(15*time.Second))
 			info.StreamStatus = youtube.StreamPostLive
 			r := startStrategy(t, func() (*DownloadResult, error) {
-				return DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, nil)
+				return DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, nil, nil)
 			})
 			synctest.Wait()
 			if r.returned() {
@@ -332,7 +332,7 @@ func TestDownloadVodWithoutAnAdStartsAtOnce(t *testing.T) {
 					adStamped(info, time.Now().Add(tc.in))
 				}
 				r := startStrategy(t, func() (*DownloadResult, error) {
-					return DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, nil)
+					return DownloadVod(context.Background(), job, info, stubCipherSolver{}, nil, nil, nil)
 				})
 				assertNoWait(t, job, logs, r)
 			})
@@ -355,7 +355,7 @@ func TestPreRollWaitEndsOnCancel(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		r := startStrategy(t, func() (*DownloadResult, error) {
-			return DownloadVod(ctx, job, info, stubCipherSolver{}, nil, nil)
+			return DownloadVod(ctx, job, info, stubCipherSolver{}, nil, nil, nil)
 		})
 		time.Sleep(3 * time.Second)
 		synctest.Wait()
@@ -560,7 +560,7 @@ func TestRefreshVodURLWaitsOutTheFreshAd(t *testing.T) {
 				}
 			}()
 			u, tok := refreshVodURL(ctx, job, "https://www.youtube.com/s/player/abcd1234/player_ias.vflset/en_US/base.js",
-				newVodRefreshState(nil, served, old), stubCipherSolver{}, nil, "vodpot", "VOD video")
+				newVodRefreshState(nil, served, old), stubCipherSolver{}, nil, nil, "vodpot", "VOD video")
 			out <- refreshed{u, tok}
 		}()
 		return job, logs, out
