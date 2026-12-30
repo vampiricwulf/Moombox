@@ -504,22 +504,22 @@ jobs:
           key: apt-ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ steps.runner-image.outputs.image }}-v1
 
       - name: Fetch the real-player cipher fixture
-        # The gates of what prepares a player for the script worker
-        # (internal/jsworker: TestEjsPortVectors for the Go port of ejs,
-        # TestEjsVectors for ejs; internal/jsassets:
-        # TestEjsPreparesARealPlayer) read
+        # Some tests read a real player,
         # internal/cipher/testdata/player_cb017549.js, which is YouTube's
-        # code and gitignored. They run with it in the linux and windows
-        # shards whose packages include one of these: on both systems, because
-        # the engine is translated for each of them separately. Under the race
-        # detector they skip in any case. The step finds the packages by the
-        # switch below, which every such test knows (lint checks that), and
-        # their shard as test-shard.sh says, so it keeps up with a test that
-        # is added and with a package that moves. The switch, which turns
-        # their skip into a failure, is set only once the download and its
-        # pinned checksum pass: a failed download is a warning and the
-        # tests skip, so a YouTube outage or a retired player URL never
-        # turns the run red. Every other shard skips them.
+        # code and gitignored. Among them are the gates of what prepares a
+        # player for the script worker (internal/jsworker: TestEjsPortVectors
+        # for the Go port of ejs, TestEjsVectors for ejs). They run with it in
+        # the linux and windows shards whose packages include one of these: on
+        # both systems, because the engine is translated for each of them
+        # separately. Under the race detector they skip in any case. The step
+        # finds the packages by the switch below, which every such test knows
+        # (lint checks that), and their shard as test-shard.sh says, so it
+        # keeps up with a test that is added or deleted and with a package
+        # that moves. The switch, which turns their skip into a failure, is
+        # set only once the download and its pinned checksum pass: a failed
+        # download is a warning and the tests skip, so a YouTube outage or a
+        # retired player URL never turns the run red. Every other shard skips
+        # them.
         if: matrix.flavour != 'race'
         timeout-minutes: 3
         continue-on-error: true
