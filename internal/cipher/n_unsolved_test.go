@@ -106,21 +106,22 @@ func TestNUnsolvedWithNothingToSolveWith(t *testing.T) {
 // TestNPathFormIsReplaced: the path form /n/<challenge>/ — what live DASH
 // segment URLs and HLS manifest URLs carry — gets its answer in place, the
 // rest of the URL untouched, and a URL carrying both forms has each replaced
-// with its own answer.
+// with its own answer. In the query both the challenge and its answer are
+// percent-encoded.
 //
 // Mutants: the path form skipped (the first row keeps its challenge); its
 // answer written into the query form's place (the second row's query keeps
-// its challenge).
+// its challenge); the raw n handed to the solver (it does not know that one).
 func TestNPathFormIsReplaced(t *testing.T) {
-	routed := &staticSolver{n: map[string]string{nChallenge: nAnswer, "qqqqqqqqqqq": "QANSWER"}}
+	routed := &staticSolver{n: map[string]string{nChallenge: nAnswer, "qq+qq": "Q+ANSWER"}}
 	for _, tc := range []struct{ in, want string }{
 		{
 			"https://r4---sn.googlevideo.com/videoplayback/id/abc.1/itag/299/n/" + nChallenge + "/sq/1",
 			"https://r4---sn.googlevideo.com/videoplayback/id/abc.1/itag/299/n/" + nAnswer + "/sq/1",
 		},
 		{
-			"https://manifest.googlevideo.com/api/manifest/hls_variant/n/" + nChallenge + "/file/index.m3u8?n=qqqqqqqqqqq&x=1",
-			"https://manifest.googlevideo.com/api/manifest/hls_variant/n/" + nAnswer + "/file/index.m3u8?n=QANSWER&x=1",
+			"https://manifest.googlevideo.com/api/manifest/hls_variant/n/" + nChallenge + "/file/index.m3u8?n=qq%2Bqq&x=1",
+			"https://manifest.googlevideo.com/api/manifest/hls_variant/n/" + nAnswer + "/file/index.m3u8?n=Q%2BANSWER&x=1",
 		},
 	} {
 		got, err := RoutedDecryptNInURL(context.Background(), routed, nTestPlayerURL, tc.in)
@@ -139,15 +140,19 @@ func TestNPathFormIsReplaced(t *testing.T) {
 // (RawQueryParam reads it as ""). Both entry points used to skip it and
 // hand the URL back as it came, err nil — the n left as YouTube sent it, as
 // refused as one no solver answered. Now each fails it with ErrNUnsolved and
-// no URL, without asking a solver and without quoting the value. The solver
-// here would answer anything, so a row that asks it resolves.
+// no URL, without quoting the value. And no solver is asked: every way fails on
+// an empty challenge, and then the player counts as one that nobody can solve,
+// for all other jobs as well.
 //
-// Mutants: the undecodable check dropped in RoutedResolveURL (the
-// ResolveFormatURL row resolves) or in RoutedDecryptNInURL (its row).
+// Mutants: the undecodable check dropped in RoutedResolveURL or in
+// RoutedDecryptNInURL (that row asks the solver).
 func TestNThatDoesNotDecodeIsUnsolved(t *testing.T) {
 	const raw = "ab%zzcdefghij"
 	const withN = "https://r1.googlevideo.com/videoplayback?itag=18&n=" + raw + "&c=TVHTML5"
-	routed := &fakeRoutedSolver{NFn: func(string) (string, error) { return nAnswer, nil }}
+	routed := &fakeRoutedSolver{NFn: func(string) (string, error) {
+		t.Error("the solver is asked, although there is no challenge")
+		return nAnswer, nil
+	}}
 	for _, entry := range []struct {
 		name string
 		call func() (string, error)
