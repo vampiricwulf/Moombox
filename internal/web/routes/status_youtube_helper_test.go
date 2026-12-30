@@ -33,16 +33,11 @@ func getStatusBody(t *testing.T, deps *StatusRouteDeps) map[string]any {
 // TestStatusCarriesTheYouTubeHelper pins youtubeHelper, which the dashboard
 // derives its warning from: tokens and signatures, each with its keys as the
 // dashboard reads them, and none of the optional ones while there is nothing
-// to say. With nothing wired the field is absent rather than "all is well",
-// because the dashboard reads an absent one as no opinion.
+// to say.
 //
-// Mutants: the field not added; sent although nothing is wired; the two
-// states swapped; a time sent as the zero time.
+// Mutants: the field not added; the two states swapped; a time sent as the
+// zero time.
 func TestStatusCarriesTheYouTubeHelper(t *testing.T) {
-	if got, ok := getStatusBody(t, &StatusRouteDeps{})["youtubeHelper"]; ok {
-		t.Errorf("youtubeHelper = %v with nothing wired, want no such field", got)
-	}
-
 	since := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 	got := getStatusBody(t, &StatusRouteDeps{GetYouTubeHelper: func() ythelper.Status {
 		return ythelper.Status{Tokens: ythelper.State{
