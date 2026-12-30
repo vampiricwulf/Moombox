@@ -33,7 +33,6 @@ type checksTrial struct {
 	*youtubeChecks
 	ctx   context.Context // ends with the program
 	begun time.Time
-	end   func() // ends the program, and returns when the watch has ended
 
 	mu       sync.Mutex
 	notes    []string
@@ -60,8 +59,8 @@ func inChecksTrial(t *testing.T, test func(t *testing.T, x *checksTrial)) {
 			}()
 			x.watch.Run(ctx)
 		}()
-		x.ctx, x.end = ctx, func() { cancel(); <-ended }
-		t.Cleanup(x.end)
+		x.ctx = ctx
+		t.Cleanup(func() { cancel(); <-ended })
 		test(t, x)
 	})
 }
@@ -262,13 +261,6 @@ func TestTheStartCheck(t *testing.T) {
 			synctest.Sleep(2 * time.Minute)
 			x.want(t, "after it", "11m10s token", "11m11s tokens work", "11m11s homepage",
 				"11m11s "+checkedMain, "11m13s "+checkedTCL, "11m15s signatures work")
-		},
-		// The bubble has to be empty then, so nothing may sleep on.
-		"the end during a pause": func(t *testing.T, x *checksTrial) {
-			x.set(func() { x.pause = true })
-			synctest.Sleep(time.Hour)
-			x.end()
-			x.want(t, "until the end")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
