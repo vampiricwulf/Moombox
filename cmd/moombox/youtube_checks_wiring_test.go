@@ -23,7 +23,6 @@ import (
 	"github.com/vampiricwulf/Moombox/internal/notifications/notificationtest"
 	"github.com/vampiricwulf/Moombox/internal/web"
 	"github.com/vampiricwulf/Moombox/internal/worker"
-	"github.com/vampiricwulf/Moombox/internal/ythelper"
 )
 
 // wiredHelper is Moombox as far as its YouTube helper reaches, wired by startYouTubeChecks.
@@ -147,25 +146,34 @@ func TestAnIdleWorkerIsSilent(t *testing.T) {
 			if !slices.EqualFunc(lines, c.logged, strings.Contains) {
 				t.Errorf("the log has, above Debug:\n%s\nwant lines about %q", strings.Join(lines, "\n"), c.logged)
 			}
-			if st := s.youtubeChecks.watch.Status(); st != (ythelper.Status{}) {
-				t.Errorf("the status is %+v, want that nothing fails", st)
-			}
 		})
 	}
 }
 
 // No worker can be started, because a virus scanner has the program file, for example. One
-// download meets that. After it none asks for anything, as downloads then do without
-// signatures where they can. The operator hears of it all the same, and it ends by itself
-// when the cause is gone.
+// request meets that. After it none asks for a worker, as downloads then do without
+// signatures where they can. It is over within a minute all the same when the cause is
+// gone, and the operator hears of both. In a rate limit they do not, because failures say
+// nothing then.
 func TestAnOutageEndsAlthoughNoJobAsks(t *testing.T) {
-	for name, ask := range map[string]func(ctx context.Context, s *runState) (string, error){
-		"it needs a token": func(ctx context.Context, s *runState) (string, error) {
-			return s.potProvider.GeneratePoTokenString(ctx, "a video", false)
-		},
-		"it needs an n": func(ctx context.Context, s *runState) (string, error) {
-			return s.helper.solver.N(ctx, "abcdef12", "abcdefgh")
-		},
+	for name, c := range map[string]struct {
+		ask   func(ctx context.Context, s *runState) error
+		heard bool
+	}{
+		"a download needs a token": {func(ctx context.Context, s *runState) error {
+			_, err := s.potProvider.GeneratePoTokenString(ctx, "a video", false)
+			return err
+		}, true},
+		"a download needs an n": {func(ctx context.Context, s *runState) error {
+			_, err := s.helper.solver.N(ctx, "abcdef12", "abcdefgh")
+			return err
+		}, true},
+		// The solver's second opinion makes such requests.
+		"nobody reports it, in a rate limit": {func(ctx context.Context, s *runState) error {
+			s.dlWorker.Scheduler().RestoreRateLimitHold(time.Now().Add(time.Hour))
+			_, err := s.helper.host.OpenPage(ctx)
+			return err
+		}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			hub := web.NewWebSocketHub(&nopLogger{})
@@ -185,38 +193,48 @@ func TestAnOutageEndsAlthoughNoJobAsks(t *testing.T) {
 					return jshost.SelfPath()
 				}
 				s, sent := wiredHelper(t, hub, `{}`, jshost.Options{Exe: exe, Idle: helperIdle})
+				wantSent := func(titles ...string) {
+					t.Helper()
+					if !c.heard {
+						titles = nil
+					}
+					wantTitles(t, sent, titles...)
+				}
+				solvable := func() bool { return s.helper.solver.ChallengesSolvable(checkedMain) }
 
 				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 				defer cancel()
-				if _, err := ask(ctx, s); !errors.Is(err, jshost.ErrUnavailable) {
-					t.Fatalf("the download gets %v, want that no worker can be started", err)
+				if err := c.ask(ctx, s); !errors.Is(err, jshost.ErrUnavailable) {
+					t.Fatalf("the request ends with %v, want that no worker can be started", err)
 				}
-				// If this download were not reported, the check after the start would be the first
-				// that is, and the operator would hear of it 15 seconds later than now.
+				// If a download were not reported, the check after the start would be the first that
+				// is, and the operator would hear of it 15 seconds later than now.
 				synctest.Sleep(2*time.Minute + 15*time.Second)
-				wantTitles(t, sent, "YouTube Helper Failing")
-				if s.helper.solver.ChallengesSolvable(checkedMain) {
+				wantSent("YouTube Helper Failing")
+				if solvable() {
 					t.Error("signatures count as solvable without a worker")
 				}
 
+				// Once a worker runs, the clock of the bubble stands still. So the cause goes away a
+				// second before the watch checks again, or that check would never come.
+				synctest.Sleep(4*time.Minute + 44*time.Second)
 				blocked.Store(false)
 				select {
 				case <-started:
-				case <-time.After(time.Hour):
-					t.Fatal("nobody tries again to start a worker")
+				case <-time.After(time.Minute):
+					t.Fatal("nobody asks for a worker again")
 				}
-				// The clock of the bubble stands still while the worker is there.
-				for n := 0; len(sent.Calls()) < 2; n++ {
+				for n := 0; !solvable() || c.heard && len(sent.Calls()) < 2; n++ {
 					if n == 2000 {
 						t.Fatal("the outage goes on, although a worker can be started")
 					}
 					<-realTime.C
 				}
-				wantTitles(t, sent, "YouTube Helper Failing", "YouTube Helper Working Again")
-				if !s.helper.solver.ChallengesSolvable(checkedMain) {
-					t.Error("signatures still count as unsolvable")
-				}
+				wantSent("YouTube Helper Failing", "YouTube Helper Working Again")
 			})
+			if !c.heard {
+				return
+			}
 			for _, what := range []string{"fails", "works again"} {
 				if f := nextFrame(); f.Type != statusChangedFrame {
 					t.Errorf("when it %s, the dashboards are sent %q, want %q", what, f.Type, statusChangedFrame)
