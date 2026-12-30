@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -55,25 +54,7 @@ var specDocs = []string{
 
 // citationPrefixes are the repo-relative roots a path citation may start
 // with. A backticked token starting with anything else is prose.
-var citationPrefixes = []string{"internal/", "cmd/", "web/", "tools/", "docs/", "bgutil-sidecar/", ".github/"}
-
-// buildArtifacts are cited paths that are gitignored BUILD OUTPUTS rather than
-// tracked sources: the per-platform Node blobs `go run ./tools/fetch-node`
-// downloads and the tarball `bgutil-sidecar/build.mjs` produces. They are the
-// exact contents of internal/bgutils/embed/.gitignore. operations.md documents
-// them as a build PREREQUISITE, and a fresh clone has none of them, so
-// requiring them on disk would report that prerequisite as doc rot on every
-// clean checkout. The set is written out rather than asked of `git
-// check-ignore` on purpose: this test starts no subprocess. A citation listed
-// here is still checked -- the tracked directory that holds it must exist --
-// and a .gz cited anywhere else is checked the ordinary way.
-var buildArtifacts = map[string]bool{
-	"internal/bgutils/embed/node-windows-amd64.gz": true,
-	"internal/bgutils/embed/node-linux-amd64.gz":   true,
-	"internal/bgutils/embed/node-linux-arm64.gz":   true,
-	"internal/bgutils/embed/node.exe.gz":           true,
-	"internal/bgutils/embed/sidecar.tar.gz":        true,
-}
+var citationPrefixes = []string{"internal/", "cmd/", "web/", "tools/", "docs/", "jspage/", ".github/"}
 
 var (
 	// fileExtRe recognises the last segment of a FILE citation.
@@ -643,16 +624,6 @@ func TestSpecDocCitationsResolve(t *testing.T) {
 					if allow[doc+"|"+p] {
 						continue
 					}
-					if buildArtifacts[p] {
-						// A gitignored build output: absent in a fresh clone,
-						// so only the tracked directory that HOLDS it is
-						// required to exist. Nothing here can be a .go file,
-						// so there is no symbol pair to check.
-						if st, err := os.Stat(filepath.Join(root, filepath.FromSlash(path.Dir(p)))); err != nil || !st.IsDir() {
-							t.Errorf("%s:%d cites `%s`, a build artifact whose directory does not exist", doc, lineNo, tok)
-						}
-						continue
-					}
 					if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(p))); err != nil {
 						t.Errorf("%s:%d cites `%s`, which does not exist", doc, lineNo, tok)
 						continue
@@ -815,7 +786,7 @@ func nonTestGoFiles(t *testing.T, root string) []parsedFile {
 	t.Helper()
 	fset := token.NewFileSet()
 	var out []parsedFile
-	skip := map[string]bool{"references": true, "node_modules": true, "bgutil-sidecar": true}
+	skip := map[string]bool{"references": true, "node_modules": true}
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err

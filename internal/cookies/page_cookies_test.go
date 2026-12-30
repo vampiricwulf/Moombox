@@ -260,15 +260,12 @@ func TestPageCookieHeadersAreSanitisedAsTheJarIs(t *testing.T) {
 	}
 }
 
-// TestSignedOutPageCookieIsTheEmptyJarsPair pins the three places the
-// signed-out page pair is spelled to one value: what the jar builds for a
-// page with no cookies of its own, constants.SignedOutYouTubePageCookie (the
-// channel-page read, which cannot reach the jar), and the sidecar's
-// HOMEPAGE_COOKIE, whose own test (test/homepage-fetch.test.mjs) checks only
-// that it holds SOCS=CAI and an English PREF.
+// TestSignedOutPageCookieIsTheEmptyJarsPair pins the two places the signed-out
+// page pair is spelled to one value: what the jar builds for a page with no
+// cookies of its own, and constants.SignedOutYouTubePageCookie, for those who
+// read a page without a jar.
 //
-// Mutants: the constant spelled otherwise (every row); HOMEPAGE_COOKIE
-// changed in server.js (the sidecar row).
+// Mutant: the constant spelled otherwise.
 func TestSignedOutPageCookieIsTheEmptyJarsPair(t *testing.T) {
 	jar := NewCookieJar()
 	if got := jar.YouTubeConsentCookieHeader(); got != constants.SignedOutYouTubePageCookie {
@@ -276,12 +273,5 @@ func TestSignedOutPageCookieIsTheEmptyJarsPair(t *testing.T) {
 	}
 	if got := jar.YouTubePageCookieHeader(); got != constants.SignedOutYouTubePageCookie {
 		t.Errorf("empty jar's YouTubePageCookieHeader() = %q, constants.SignedOutYouTubePageCookie = %q", got, constants.SignedOutYouTubePageCookie)
-	}
-	src, err := os.ReadFile(filepath.Join("..", "..", "bgutil-sidecar", "src", "server.js"))
-	if err != nil {
-		t.Skipf("bgutil-sidecar/ is not beside this package (%v); nothing to compare against", err)
-	}
-	if want := `const HOMEPAGE_COOKIE = "` + constants.SignedOutYouTubePageCookie + `";`; !strings.Contains(string(src), want) {
-		t.Errorf("bgutil-sidecar/src/server.js does not hold %s", want)
 	}
 }

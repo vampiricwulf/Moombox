@@ -1,95 +1,70 @@
 package goja
 
 import (
-	"context"
-	"errors"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
-// --- RunStringWithTimeout (audit goja.md Q1) ---
-
-func TestRunStringWithTimeoutSuccess(t *testing.T) {
-	vm := NewPlainRuntime()
-	v, err := RunStringWithTimeout(context.Background(), vm, "1 + 2", 1*time.Second)
+// TestGojaRunsInTestsOnly: the program runs scripts in the script worker and nowhere else
+// (owner ruling SW-2). Only goja's parser may be used in it, which is a package of its own.
+//
+// Mutant: this package, or goja itself, imported by a file of the program.
+func TestGojaRunsInTestsOnly(t *testing.T) {
+	const module = "github.com/vampiricwulf/Moombox/"
+	root := moduleRoot(t)
+	forTests := []string{filepath.Join(root, "internal", "goja"), filepath.Join(root, "internal", "webtest")}
+	engines := []string{"github.com/dop251/goja", module + "internal/goja", module + "internal/webtest"}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if name := d.Name(); d.IsDir() {
+			// Hidden folders are Git's and those of other worktrees.
+			if path != root && (strings.HasPrefix(name, ".") || name == "references" || name == "node_modules") || slices.Contains(forTests, path) {
+				return filepath.SkipDir
+			}
+			return nil
+		} else if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, i := range file.Imports {
+			if name, _ := strconv.Unquote(i.Path.Value); slices.Contains(engines, name) {
+				t.Errorf("%s imports %s, which is for tests only: scripts run in the script worker", path, name)
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if v == nil || v.ToInteger() != 3 {
-		t.Errorf("expected 3, got %v", v)
+		t.Fatal(err)
 	}
 }
 
-func TestRunStringWithTimeoutTimeoutFires(t *testing.T) {
-	vm := NewPlainRuntime()
-	// Infinite loop — must hit the timeout branch.
-	_, err := RunStringWithTimeout(context.Background(), vm, "while (true) {}", 100*time.Millisecond)
-	if err == nil {
-		t.Fatal("expected timeout error")
-	}
-	if !errors.Is(err, ErrExecutionTimeout) {
-		t.Errorf("want ErrExecutionTimeout, got: %v", err)
-	}
-}
-
-func TestRunStringWithTimeoutContextCancel(t *testing.T) {
-	vm := NewPlainRuntime()
-	ctx, cancel := context.WithCancel(context.Background())
-	// Cancel almost immediately — JS loop forever.
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		cancel()
-	}()
-	_, err := RunStringWithTimeout(ctx, vm, "while (true) {}", 5*time.Second)
-	if err == nil {
-		t.Fatal("expected context cancellation error")
-	}
-	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrExecutionTimeout) {
-		t.Errorf("expected context.Canceled and no timeout, got: %v", err)
-	}
-}
-
-// TestRunStringWithTimeoutVMReusableAfterTimeout locks the post-timeout
-// invariant: vm.ClearInterrupt is called after the goroutine settles
-// so the runtime stays usable. Pre-Q1 the Interrupt flag persisted
-// and the next RunString tripped immediately. This regression buffer
-// runs JS that loops, hits the timeout, then runs JS that should
-// succeed on the same VM.
-func TestRunStringWithTimeoutVMReusableAfterTimeout(t *testing.T) {
-	vm := NewPlainRuntime()
-	// Hit the timeout once.
-	_, err := RunStringWithTimeout(context.Background(), vm, "while (true) {}", 50*time.Millisecond)
-	if err == nil {
-		t.Fatal("expected timeout on first run")
-	}
-	// Now run something that should succeed — the runtime must not
-	// be poisoned by the prior interrupt.
-	v, err := RunStringWithTimeout(context.Background(), vm, "40 + 2", 1*time.Second)
+// moduleRoot walks up from the package directory to the go.mod.
+func moduleRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
 	if err != nil {
-		t.Fatalf("VM should be reusable after timeout, got: %v", err)
+		t.Fatal(err)
 	}
-	if v == nil || v.ToInteger() != 42 {
-		t.Errorf("expected 42, got %v", v)
-	}
-}
-
-// TestRunStringWithTimeoutPropagatesRunStringError covers the success-
-// path-with-RunString-error case (e.g. ReferenceError / SyntaxError
-// thrown by the JS code itself). Should return the RunString error
-// untouched, not wrap it.
-func TestRunStringWithTimeoutPropagatesRunStringError(t *testing.T) {
-	vm := NewPlainRuntime()
-	_, err := RunStringWithTimeout(context.Background(), vm, "thisIsNotDefined.foo()", 1*time.Second)
-	if err == nil {
-		t.Fatal("expected RunString error")
-	}
-	// Goja surfaces the JS error as the underlying string; we just want
-	// to confirm it's not the timeout / context-cancel sentinel.
-	if strings.Contains(err.Error(), "execution timeout") {
-		t.Errorf("error should not be timeout, got: %v", err)
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("error should not be context error, got: %v", err)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("no go.mod above the package directory")
+		}
+		dir = parent
 	}
 }

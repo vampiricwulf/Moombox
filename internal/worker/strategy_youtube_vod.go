@@ -668,9 +668,9 @@ func selectVodFormats(job *JobContext, formats, dropped, segmented []youtube.For
 }
 
 // resolveVodURLs resolves sig + n on the chosen video / audio formats so the
-// engine is handed fetchable URLs. Stage 3 of the cipher pipeline rework:
-// parseFormats leaves URLs raw (with sigCipher entries carrying EncryptedSig
-// + the bare `url=` value). Bound to two attempts via re-selection — the
+// engine is handed fetchable URLs: parseFormats leaves them raw (with
+// sigCipher entries carrying EncryptedSig + the bare `url=` value). Bound to
+// two attempts via re-selection — the
 // alternate is drawn from pool, the same list the selection ran over, and
 // dropped and segmented are what that selection was handed beside it
 // (selectVodFormats) — so a fully broken cipher state surfaces cleanly. A

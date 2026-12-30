@@ -7,7 +7,7 @@ import { requireNoGaps } from "./gaps.mjs";
 const here = import.meta.dirname;
 
 // internal/jsassets names this folder as well, to notice when ejs has changed.
-export const ejsFolder = path.join(here, "..", "..", "bgutil-sidecar", "vendor", "ejs");
+export const ejsFolder = path.join(here, "..", "vendor", "ejs");
 
 /** Returns the script, and the files that are in it, relative to jspage/. */
 export async function bundleEjs(entry = path.join(here, "ejs.js")) {

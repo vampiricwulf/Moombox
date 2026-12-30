@@ -10,11 +10,11 @@ Where the last upstream review left off, so the next one (a local session, a sch
 - **Checked live:** 2026-12-17, on the owner's session (signed in, Premium), commit `ea80214`: `bash .github/scripts/live-tests.sh youtube cipher` and the opt-in `port-verify` group all pass. web_embedded was refused for every video and is fixed in that commit; what the check could not make happen is the first row of *Open upstream items*.
 - **Last port:** `f5e0358` — feat(upstream): follow yt-dlp on every open item — per-client config pages, the page's own context, upstream's signed-in clients, ios_producer, the live HLS client, the Safari web_embedded ← yt-dlp `4a30f99a1` (#18247), `78bf75243` (#18223), `1cc573c4f` (#18251), `7940e14e3` (#17866), `c7fb478d2` (#17684), the rest of `7912b5ffb` (#18187), and `_download_ytcfg` / `_extract_context` / `_extract_client_version` as they stand at `484e9d210`. On the owner's word of 2026-12-17: "do all open items, yt-dlp is the golden standard". Before it, `d6ba299` ← yt-dlp `129be0853`
 - **Ported into:** `internal/youtube/client_config.go` (`clientConfig`, `clientContext`, `applyPageClientHeaders`, `playerForClient`), `internal/youtube/live_hls_client.go` (`addLiveHLSClient`), `internal/youtube/player_api_strategy.go` (the two cascades, `tryIOSProducer`, `probePlayer`, `embeddedUsable`, `carryHLSManifest`), `internal/youtube/player_url.go` (`settlePlayerFamily`, `sourcePlayerURL`), `internal/youtube/watch_page.go` (`onYouTubeHost`, `extractInnertubeContext`, `WatchPageResult.MadeForKids`), `internal/youtube/types.go` (`YtcfgData.InnertubeContext`, `AuthLevelIOSProducer`, `AuthLevelMWeb`); `internal/cipher/player_family.go` (`KnownPlayerVariant`, `FetchPlayerSTS`), `internal/cipher/player_url.go` (`variantOverrides`); `internal/constants/constants.go` (`IOSProducerClient`, `AndroidClient`, `MWebClient`, `ConfigPage`, `DiscardFetchedConfig`); `internal/worker/strategies.go` (`selectDownloadStrategy`)
-- **The port is a second copy of ejs.** Every ejs bump that touches `src/yt/solver/` or `src/utils.ts` needs the same change in `internal/cipher/extractor.go`, then `ejsPortVersion` moved to the new pin (`TestEjsPortPinMatchesVendoredEjs` fails until it is) and upstream's new test pairs added to `ejs_vectors.json`; the gate is `TestEjsPortVectors` over the bodies `.github/scripts/fetch-ejs-vector-players.sh` fetches (owner ruling RV-12).
+- **The port is a second copy of ejs.** Every ejs bump that touches `src/yt/solver/` or `src/utils.ts` needs the same change in `internal/cipher/extractor.go`, then `ejsPortVersion` moved to the new pin (`TestEjsPortPinMatchesVendoredEjs` fails until it is, unless a note says why) and upstream's new test pairs added to `ejs_vectors.json`; the gate is `TestEjsPortVectors` over the bodies `.github/scripts/fetch-ejs-vector-players.sh` fetches (owner ruling RV-12). The new ejs can ship before that: see [An ejs ahead of the port](#an-ejs-ahead-of-the-port).
 
 ## Upstream repos — last reviewed commit
 
-A cloud session has no `references/` (it is gitignored). Clone what the review needs and list what is new since the SHA below:
+A cloud session has no clones in `references/` (they are gitignored). Clone what the review needs and list what is new since the SHA below:
 
 ```bash
 git clone --filter=blob:none https://github.com/yt-dlp/yt-dlp.git /tmp/yt-dlp
@@ -33,16 +33,35 @@ Locally, `bash references/update-all.sh` pulls all seven and prints two things p
 | chatterino7 | https://github.com/SevenTV/chatterino7.git | `e4c3787f232e020e1dd26f5751da9f7c4c0070c2` | 2026-12-13 | |
 | moombox (Python original) | https://github.com/nosoop/moombox.git | `968d42c10a6750b8b6037070ec09f83d7e15556e` | 2026-06-08 | |
 
-## Vendored pins (sidecar)
+## Vendored pins
 
-These are what actually ships. A repo's *Last reviewed* SHA can be ahead of its pin when the newer commits held nothing worth re-vendoring.
+These are what actually ships. A repo's *Last reviewed* SHA can be ahead of its pin when the newer commits held nothing worth taking in. How to update each is in the porting skill (`.claude/skills/moombox-upstream-porting/SKILL.md`).
 
 | Source | Pin | Where |
 |---|---|---|
-| ejs | `c47fb1b54215afa4f6a3d557ad65bb724022f6ba` | the VERSION file in `bgutil-sidecar/vendor/ejs/` |
-| bgutils-js | `^4.0.3` | `bgutil-sidecar/package.json` |
-| meriyah / astring | `7.4.2` / `1.9.0` (lockstep with ejs's own `package.json`) | `bgutil-sidecar/package.json` |
-| Go port of ejs (the goja fallback's extractor) | `c47fb1b54215afa4f6a3d557ad65bb724022f6ba` | `ejsPortVersion` in `internal/cipher/extractor.go`; must equal the ejs pin |
+| ejs | `c47fb1b54215afa4f6a3d557ad65bb724022f6ba` | the VERSION file in `jspage/vendor/ejs/` |
+| Go port of ejs | the same commit, our revision 1 | `ejsPortVersion` and `ejsPortRevision` in `internal/cipher/extractor.go`. It reads players with goja's parser (`github.com/dop251/goja` in `go.mod`) |
+| meriyah / astring | `7.4.2` / `1.9.0` | `jspage/package.json`, exact, and the versions in ejs's own `package.json`: ejs reads and prints players with them |
+| jsdom | `31.3.0` | `jspage/package.json`, exact: the page that BotGuard runs on |
+| QuickJS | release 2026-06-04 (`3d5e064`) | `modernc.org/libquickjs` `v0.14.0`, which is QuickJS translated to Go: `go.mod`, and `Version` in `internal/jsengine/engine.go` |
+| `modernc.org/libc` | `v1.80.1` | `go.mod`: the C library behind both the engine and SQLite |
+| BgUtils | none | no dependency; what of it is still ours is below |
+
+**SQLite decides libc.** The code of `modernc.org/sqlite` fits one version of `modernc.org/libc`, the one in its own `go.mod`, and its documentation asks for exactly that. CI's lint job and `.github/scripts/local-gate.sh` fail on any other. The engine only needs one that is new enough, so an engine that wants a newer libc waits for a SQLite that names one. `libquickjs` `v0.15.0` and `v0.16.0` wait for that at present (2026-12-29); both translate the same QuickJS as ours. With a libc past 1.82.9, scripts on Windows are an hour off in summer. `TestJulyKeepsItsSummerOffset` (`internal/jsengine/engine_test.go`) shows it, but only on a PC whose zone has summer time, so not in CI.
+
+**What of BgUtils is still ours.** Moombox takes no package of it. These files of ours follow upstream's, so a change there may be wanted here:
+
+| Upstream | Here |
+|---|---|
+| BgUtils `src/core/BotGuardClient.ts`, `src/core/WebPoMinter.ts`: how Google's script is called | `internal/jsworker/page/run.js` |
+| BgUtils `src/utils/helpers.ts`, `src/utils/constants.ts`: address, key, headers and User-Agent of the request for an integrity token | `internal/potoken/routes.go`, `internal/potoken/homepage.go` |
+| bgutil-ytdlp-pot-provider `server/src/session_manager.ts`: the empty page, and the homepage as the source of the challenge | `internal/jsworker/page/page.js`, `internal/botguard/page.go` |
+
+### An ejs ahead of the port
+
+Moombox carries yt-dlp's solver twice. The Go port answers first, and ejs itself, unchanged, answers what the port cannot. So when YouTube breaks both and upstream repairs ejs, their file can ship at once and the port can follow later. Until it does, each player that the port cannot solve costs ejs's time once: about ten seconds on the owner's PC instead of less than one, and minutes on a small board.
+
+`TestEjsPortPinMatchesVendoredEjs` fails while the two pins differ, unless there is a note: the file `ejs_ahead.txt` in `internal/cipher/`, with the vendored commit in full on its first line and the reason below it. The rule is `checkEjsPin` (`internal/cipher/ejs_pin.go`). While the pins agree there is no such file, and the test asks for the deletion of one that is left over. Meanwhile `TestEjsPortVectors` holds the port to the version that it mirrors, so upstream's new test pairs come in with the port and not with the ejs. A note is a debt: list it under *Open upstream items* as well.
 
 ## Open upstream items
 
@@ -50,10 +69,38 @@ Reviewed and not ported. Newest first. Remove an entry when it is ported (and ad
 
 | Upstream | What | Moombox exposure | Status |
 |---|---|---|---|
-| bgutil-ytdlp-pot-provider `server/src/session_manager.ts:222-224` at `26475e9` | JSDOM's `navigator` is defined only where `globalThis` has none, and Node has had its own since v21, so BotGuard reads Node's. The server also runs in the host's time zone, and a zone at zero offset from UTC spoils a token by itself | None left: the sidecar had copied the guard. Since 2026-12-28 it always installs JSDOM's navigator and runs in one fixed zone on every host (measurements in `docs/spec/platform-services.md` § Sidecar JS) | For the owner, not reported upstream. Upstream's issue #285 collects the refusals and its pull request #287 proposes the navigator half; reporters there disagree on whether that is enough, which the time zone may explain (an inference). When a review touches `session_manager.ts`, keep both departures unless a live check says otherwise. |
+| bgutil-ytdlp-pot-provider `server/src/session_manager.ts:222-224` at `26475e9` | JSDOM's `navigator` is defined only where `globalThis` has none, and Node has had its own since v21, so BotGuard reads Node's. The server also runs in the host's time zone, and a zone at zero offset from UTC spoils a token by itself | None. The script worker has no Node, so a page has jsdom's own `navigator`. Its time zone is the PC's, and tokens made in UTC were accepted (5 of 5, 2026-12-28). Why is not known; the engine has no `Intl`, so a page shows an offset and no zone's name | For the owner, not reported upstream. Upstream's issue #285 collects the refusals and its pull request #287 proposes the navigator half; reporters there disagree on whether that is enough, which the time zone may explain (an inference). QuickJS has had `Intl` since 2026-10-10 (`97f64ef`, in no release yet). When an engine with it comes in, test tokens in UTC again (`TZ=UTC`). |
 | The port `f5e0358` / `d987bd0`: what the live check of 2026-12-17 left unexercised | The port was checked on the owner's session that day (`live-tests.sh port-verify`; see the port log row `ea80214`). Every numbered behaviour that can be made to happen was seen; three paths exist only behind answers YouTube did not give | (1) mweb's master adopted by a signed-in live extraction: the watch page carried a master for all three streams, so `addLiveHLSClient` asked nobody; mweb asked directly answers with a muxed master. (2) web_creator as the fallback behind lead clients with no formats: tv_downgraded answered every video; asked directly on the studio page's context it returns 33 formats. (3) ios_producer reached by the cascade: tv_samsung serves the made-for-kids test video signed out (its URLs answer 403 until the pre-roll ad may be skipped, `Format.AvailableAt`, then 206), so the cookieless chain never runs. Run by hand on that video with the page's made-for-kids word (`tryCookielessFallbacks`), the chain asks visionos and android_vr, both refuse ("This video is not available"), and it then asks ios_producer once and takes its answer (8 formats, served). Upstream reaches ios_producer on every such video because it always asks visionos beside tv_samsung and appends ios_producer (and web_embedded) whenever visionos refuses a made-for-kids video, whatever tv_samsung answered. Since `dbc24ff` the public cascade asks visionos beside TV too, but ios_producer still only from the chain, which runs when TV came back short: where TV serves the video, ios_producer's H.264 copies would add nothing to the pool. The signed-out web_embedded call as one visitor (`dbc24ff`) was seen served later that day, once YouTube's bot check on the address ("Sign in to confirm you're not a bot", brought on by the day's test volume) had lifted: see the port log row `dbc24ff`. | Re-run `bash .github/scripts/live-tests.sh port-verify` after any client port, once, and iterate with `--run 'PortVerify/<sub>'`. If web_embedded is refused "152 - 18" again, the one-visitor fetch is the first suspect: `embedPageCookieHeader`. |
 | yt-dlp `1cc573c4f` (#18251), where Moombox is narrower | Upstream asks android or mweb for every live stream | `addLiveHLSClient` asks only while the extraction holds no HLS master, because an extraction carries one master and a live capture re-extracts on every stall, quality check and credential renewal. A stream whose only master is a demuxed one (visionos's) is not offered android's muxed one. | Watch: a live capture that falls to HLS and records a demuxed master where yt-dlp would take a muxed one. Not seen on 2026-12-17: on three live streams (1080p, 1080p, 720p) the master every source gave was muxed, no audio group on any variant — the watch page's (signed in), android's (signed out, adopted) and android's and mweb's asked directly, variant for variant the same. No change proposed. |
-| ejs, player 75013312 `player_ias_tcl` | ejs (`5af8de3`, and the vendored `c47fb1b`) ends "no solutions" on that body for n and sig alike; yt-dlp works around it (`75013312.001>tv_tcl`) rather than fix ejs | None left: that player's `tcl` family is fetched on its tv body for the sidecar and the goja port alike (`variantOverrides`), and both answered its n on 2026-12-17 (`TcNb4XMFehMPny` for `ZdZIqFPQK-Ty8wId`, STS 20798001). | For the owner, not reported upstream. An ejs fix would make the table entry unnecessary; remove it then. Re-run 2026-12-17 on the owner's machine with the vendored `c47fb1b`: `player_ias_tcl` still ends "no solutions" for n and sig, `tv-player-ias-tcl` and `player_ias` solve both. ejs has no solver change after `c47fb1b` (`5af8de3` is still its head), and yt-dlp `8b7660b9b` still carries `75013312.001>tv_tcl`. Unchanged on 2026-12-24: ejs head still `5af8de3`, yt-dlp `525b8ebc6` still carries the override. |
+| ejs, player 75013312 `player_ias_tcl` | ejs (`5af8de3`, and the vendored `c47fb1b`) ends "no solutions" on that body for n and sig alike; yt-dlp works around it (`75013312.001>tv_tcl`) rather than fix ejs | None left: that player's `tcl` family is fetched on its tv body (`variantOverrides`), and ejs and the Go port both answered its n on 2026-12-17 (`TcNb4XMFehMPny` for `ZdZIqFPQK-Ty8wId`, STS 20798001). | For the owner, not reported upstream. An ejs fix would make the table entry unnecessary; remove it then. Re-run 2026-12-17 on the owner's machine with the vendored `c47fb1b`: `player_ias_tcl` still ends "no solutions" for n and sig, `tv-player-ias-tcl` and `player_ias` solve both. ejs has no solver change after `c47fb1b` (`5af8de3` is still its head), and yt-dlp `8b7660b9b` still carries `75013312.001>tv_tcl`. Unchanged on 2026-12-24: ejs head still `5af8de3`, yt-dlp `525b8ebc6` still carries the override. |
+
+### The script engine's open flaws
+
+No service reports flaws of the engine: OSV has no entry for `modernc.org/libquickjs`, and QuickJS publishes no advisories. QuickJS-NG, a fork with much of the same code, does (https://github.com/quickjs-ng/quickjs/security/advisories). So every review looks by hand at three things: those advisories, what QuickJS has fixed since the commit in our engine, and whether there is an engine with the fixes.
+
+```bash
+git clone --bare --filter=blob:none https://github.com/bellard/quickjs.git /tmp/quickjs.git
+git -C /tmp/quickjs.git log --format='%h %cs %s' 3d5e064..HEAD
+go list -m -versions modernc.org/libquickjs   # which QuickJS a version is: qjsCommit in its generator.go
+```
+
+Such a flaw matters to a script that wants to get out of the engine (security.md § What this does not protect against). These are in our engine as of 2026-12-29, with QuickJS looked through up to `f0fd61a`:
+
+| Flaw | QuickJS | Here |
+|---|---|---|
+| `JSON.stringify` puts an address in the engine's memory into its result, when its third argument is a long string made of parts (GHSA-3jf7-4qfx-xc2h, medium) | fixed 2026-12-26 in `050785d`, not released | tried: a script gets the upper half of the address |
+| A regular expression with alternatives writes four bytes past the end of its buffer, when memory runs out at that moment (GHSA-rxpx-wj25-jhqq, high) | fixed 2026-12-26 in `b0011ff`, not released | read in the code, not tried. The memory limit of our engines makes it easier to get there |
+| Reading compiled code can write out of bounds (CVE-2026-88378) | open; pull request 553 proposes a fix | out of a script's reach. A worker reads compiled code from `internal/jsassets` and from the folder of compiled players only |
+
+QuickJS has fixed more since its release without calling it a flaw, for example in how arrays grow (`2519774`), in `Map` and `Set` (`8922f5a`) and in the iterator of arrays (`a02eef1`). Nobody has tried whether a script can make use of what was there before.
+
+Not in our engine:
+
+- GHSA-m53g and GHSA-r6vf (tried), GHSA-v647 and GHSA-crgj (our engine's code differs there).
+- GHSA-9wv5 and GHSA-jp52 need a 32-bit system, GHSA-52gx memory that the program hands in, and GHSA-wm7w only leaks memory, which each engine has a limit for.
+- The use after free in `build_backtrace` that QuickJS fixed in `cd97c2b`. `libquickjs` brings a patch of its own, `internal/patch/quickjs.diff` in the module, and that has the fix. So look there, too, before calling something open.
+
+If one of them has to go before there is an engine with the fix: a renamed private copy of the engine's modules builds and works (tried 2026-12-28), and can be changed. Go's tools for updates and flaws do not see such a copy.
 
 ## Port log
 
