@@ -57,8 +57,8 @@ Moombox runs 24/7 on the user's personal machine, not a server farm. It shares r
 
 What this means in practice:
 - **Signal-driven concurrency over polling.** The database has no background writer at all — `UpdateJobFields` runs synchronously when a caller has something to write, and nothing in the package ticks — so it performs zero IO when nothing is changing. This is preferred everywhere: don't poll on a timer when you can wait for a signal.
-- **Goja VMs auto-evict when idle.** Cipher VMs hold multi-MB JavaScript runtimes in memory. These are expensive to keep around. Cipher VMs use a 10-VM LRU cache, so at most ten player.js runtimes exist simultaneously. The BotGuard goja-VM (when the sidecar is turned off) evicts itself via `time.AfterFunc` when its TTL expires.
-- **BotGuard sidecar is one long-running subprocess, not per-request.** The Node + JSDOM sidecar starts once at Moombox launch and serves every PO-token request from the same V8 instance. Per-request subprocess spawning would cost 200-500ms cold-start per token; the long-running model amortises that to a one-time startup cost. The subprocess is pinned to a Windows Job Object so it dies with Moombox even on hard parent crashes.
+- **A helper process lives only while it works, and what must survive it is kept in the main program or on disk.** The script worker, one more copy of Moombox that runs YouTube's scripts, is started by the first request and ends 30 s after its last answer (`internal/jshost`). One that stayed would hold tens of megabytes all the time, in a program that runs for months. Finished tokens and YouTube's homepage data stay in the main program and compiled players on disk, so a new start costs little: a token from a cold start is there within about a second and a half on the owner's PC. That no worker runs is the normal state. Nothing reports it, and only work and Moombox's own checks of tokens and signatures start one. It dies with Moombox, however that ends (`internal/childproc`).
+- **No script engine in the main program.** Script from the network runs in the script worker and nowhere else, so one that hangs, eats memory or crashes its engine ends no recording (security.md § Script from the Network). The worker has at most one page and four players loaded (`maxPlayers`, `internal/jsworker/players.go`). The page with one player holds about 60 MB, and all of it is given back when the worker ends.
 - **Progress writes are gated at the source, not coalesced in the database.** `ProgressTracker` (`internal/worker/progress.go`) writes one job row per report and reports at most once per job per configured progress interval (`downloader.progress_interval_ms`, 16 ms by default), flushing gap rows at most once a second; every other `UpdateJobFields` caller is event-driven. That upstream bound is what keeps disk IO proportional to real progress during active downloads — there is no coalescing window in the database and no added latency.
 - **WebSocket broadcasts rely on upstream rate-limiting.** Job update broadcasts are not throttled in the hub — the only high-frequency caller (`OnJobChange` via `ProgressTracker.maybeUpdate`) is already capped to one report per job per configured progress interval — 16 ms by default, so ~60 Hz — by the gate in `internal/worker/progress.go`, and the other callers are event-driven. An earlier per-job throttle in the hub raced against `BroadcastJobDeleted` (which is not throttled) and could resurrect deleted rows.
 - **TUI non-blocking sends.** Channel sends to the TUI use non-blocking operations with drop counters. If the TUI's event loop is busy, updates are dropped rather than blocking the sender. The drop counter tracks how many were missed so the next successful send can trigger a full refresh.
@@ -118,7 +118,7 @@ Optimize hot paths — segment downloads, manifest parsing, database queries. Bu
 
 What this means in practice:
 - Catch-up downloading uses a configurable pool of parallel segment fetches (`segment_workers`, 12 by default) when falling behind, but only when needed.
-- Cipher solving caches compiled VMs to avoid recompilation, but caps the cache at 10 entries (`solverCacheSize`) to limit memory.
+- A YouTube player is prepared and compiled once and then kept on disk, but no more than four are loaded at a time (`maxPlayers`), to limit memory.
 - Database queries use prepared statements and indexes, but the single-connection model is retained for simplicity and correctness.
 - The TUI reduces its progress tick interval from 8ms (active — one tick per frame at its 120 fps renderer) to 500ms (idle) to avoid unnecessary rendering work.
 
@@ -134,16 +134,16 @@ YouTube's API is complex. BotGuard is complex. Twitch's undocumented GQL API is 
 
 The question to ask is: "Does the code need to be this complex to produce the correct result?" If yes, the complexity is justified. If no — if a simpler approach would work just as well — use the simpler approach regardless of how complex the underlying problem appears.
 
-Example: YouTube's cipher uses obfuscated JavaScript with dynamic function names and nested transformations. The problem is extremely complex. But the solution — extract the transformation sequence from the player.js AST, compile it once, cache the VM — is a relatively clean pipeline despite the gnarly domain.
+Example: YouTube's cipher uses obfuscated JavaScript with dynamic function names and nested transformations. The problem is extremely complex. But the solution — find the function that builds a stream's address by the shape of its syntax tree, have the player itself answer through it, keep the compiled result — is a relatively clean pipeline despite the gnarly domain.
 
 ### Complexity Is Justified When the Solution Genuinely Requires It
 
 Some things are inherently complex and cannot be simplified without losing correctness or capability:
 
 - **Concurrent segment downloading** with catch-up parallelism, quality monitoring, and graceful degradation on quality loss.
-- **Cipher solving** with AST parsing, regex fallback, disk caching, and a 10-VM LRU memory cache with mutex-serialized compilation to prevent thundering herd.
+- **Cipher solving** with AST parsing, a Go port of yt-dlp's solver and that solver itself behind it, two scripts of every player to try, compiled players on disk, and one preparation for all who wait for the same player.
 - **Multi-client auth fallback chains** across 6 Innertube clients with different capabilities, auth levels, and failure modes.
-- **BotGuard/PO token generation** involving challenge fetching, JavaScript VM execution, snapshot creation, and triple-layer caching.
+- **BotGuard/PO token generation** involving a browser page in a process of its own, homepage data that is used again, two routes to an integrity token, and one mint for equal requests.
 - **Download orchestration** managing the lifecycle of video downloaders, audio downloaders, chat downloaders, quality monitors, verification loops, and FFmpeg muxing — all running concurrently with proper cancellation propagation.
 
 In these cases, the code is complex because the solution is genuinely complex. Attempting to simplify it would either break correctness or remove necessary capability. The complexity is honest.
@@ -152,9 +152,9 @@ In these cases, the code is complex because the solution is genuinely complex. A
 
 A package can be gnarly internally. Its public API should be simple. Complexity that leaks across package boundaries is a design defect.
 
-The cipher package is a good example. Internally, it parses JavaScript ASTs, falls back to regex extraction, manages a 10-VM LRU cache with mutex serialization, and handles disk caching with TTL-based eviction. Externally, it exposes a function that takes a player URL and ciphered parameters and returns deciphered parameters. The consumer does not need to know about VMs, ASTs, or caches.
+The cipher package is a good example. Internally, it parses JavaScript ASTs, tries up to four ways to an answer, keeps compiled players on disk, and asks YouTube whether they are still current. Externally, it exposes a function that takes a player URL and ciphered parameters and returns deciphered parameters. The consumer does not need to know about script engines, ASTs, or caches.
 
-Similarly, the BotGuard package internally manages Goja VMs, challenge endpoints, minter caching, and inflight deduplication. Externally, it provides a method to get a PO token. The YouTube service calls it without caring about the implementation.
+Similarly, the packages behind PO tokens (`internal/bgutils`, `internal/potoken`) internally manage YouTube's homepage, a page in the script worker, the routes to an integrity token, and inflight deduplication. Externally, they provide a method to get a PO token. The YouTube service calls it without caring about the implementation.
 
 This principle applies at every scale: functions should hide their internal complexity, structs should expose only what consumers need, and packages should present clean boundaries to the rest of the codebase.
 
@@ -181,7 +181,7 @@ Moombox supports Windows x64, Linux x64, and Linux arm64. macOS is not supported
 - **Self-update cleanup** — the `.exe~` ping-based deferred delete is Windows-only (`launcher_windows.go`); Linux has no equivalent constraint since running binaries can be replaced in-place.
 - **Connectivity monitor** — no platform split at all: `internal/connectivity` dials TCP through a plain `net.Dialer` (`probe.go`), which behaves the same on Windows and Linux, so the package has no build-tagged files.
 
-The core download pipeline, web dashboard, TUI, BotGuard sidecar, and all business logic are identical across platforms. Windows-specific features degrade gracefully on Linux with clear UI messaging rather than silently failing.
+The core download pipeline, web dashboard, TUI, script worker, and all business logic are identical across platforms. Windows-specific features degrade gracefully on Linux with clear UI messaging rather than silently failing.
 
 ### No CGo
 
@@ -232,10 +232,10 @@ In these cases, the polling interval is tuned to balance responsiveness against 
 
 ### Memory Management for Expensive Objects
 
-JavaScript runtimes are the most expensive objects in the application. Two subsystems run JS:
+JavaScript engines are the most expensive objects in the application. Two subsystems need them, and the main program holds none of them: both subsystems use the script worker, whose memory is gone when it ends.
 
-- **BotGuard** runs primarily under an embedded Node.js + JSDOM sidecar (real V8) — one long-running subprocess for the lifetime of Moombox. The sidecar's V8 heap is the largest single JS allocation in the system but it sits in a separate process so it does not compete with Go's GC for the main heap. PotProvider keeps a triple-layer in-process cache (session tokens 6h TTL, single goja-fallback minter VM with proactive refresh + auto-eviction, inflight dedup) on top of the sidecar's own internal minter cache. When the sidecar is disabled the goja-VM path runs, but BotGuard's program aborts under its incomplete DOM stand-in (no `iframe.contentWindow`, randomised DOM probes it answers wrongly; not a timing check) and the websafe fallback it returns is not accepted as a PO token; while an enabled sidecar is unhealthy a mint waits up to 60 s of the outage for the restart and then fails rather than falling through to it. Either way no tokens are minted until the sidecar is back.
-- **Cipher** uses a 10-VM Goja LRU cache keyed by player.js URL. When an eleventh unique player.js is encountered, the least-recently-used VM is evicted. Compilation of new VMs is mutex-serialized to prevent thundering herd (multiple goroutines all trying to compile the same player.js simultaneously).
+- **BotGuard** needs a page, which is jsdom on an engine of its own. One page makes tokens for any number of videos and visitors, as long as its integrity token is good and the worker lives. The token maker (`internal/potoken`) closes the old page before it opens a new one, because two at once would take about 60 MB more. Two things survive the worker: the homepage data, which is good for 2 hours, and the finished tokens, which `PotProvider` (`internal/bgutils`) hands out again for 6. Neither is written to disk.
+- **Cipher** needs an engine for every YouTube player in use. To prepare a player takes half a second or more, and to load a compiled one a few hundredths (measured on the owner's PC), so compiled players are kept on disk (`CompiledStore`, `internal/cipher/compiled_store.go`). When a fifth one is loaded, the one that was used longest ago goes. Whoever needs a player that is being prepared waits for that preparation instead of starting another.
 
 ### Bounded Buffers
 
@@ -346,7 +346,7 @@ Moombox diverges significantly from upstream projects in several areas:
 - **Download strategy.** yt-dlp downloads one format at a time. Moombox downloads segments concurrently (DASH sequential, HLS polling, VOD parallel, and a configurable `segment_workers` pool — 12 by default, no upper limit — for catch-up), monitors quality in real-time, and splits segments on quality changes.
 - **Concurrency model.** yt-dlp is single-threaded per download. Moombox orchestrates multiple concurrent downloaders (video, audio, chat) per stream, with a worker pool managing multiple simultaneous streams.
 - **Error recovery.** yt-dlp retries at the download level. Moombox has layered recovery: segment-level retry, stream-level retry with auth upgrade, job-level error state with user notification, and process-level restart via the launcher.
-- **Caching.** yt-dlp does not cache BotGuard minters or cipher VMs across invocations (it is a CLI tool that exits after each download). Moombox runs continuously and maintains multi-layer caches with TTL-based eviction.
+- **Caching.** yt-dlp does not cache BotGuard minters or loaded players across invocations (it is a CLI tool that exits after each download). Moombox runs continuously and keeps finished tokens, homepage data and compiled players, each for as long as it is good.
 - **Real-time monitoring.** yt-dlp does not monitor channels. Moombox's monitor subsystem continuously watches for new streams via RSS, DECAPI, and Twitch's API.
 
 The upstream projects are references, not authorities. Moombox follows its own design philosophy and makes its own architectural decisions.
@@ -360,6 +360,6 @@ The upstream projects are references, not authorities. Moombox follows its own d
 - **[user-interfaces.md](user-interfaces.md)** — Detailed implementation of the dual UI philosophy, including the chord system, WebSocket protocol, and platform-specific UX decisions.
 - **Source: `cmd/moombox/main.go`** — The launcher/supervisor pattern, service initialization order, and top-level wiring that embodies these principles.
 - **Source: `internal/worker/`** — Download orchestration, where correctness-over-performance tradeoffs are most visible (background mux, verification loops, quality splitting).
-- **Source: `internal/bgutils/`** and **`internal/cipher/`** — Examples of justified complexity contained behind clean interfaces.
+- **Source: `internal/potoken/`**, **`internal/jshost/`** and **`internal/cipher/`** — Examples of justified complexity contained behind clean interfaces.
 - **Source: `internal/worker/progress.go`** — `ProgressTracker`'s per-job write gate, the primary example of resource-efficient design; `internal/database/` behind it writes synchronously and runs nothing in the background.
 - **Source: `internal/tui/`** — Charm ecosystem usage and the chord system implementation.

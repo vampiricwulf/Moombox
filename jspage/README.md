@@ -31,9 +31,9 @@ After every update, run `npm test` in this folder and `go test ./internal/js...`
 
 1. Set its version in `package.json`, exact. Run `npm install --ignore-scripts` for the lock file.
 2. Run the command. If it stops, see [below](#when-the-build-stops).
-3. Run the two proofs. Nothing else shows whether the page is still good enough for YouTube:
-   - `MOOMBOX_BOTGUARD_POOL=<folder> go test ./internal/jsworker/` runs saved BotGuard challenges on it. They hold an address, so they are not in the repository but on the maintainer's PC.
-   - `bash .github/scripts/live-tests.sh tokens` makes tokens and checks that YouTube accepts them.
+3. Prove it: `bash .github/scripts/live-tests.sh --video <ID of a live video> tokens` makes tokens and checks that YouTube accepts them. Nothing else shows whether the page is still good enough.
+
+   Saved BotGuard challenges, if the owner has kept them, show before that and without the network whether the update broke something: `MOOMBOX_BOTGUARD_POOL=<main checkout>/.superpowers/botguard-challenges go test ./internal/jsworker/`. They are from December 2026 and say nothing about today's BotGuard. They hold the owner's address: never print, copy or share them.
 
 ### ejs
 
@@ -47,7 +47,7 @@ After every update, run `npm test` in this folder and `go test ./internal/js...`
 
 1. Set `modernc.org/libquickjs` in `go.mod`, and `Version` in `internal/jsengine`. `modernc.org/libc` has to stay at the version that `modernc.org/sqlite` names, which CI checks. An engine that wants a newer one has to wait for SQLite.
 2. Run the command. Compiled code is good for one version of the engine only, and the engine does not check.
-3. Run the two proofs that a new jsdom needs.
+3. Prove it as you would a new jsdom.
 
 ## Stubs: what stands in for Node
 
@@ -77,7 +77,7 @@ It stops rather than make a script that fails when BotGuard gets to the wrong pl
 
 **`run npm ci --ignore-scripts first`.** `node_modules` is not what `package-lock.json` names.
 
-The build does not see everything: not the methods of an object, such as a stream; not the members of the names in `_globals.js`, such as `process`; not what becomes of a module that a file hands on to another; and not a name that is read as `globalThis.name`, which is how code asks when it can do without. The proofs above are for the rest.
+The build does not see everything: not the methods of an object, such as a stream; not the members of the names in `_globals.js`, such as `process`; not what becomes of a module that a file hands on to another; and not a name that is read as `globalThis.name`, which is how code asks when it can do without. The proof above is for the rest.
 
 **A test says that nothing asks for a stub or a cut.** First see whether the package asks by another name now: `./multi-byte.encodings.cjs`, for example, is a file inside `@exodus/bytes`, which may rename it. Then change the name in `bundle/cuts.mjs`, or the page gets what was cut. Only if nothing takes its place, delete the file, and for a cut its line.
 

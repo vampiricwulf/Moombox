@@ -8,19 +8,19 @@ This document provides a comprehensive technical reference for Moombox's interna
 
 These are hard requirements that must be followed in all code changes:
 
-- **Launcher/supervisor pattern via `_MOOMBOX_CHILD` env var.** The binary operates in two modes. Without the env var it acts as a launcher that spawns itself as a child. With `_MOOMBOX_CHILD=1` it runs the full application. Exit code 42 (`exitCodeRestart`) signals the launcher to respawn. This enables seamless restarts for config changes and binary updates.
+- **Launcher/supervisor pattern via `_MOOMBOX_CHILD` env var.** Without the env var the binary acts as a launcher that spawns itself as a child. With `_MOOMBOX_CHILD=1` it runs the full application. (There is a third role, the script worker. It has an argument of its own, which `main` looks for before all else; § The Script Worker.) Exit code 42 (`exitCodeRestart`) signals the launcher to respawn. This enables seamless restarts for config changes and binary updates.
 - **All goroutines MUST have panic recovery.** Every `go func()` must include an inline `defer func() { if r := recover(); ... }()`. No exceptions. HTTP handlers use `RecoveryMiddleware`. Database callbacks use `safeCallJobUpdate`/`safeCallJobsChange`. Monitor callbacks wrap `OnVideoFound`/`OnStreamFound` with deferred recovery.
-- **Logger interface is anonymous per-struct -- NEVER extract to a named interface.** Each struct that needs logging declares its own anonymous `logger interface { Debug/Info/Warn/Error }` field. This is intentional for loose coupling. Do not create a shared `Logger` type or named interface in a common package. The one exception is `internal/bgutils/sidecar`, which declares a package-level `Logger` interface of the same four-method shape so the sidecar can be constructed without that package naming a logger type.
+- **Logger interface is anonymous per-struct -- NEVER extract to a named interface.** Each struct that needs logging declares its own anonymous `logger interface { Debug/Info/Warn/Error }` field. This is intentional for loose coupling. Do not create a shared `Logger` type or named interface in a common package. A few packages have a name of their own for the same shape, because several of their types take it: an alias, such as `type logger = interface` in `internal/worker/worker.go`, or an interface, such as `DownloaderLogger` in `internal/engine/downloader.go`.
 - **Database partial updates use `UpdateJobFields()` with dynamic SET clauses.** Pass a `map[string]any` of field names to values. The method dynamically builds the SQL SET clause, auto-updates `updated_at`, and triggers `OnJobUpdate` subscribers. Never write raw UPDATE SQL for job fields outside this pattern.
 - **Callback closures for cross-cutting service wiring, NOT interfaces.** Services are wired together in `main.go` using function closures (`OnVideoFound`, `OnStreamFound`, `OnSchedule`, `OnCookieRefreshNeeded`, etc.) and struct-based dependency injection. There are no service registry patterns or interface-based DI containers.
 - **JobStatus is `type JobStatus string`.** Timestamps are ISO 8601 strings (RFC3339). Optional numeric fields (sequence numbers, dimensions, file sizes) use pointers (`*int`, `*int64`, `*float64`) where nil means "not set." Boolean fields in the database use integer 0/1 but are exposed as Go `bool` in the `Job` struct.
-- **Cross-platform via build tags.** Windows x64, Linux x64, and Linux arm64 are supported. Platform-specific behavior is isolated in per-package `_windows.go` / `_unix.go` files: `createNoWindow = 0x08000000` (launcher, Windows only), kernel32 disk queries (`internal/disk/disk_windows.go` vs `disk_unix.go` via statfs), flock-based single-instance locking (`single_instance_unix.go`), and the ping-based `.exe~` cleanup (`launcher_windows.go`). The connectivity monitor (`internal/connectivity`) needs no split: it dials TCP through a plain `net.Dialer`, so its three files carry no build tags. Linux stubs produce correct no-op or functional fallback behavior; Windows-only features degrade with clear UI messaging.
+- **Cross-platform via build tags.** Windows x64, Linux x64, and Linux arm64 are supported. Platform-specific behavior is isolated in per-package `_windows.go` / `_unix.go` files: starting a process without a console window (`createNoWindow` in the launcher, `hideWindow` in `internal/jshost`; Windows only), kernel32 disk queries (`internal/disk/disk_windows.go` vs `disk_unix.go` via statfs), flock-based single-instance locking (`single_instance_unix.go`), and the ping-based `.exe~` cleanup (`launcher_windows.go`). The connectivity monitor (`internal/connectivity`) needs no split: it dials TCP through a plain `net.Dialer`, so its three files carry no build tags. Linux stubs produce correct no-op or functional fallback behavior; Windows-only features degrade with clear UI messaging.
 
 ## Process Model
 
 ### Launcher/Supervisor Pattern
 
-Moombox uses a two-process model controlled by the `_MOOMBOX_CHILD` environment variable:
+Moombox uses a two-process model controlled by the `_MOOMBOX_CHILD` environment variable. A third process, the script worker, is there only while YouTube's scripts have to run (§ The Script Worker, below).
 
 **Launcher process** (no `_MOOMBOX_CHILD`):
 - Executes `launchAndSupervise()` in `cmd/moombox/launcher.go`
@@ -55,13 +55,18 @@ Called from: `routes.SetupRoutes` (setup wizard completion), `routes.UpdateRoute
 3. Notifications switch to single-attempt mode
 4. Monitors stop (Twitch, DECAPI, Feed), then the trim service (`TrimService.Stop`: cancels every trim it runs — a dashboard's, a TUI's, a finished job's post-download one — and waits up to 2 seconds for each to remove its partial file)
 5. Download worker stops (waits up to 10 seconds for in-flight jobs to save state, then cancels in-flight muxes and gives FFmpeg 2 seconds to die; after a Windows console close, logoff or system shutdown, which give the process about 5 seconds, the muxes are cancelled at once and the whole shutdown is cut at 4 seconds, `consoleEndBudget` — [operations.md](operations.md) § Force-Exit Timer). The force-exit must outlast this whole budget: its clock starts first, and a backstop not longer than the worker's wait would exit before `CancelMuxes` ran
-6. In-flight notifications are flushed
+6. The watch over YouTube tokens and signatures ends, so that the end of the script worker is no failure, and in-flight notifications are flushed
 7. Cookie refresh and auto-cookie services stop (the auto-cookie service cancels its periodic refresh and boot seed and waits up to 2 seconds, `cookies.AutoCookieStopWait`, for a pass in flight — and the auth re-check after it, which runs under the same context — to return)
-8. PotProvider is cleaned up and the BotGuard sidecar is stopped (when running)
+8. PotProvider is cleaned up
 9. Web server shuts down
-10. Log forwarder and DB event subscribers are unsubscribed
-11. Database closes (final WAL checkpoint)
-12. `shutdown()` returns the restart flag to `run()`, whose deferred `closeLog` flushes the log file
+10. The script worker is ended, if one runs, and none is started any more (`Host.Close`). This comes after everybody who could still ask for a token or a signature: the monitors, the worker's jobs and the routes
+11. Log forwarder and DB event subscribers are unsubscribed
+12. Database closes (final WAL checkpoint)
+13. `shutdown()` returns the restart flag to `run()`, whose deferred `closeLog` flushes the log file
+
+### The Script Worker
+
+One more copy of the same program runs YouTube's scripts. `main` looks for its argument, `-js-worker`, in its first statement, so this copy never becomes a launcher or an application: it reads no flags and no settings, takes no lock and opens no file of Moombox's. The application process starts it when something is asked of it and lets it go after 30 s without work, so most of the time there is none. It dies with the application process as FFmpeg does (`internal/childproc`). How it lives, what it can be asked and who waits when none can be started is in [platform-services.md](platform-services.md) § The Script Worker.
 
 ### Subcommands and Flags
 
@@ -110,11 +115,11 @@ Auto-converts plaintext password to scrypt hash if detected (one-time migration 
 ### 7. Twitch Service
 `twitch.NewService(jar, log)` creates the Twitch service. Initializes GQL API authentication from cookies (looks for `auth-token` cookie). Logs auth status at startup.
 
-### 8. PO Token Provider + BotGuard Sidecar
-`bgutils.NewPotProvider()` creates the BotGuard PO token provider with its triple-layer cache: session cache (6h TTL), minter cache (single-minter design, dynamic TTL from BotGuard response), and inflight dedup (concurrent requests share a single generation via channel synchronization). Immediately after, when `cfg.Bgutils.UseSidecar` is true (default), `sidecar.New(...)` constructs a `Sidecar` and `Start(ctx)` launches the embedded Node.js subprocess: extract the platform's `node-<goos>-<goarch>.gz` + `sidecar.tar.gz` from `go:embed` to `os.UserCacheDir()/Moombox/sidecar/`, apply user-only DACL, spawn `moombox-sidecar[.exe] src/server.js` pinned to a Windows Job Object, and wait for its `ready` event. `potProvider.SetSidecar(s)` attaches the handle before that first start, which puts `PotProvider` in sidecar mode: every mint goes to the sidecar, and while it is down a mint fails, after waiting up to 60 s of the outage for a child the supervisor is restarting — the goja path mints no PO token in practice, so falling through to it only cost time. Failure to start the sidecar is non-fatal — Moombox logs a warning and the supervisor keeps retrying. The per-platform blob (`node-linux-amd64.gz`, `node-linux-arm64.gz`, `node-windows-amd64.gz`) is selected at build time by the `embed_<goos>_<goarch>.go` files; the extraction directory is `os.UserCacheDir()`'s (`%LOCALAPPDATA%` on Windows, `~/.cache` on Linux — `/data/.cache` in the Docker image, where `HOME=/data`).
+### 8. YouTube Helper
+`newYouTubeHelper` (`cmd/moombox/youtube_helper.go`) puts together what runs YouTube's scripts: the host of the script worker (`jshost.New`, which lets a worker go after 30 s without work), the token maker (`potoken.New`, with the proxy of Moombox's HTTP client), the player files and the store of compiled players (both in `cipher.CompiledDir()`), and the solver (`cipher.NewWorkerSolver`), which the player files tell of refused links and of changed scripts. Building all this does no work: the first request starts the first worker. The boot fails only when there is no place for the players, neither in the user's cache folder nor in the temporary one. In the background the players that nobody has used for a while are deleted, at once and then every 24 hours.
 
-### 9. Cipher Solver
-`cipher.NewGojaResolver(cacheDir, log)` creates the goja cipher resolver (cache directory `%TEMP%/yt-cipher`, a 10-VM LRU keyed by `player.js` URL); `cipher.NewSidecarSolver` and `cipher.NewCompositeSolver` layer the BotGuard sidecar's V8 ejs in front of it, the composite keeping the sig specs it learns from the sidecar in the resolver's player cache so known players' signatures survive a sidecar outage. The PlayerAPI is given the resolver (`ytService.PlayerAPI.SetPlayers()`) for the signature timestamp alone. The download worker is given the composite as its one solver, with which it resolves each chosen format's URL after selection, and the resolver as its players, from which it drops a player whose URLs are refused (`Solver` and `Players` of its dependencies). Uses full AST parsing with regex fallback for extraction.
+### 9. PO Token Provider
+`bgutils.NewPotProvider(maker, log)` hands out what the token maker makes. The extraction is given the provider (`SetPotProvider`), the player files, for the signature timestamp alone (`SetPlayers`), and the solver's word on whether a player's challenges can be solved (`SetJSChallengeSolvable`). The download worker (§12) gets the solver, with which it resolves each chosen format's URL after selection, and the player files, which it tells of refused links.
 
 ### 10. Notification Manager
 `notifications.NewManager(cfg, log)` creates the notification dispatcher. Currently supports Discord webhooks. Sends notifications for: stream found, stream live, download starting, download finished, download error, auth required, trim created, update available. "Stream found" is sent for broadcasts and new VODs only — a backlog VOD is queued silently and announced by its "download starting" when the archive-slots scheduler admits it (`announcesJobFound`, `cmd/moombox/monitor_callbacks.go`), so a deep backfill does not send one notification per catalog VOD at once.
@@ -131,7 +136,7 @@ A trim across two or more parts of a quality-split job re-encodes each part into
 - `StreamProcessor` for probing stream status and waiting for live
 - `DownloadOrchestrator` for the full download lifecycle
 
-Dependencies injected via `DownloadWorkerDeps` struct: cipher solver, PO token provider, Twitch service, notification manager, and the trim service (§11, built ahead of the worker so it can be handed in): a finished job's post-download trim runs through it, never through a service of its own.
+Dependencies injected via `DownloadWorkerDeps` struct: cipher solver, player files, PO token provider, Twitch service, notification manager, and the trim service (§11, built ahead of the worker so it can be handed in): a finished job's post-download trim runs through it, never through a service of its own.
 
 The `OnCookieRefreshNeeded(platform string) worker.CookieRefreshOutcome` callback is wired to `autoCookieSvc.RefreshCookiesDetailed()` for automatic cookie recovery on auth failures. It answers per platform (`RefreshResult.Verdict`), not per service: a healthy Twitch must not tell a YouTube job to retry into the same failure. It answers in six ways, not two, and only a real failure is called one. `CookieRefreshRestored` retries the job. `CookieRefreshNotRestored` — the platform's credentials were refused, there are none, or the pass declined to run (`RefreshResult.Ran` false: setup in progress, nothing to refresh) or errored — leaves it parked and logs `auto cookie refresh failed — the cookie file has to be replaced by hand` (Warn), naming the file.
 
@@ -277,6 +282,8 @@ After all services are created, `main.go` wires the event callbacks:
 - `log.SetLineRouter(db.RouteLogToJobs)` (per-job log buffers) — synchronous, inside every log call, so a line logged before a status write is routed before the write can untrack its job — and `log.SubscribeLines()` -> `wsHub.BroadcastLog(text, seq)` (`wireLogForwarding`), each frame numbered as the logger's ring numbered the line
 - `cookieRefresh.OnRecoveryNeeded(platform, cause)` -> `runCookieRecovery()` in a background goroutine: `autoCookieSvc.RefreshCookiesDetailed()`, then notifies on the triggering platform's own verdict (OK / Failed / Unknown). The cause says whether a failed API check or a signed-out page asked; only the first may log that the recovery succeeded
 
+- `potProvider.OnMint` / `WorkerSolver.OnResult` -> the watch over YouTube tokens and signatures (`ythelper.Watch.Report`), and the open alerts that a success closes; `Watch.OnChange` -> `nudgeDashboardStatus()`, the TUI's warning and the webhooks. A minute after the start Moombox checks by itself: tokens once, and signatures twice, once for each of the current player's two families
+
 All monitor `OnVideoFound`/`OnStreamFound` callbacks are wrapped with `defer func() { if r := recover() }()` for panic isolation.
 
 ## Package Dependency Graph
@@ -298,10 +305,16 @@ internal/cookies             -- jar, refresh, auto-cookie (Firefox/Chromium)
 internal/cookies/dpapi       -- Windows DPAPI decryption for browser cookie stores
 internal/youtube             -- Service, PlayerAPI, Auth, watch page, format selector
 internal/twitch              -- Service, GQL API, auth, HLS, IRC chat, VOD chat, emotes
-internal/bgutils             -- PO token: PotProvider + WebPoClient (sidecar; goja when it is turned off)
-internal/bgutils/sidecar     -- Node subprocess manager: extract, JSON-RPC mux, Job Object
-internal/bgutils/embed       -- go:embed boundary for node-windows-amd64.gz + node-linux-amd64.gz + node-linux-arm64.gz + sidecar.tar.gz + version.txt
-internal/cipher              -- YouTube signature cipher: AST + regex, 10-VM LRU
+internal/jshost              -- Moombox's side of the script worker: starts it for a request, lets it go, says who waits in an outage
+internal/jsworker            -- the script worker itself: pages for BotGuard, players, their limits
+internal/jsworker/wire       -- what the two say to each other: messages, requests, limits, errors
+internal/jsengine            -- QuickJS, translated to Go: run text or compiled code, end it at a time or memory limit
+internal/jsassets            -- jsdom and yt-dlp's ejs, compiled for that engine (jspage/ builds the files)
+internal/botguard            -- what YouTube's pages have for BotGuard, and which script may be fetched and run
+internal/potoken             -- makes PO tokens: YouTube's homepage, BotGuard, integrity token, minter
+internal/bgutils             -- hands PO tokens out: finished ones, and one mint for equal requests
+internal/cipher              -- YouTube signatures and n: the solver, the Go port of ejs, the players on disk
+internal/ythelper            -- the watch: can YouTube tokens and signatures still be made?
 internal/engine              -- SegmentDownloader (DASH/HLS/VOD), manifest, FFmpeg muxer
 internal/chat                -- YouTube live chat downloader (polling + batching)
 internal/worker              -- Worker, Orchestrator, StreamProcessor, Queue, Trim, Quality
@@ -310,13 +323,13 @@ internal/notifications       -- Manager + Discord webhook, batching, edit-mode m
 internal/web                 -- chi router, WebSocket hub, auth, middleware
 internal/web/routes          -- REST handlers
 internal/tui                 -- 2-over-1 panel layout, overlays, chord system
-internal/goja                -- JS runtime shims (minimal DOM, TextEncoder, timers)
+internal/goja                -- test-only: runs the dashboard's modules in Go tests
 internal/connectivity        -- reachability monitor (plain TCP dial); gates stream-end verdicts during outages
 internal/httpx               -- shared keep-alive-tuned http.Client/Transport shapes (HTTP/2 health check, 30 s connect timeout), and why a request failed in words without an address (Plain)
 internal/httpx/httpxtest      -- test-only: an http.Client that serves a handler in the test's own process, so a request can run inside a testing/synctest bubble; and errors of net/http with addresses in them
 internal/sqliteuri           -- the "file:" URI every SQLite open goes through (job database, browser cookie databases)
 internal/redact              -- one redaction rule per kind of secret, for error text, log lines and notifications (a googlevideo or Twitch media URL's credentials, the GVS PO token, a credential inside a URL)
-internal/childproc           -- FFmpeg and ffprobe started tied to the process that runs them: Pdeathsig on a locked thread (Linux), a kill-on-close Job Object of the child's own (Windows)
+internal/childproc           -- FFmpeg, ffprobe and the script worker, started tied to the process that runs them: Pdeathsig on a locked thread (Linux), a kill-on-close Job Object of the child's own (Windows)
 internal/keepawake           -- Asks Windows not to sleep on its idle timer while a capture or mux is running (SetThreadExecutionState on one locked thread); does nothing on Linux
 internal/disk                -- Disk space queries: kernel32 on Windows, statfs on Linux
 internal/constants           -- Hardcoded values (API keys, URLs, timeouts)
@@ -333,22 +346,28 @@ Dependencies flow strictly downward. Lower-level packages never import higher-le
 
 The lists below are the `internal/` imports of each package as `go list -f '{{join .Imports " "}}' ./internal/<pkg>` prints them (regenerate the same way):
 
-- `cmd/moombox` imports everything (orchestrator): `bgutils`, `bgutils/sidecar`, `childproc`, `cipher`, `config`, `connectivity`, `cookies`, `database`, `engine`, `keepawake`, `jobfilter`, `jobstate`, `logger`, `monitor`, `notifications`, `stats`, `tui`, `twitch`, `updater`, `utils`, `web`, `internal/web/routes`, `worker`, `youtube`
+- `cmd/moombox` imports everything (orchestrator): `bgutils`, `childproc`, `cipher`, `config`, `connectivity`, `cookies`, `database`, `disk`, `engine`, `httpx`, `jobfilter`, `jobstate`, `jshost`, `jsworker`, `jsworker/wire`, `keepawake`, `logger`, `monitor`, `notifications`, `potoken`, `redact`, `stats`, `tui`, `twitch`, `updater`, `utils`, `web`, `internal/web/routes`, `worker`, `youtube`, `ythelper`
 - `internal/worker` imports: `bgutils`, `chat`, `childproc`, `cipher`, `config`, `connectivity`, `constants`, `database`, `disk`, `engine`, `httpx`, `jobfilter` (the clip predicate, `IsClipJob`), `jobstate`, `jobverbs`, `notifications`, `redact`, `twitch`, `utils`, `youtube`
-- `internal/web/routes` imports: `bgutils`, `bgutils/sidecar`, `childproc` (the FFmpeg check and the import's ffprobe), `config`, `cookies`, `database`, `disk`, `engine` (the import's ffprobe path), `jobfilter`, `jobstate`, `jobverbs`, `notifications`, `stats`, `twitch`, `updater`, `utils`, `web`, `worker`, `ytdlpplugin`
-- `internal/web` imports: `config` only — the hub's `Broadcast*` methods take `any`, so the server, hub, auth and middleware never import the job types; the route handlers live in `internal/web/routes`
-- `internal/tui` imports: `config`, `constants`, `cookies`, `database`, `httpx`, `jobfilter`, `jobstate`, `jobverbs`, `notifications`, `stats`, `twitch` (the job-ID prefixes, `ClipJobIDPrefix` and `VodJobIDPrefix`), `utils`, `ytdlpplugin` — NOT `web`: the TUI's HTTP calls use a plain `net/http` client carrying the internal token, and its live updates come straight from the database subscriptions
-- `internal/monitor` imports: `config`, `database`, `httpx`, `jobstate`, `twitch`, `worker`
-- `internal/youtube` imports: `cipher`, `constants`, `cookies`, `httpx`, `utils`
-- `internal/twitch` imports: `constants`, `cookies`, `httpx`, `utils`
-- `internal/cipher` imports: `bgutils/sidecar`, `goja`, `httpx`, `utils`
-- `internal/bgutils` imports: `bgutils/sidecar`, `constants`, `goja`, `httpx`
+- `internal/web/routes` imports: `bgutils`, `childproc` (the FFmpeg check and the import's ffprobe), `config`, `constants`, `cookies`, `database`, `disk`, `engine` (the import's ffprobe path), `jobfilter`, `jobstate`, `jobverbs`, `notifications`, `stats`, `twitch`, `updater`, `utils`, `web`, `worker`, `ytdlpplugin`, `ythelper`
+- `internal/web` imports: `config` and `utils` only — the hub's `Broadcast*` methods take `any`, so the server, hub, auth and middleware never import the job types; the route handlers live in `internal/web/routes`
+- `internal/tui` imports: `config`, `constants`, `cookies`, `database`, `httpx`, `jobfilter`, `jobstate`, `jobverbs`, `notifications`, `stats`, `twitch` (the job-ID prefixes, `ClipJobIDPrefix` and `VodJobIDPrefix`), `utils`, `ytdlpplugin`, `ythelper` — NOT `web`: the TUI's HTTP calls use a plain `net/http` client carrying the internal token, and its live updates come straight from the database subscriptions
+- `internal/monitor` imports: `config`, `database`, `httpx`, `jobstate`, `twitch`, `worker`, `youtube`
+- `internal/youtube` imports: `botguard` (the challenge on a watch page), `cipher`, `constants`, `cookies`, `httpx`, `utils`
+- `internal/twitch` imports: `constants`, `cookies`, `httpx`, `redact`, `utils`
+- `internal/cipher` imports: `httpx`, `jsassets` (the versions that a compiled player depends on), `jshost`, `jsworker/wire`, `utils`
+- `internal/bgutils` imports: `jshost` (its errors and `MayWait`)
+- `internal/potoken` imports: `botguard`, `httpx`, `jshost`, `jsworker/wire`
+- `internal/ythelper` imports: `jshost` (its errors)
+- `internal/jshost` imports: `childproc`, `jsworker/wire`
+- `internal/jsworker/wire` imports: `jsengine` (the engine's version is a part of the protocol)
+- `internal/jsworker` imports: `cipher` (the port of ejs), `jsassets`, `jsengine`, `jsworker/wire`
+- `internal/botguard` imports: `utils`
 - `internal/cookies` imports: `constants`, `cookies/dpapi`, `httpx`, `sqliteuri`, `utils` (`cookies/dpapi` imports only `sqliteuri`)
 - `internal/engine` imports: `childproc`, `constants`, `httpx`, `redact`, `utils` (e.g. `DownloadChunkSize` is `constants.DownloadChunkSize`)
-- `internal/chat` / `internal/notifications` import: `constants`/`config`, `httpx`, `utils` (`internal/notifications` also `redact`)
+- `internal/chat` / `internal/notifications` import: `constants`/`config`, `httpx`, `utils` (`internal/chat` also `cookies`, `internal/notifications` also `redact`)
 - `internal/utils` imports: `connectivity`, `constants`, `httpx`
 - `internal/database` imports: `sqliteuri`
-- `internal/constants`, `internal/httpx`, `internal/connectivity`, `internal/sqliteuri`, `internal/redact`, `internal/childproc`, `internal/keepawake` import nothing from internal
+- `internal/constants`, `internal/httpx`, `internal/connectivity`, `internal/sqliteuri`, `internal/redact`, `internal/childproc`, `internal/keepawake`, `internal/jsengine`, `internal/jsassets` import nothing from internal
 
 Cross-cutting concerns (logging, notifications, events) flow through callback closures wired in `cmd/moombox` (`services.go`, `monitor_callbacks.go`, `tui_wiring.go`), not through package imports.
 
@@ -535,7 +554,7 @@ else:
 
 The status this reads is the extraction's: a TV answer in the post-live DVR window (no microformat, `videoDetails.isPostLiveDvr`, live adaptive formats, no manifest) is `post_live` (see platform-services.md, Stream Status Classification), so a Resume of an `incomplete_tail` job in that window continues its capture on the manifest-free path instead of handing it to `DownloadVod`, which set the capture aside and fetched one fragment.
 
-A setup that fails because the player's JS challenges cannot be solved at all — the cipher sidecar down or disabled with no sig spec or goja answer either, a player ejs cannot solve or none could fetch, an unsolved n, no player URL — is not the end of the job (`setupWithFallback`, `internal/worker/challenge_free.go`): a live capture on either DASH path records from the start on the formats that need no player JS (visionos's split live formats, one cookieless re-extract) and, only when those hold no pair, the live HLS playlist instead (from the oldest segment its window still holds), a post-live manifest-free one runs again on the formats that need no player JS, and `DownloadVod` drops to those itself; a live capture whose mid-stream refresh fails the same way switches path in a new part — the no-JS path, else HLS, each at most once a run, the one it is on given back by the run's one switch back to the from-start path once the challenges can be solved again (owner decision PE-3) — its current part kept and muxed as its own file (`switchLivePath`; platform-services.md § The Challenge-Free Fallback). A live from-start setup left with no GVS token to record with (`errMissingPot`) takes the same site to its HLS playlist (`missingPotFallback`), so both causes set an earlier capture of the other shape in the part aside first, and a VOD that meets both degrades selects a copy that needs neither, over one cookieless re-extract (platform-services.md § Which URLs carry a GVS token).
+A setup that fails because the player's JS challenges cannot be solved at all — no script worker can be started, no way to solve the player leads to an answer, the player could not be fetched, an unsolved n, no player URL — is not the end of the job (`setupWithFallback`, `internal/worker/challenge_free.go`): a live capture on either DASH path records from the start on the formats that need no player JS (visionos's split live formats, one cookieless re-extract) and, only when those hold no pair, the live HLS playlist instead (from the oldest segment its window still holds), a post-live manifest-free one runs again on the formats that need no player JS, and `DownloadVod` drops to those itself; a live capture whose mid-stream refresh fails the same way switches path in a new part — the no-JS path, else HLS, each at most once a run, the one it is on given back by the run's one switch back to the from-start path once the challenges can be solved again (owner decision PE-3) — its current part kept and muxed as its own file (`switchLivePath`; platform-services.md § The Challenge-Free Fallback). A live from-start setup left with no GVS token to record with (`errMissingPot`) takes the same site to its HLS playlist (`missingPotFallback`), so both causes set an earlier capture of the other shape in the part aside first, and a VOD that meets both degrades selects a copy that needs neither, over one cookieless re-extract (platform-services.md § Which URLs carry a GVS token).
 
 A live capture on either DASH path of a broadcast live longer than YouTube keeps segments — 118 h, two short of yt-dlp's `MAX_DURATION` (432000 s), read from the row's `stream_start_time`, which for a live stream is `liveBroadcastDetails.startTimestamp` — never tries from the start: its sq 0, and with it a manifest-free capture's only init, is gone. `setupWithFallback` runs the live HLS setup first (`marathonLiveEdge`, `setupMarathonOr`, `internal/worker/marathon_live_edge.go`; owner decision 10), with the Warn `[Live] the stream has been live longer than YouTube keeps its segments (~120 h) — recording from the start cannot run; recording the live HLS playlist instead, from the live edge` (`jobID`, `strategy`, `liveFor`, `streamStartTime`), as yt-dlp records a live stream by default. A part that already holds a DASH capture (a restart resumed into it, appending from the position it reached) carries on in place, and an HLS setup that fails leaves the from-start setup and its fallbacks to run. Post-live runs are untouched: there is no live HLS to fall to, and starting at the oldest kept segment is the gated Phase D.
 
@@ -559,7 +578,7 @@ A live capture on either DASH path of a broadcast live longer than YouTube keeps
    - Verifies stream has actually ended via YouTube API (up to 6 checks, 5-minute intervals). A look that fails (a bot wall, a 429, a 5xx) is not a verdict: it spends the same 6-check budget, and the capture is only given up once that budget is spent and no segment has arrived for `streamSegmentTimeout` (`unreadableStatusEndsCapture`) — before, one failed look after the engine's `maximum_timeout` finalize ended the job, since both default to ten minutes
    - If stream is still live, re-fetches formats and restarts download. The refresh is judged before it is adopted: a stream that comes back from the stall at a different quality (an encoder restart) — or at the same size in a different rendition, a video or audio itag the DASH strategies record (`VideoItag`/`AudioItag`, compared by `streamIdentityChanged` in `internal/worker/orchestrator.go`, which the VOD refresh guard `refreshFormatMatches` applies too) — takes the same split step 4 does (`splitPart`, `internal/worker/orchestrator_youtube.go`), because the refreshed downloaders continue the current part — through its sidecar, or from the stopped downloaders' position, which the still-live refresh forces so a sidecar the engine already cleared cannot leave it to a stale DB seq — and would otherwise append the new rendition under the old init segment
    - Before that refresh, a capture still live whose downloaders wrote nothing from a start the CDN has evicted — `diagnoseEvictedStart` confirms it: zero bytes, a head past the eviction floor, the bisection's oldest served segment above sq 0 — records the live HLS playlist into its part at once — a start at or near sq 0 only, inside the first-segment hunt's window; a resume seeded at a deeper evicted position is not diagnosed and still ends with zero bytes — (`evictedStartToLiveEdge`, `internal/worker/marathon_live_edge.go`), its empty DASH files set aside, with the Warn `[Live] the capture's start is gone from YouTube's ~120 h window — recording from the start cannot run; recording the live HLS playlist instead, from the live edge` (`err` the diagnosis). Without the switch it would spend the six still-live checks re-seeding each refreshed downloader at the same evicted position and end with zero bytes, the retention error never raised. Anything short of a confirmed eviction, or an HLS setup that fails, leaves the checks to run.
-   - `ErrQualityLost` triggers format re-fetch and restart at available quality. A refresh there — or the one a quality split makes for its new part — that fails while YouTube still reports the stream live is retried (`refreshWhileLive`, `internal/worker/orchestrator_youtube.go`) on the verify cadence and within its 6-check budget, re-reading the stream status before each attempt, rather than ending the recording on one transient manifest or cipher fetch; only a stream no longer reported live or a spent budget ends it
+   - `ErrQualityLost` triggers format re-fetch and restart at available quality. If the downloads that stopped had ended on a refusal (`StoppedOnRefusal`, `internal/engine/downloader.go`), and neither a quality change that the monitor saw nor the end of the link's life explains it, the loop first reports the refused link, so that everything after it, the re-fetch included, gets a new token (`renewRefusedLink`, `internal/worker/orchestrator_youtube.go`; platform-services.md § After a Refused Link). A refresh there — or the one a quality split makes for its new part — that fails while YouTube still reports the stream live is retried (`refreshWhileLive`, `internal/worker/orchestrator_youtube.go`) on the verify cadence and within its 6-check budget, re-reading the stream status before each attempt, rather than ending the recording on one transient manifest or cipher fetch; only a stream no longer reported live or a spent budget ends it
    - Same-seq rebuild cap (`sameSeqRebuildCap`, 3, `internal/worker/refused_segment.go`; owner decision D8, G15): each `ErrQualityLost` rebuild is counted per stream at the sequence its downloader stopped at (`sameSeqRebuilds`; per stream, because the sibling of a stuck stream keeps moving), and a stream that moved starts its count again. Only a stall the refused-segment rule could take is counted: a DASH stream stopped more than two below its tracked head (`StoppedWellBehindHead`), and whose rule did not decline the hole. A decline (`WholeStreamRefused`: the rule's probe past the hole was not served, or the head SERVED segments report stands within two of it) is a refusal of the whole stream — a GVS, PO-token or bot-detection outage — or a stall at the edge the stream has served, which refusals' `X-Head-Seqnum` and the head probes make read as well behind the tracked head; the rebuild after it ends the count instead (owner decision PR-M2), so a capture YouTube still calls live is rebuilt for as long as it is live, and the rule probes again every third rebuild.
 
      Counted, the fourth rebuild of such an outage would pass the cap and the stream-end verify would finalize the capture after six still-live checks, about 35 minutes in. An HLS result and a stall at the live edge — a broadcast interrupted while YouTube still calls it live — reset the count and are rebuilt without limit, since the verify branch's 6-check budget would end such a capture in half an hour. Before, a segment YouTube refused for good drove a `GetVideoInfo`, a mint, a cipher re-resolve and a rebuild at the same sequence every ten to twenty seconds for the rest of the broadcast. The rebuild that reaches the cap arms its downloaders (`NoteRebuildsExhausted`, with the time of the run's first rebuild), which apply the engine's refused-segment rule (below) where they would hand the sequence back again; one the rule cannot take yet comes back once more, and past the cap the loop does not rebuild but falls through to the stream-end verification of step 5
@@ -872,25 +891,16 @@ The TUI uses non-blocking channel sends to prevent the event loop from blocking:
   - Marquee animation: 150ms
   - Log flush window: 250ms, ring buffer max 200 lines
 
-### BotGuard Triple Cache
+### Shared Work on Tokens and Players
 
-The PO token system uses three in-process cache layers to minimize expensive BotGuard operations. Caches are agnostic to which path (the sidecar, or goja when the sidecar is turned off) produced the token:
+Tokens and players take long to make, and many can want the same one at once: ten recordings that begin together after a restart need one player and one page for BotGuard.
 
-1. **Session cache (6h TTL):** Caches the complete PO token for a given content binding. Avoids both the sidecar IPC and the goja flow entirely on hits. Single source of truth for "is this token still fresh."
-2. **Minter cache (dynamic TTL, single-minter design):** Caches the compiled BotGuard "minter" which can stamp multiple tokens. TTL comes from the BotGuard challenge response. Effectively unused under sidecar mode (the sidecar maintains its own internal minter cache inside the Node process). Populated only on the goja path (`[bgutils] use_sidecar = false`), which is non-functional (RV-14, RV-18). CRIT-2 audit fix: ONE minter under `defaultMinterKey="default"` serves every binding for its TTL — the per-binding cache that pre-existed wasted a BotGuard run on every new content binding. FRESH-2 audit fix: a `time.AfterFunc` 5min before expiry proactively regenerates so user-facing calls don't pay the 2-10s BotGuard cost.
-3. **Inflight dedup:** When multiple goroutines request a PO token simultaneously, the first one starts generation and all others wait on the same channel. Prevents thundering herd.
+- **What everybody can use belongs to nobody who waits for it.** A player's script is fetched once and prepared once for all who need it, and YouTube's homepage is loaded once for all tokens. That goes on when they leave, and what comes of it is kept.
+- **A token is made for the caller that asks for it first,** and with that caller's context. Equal requests wait for the same mint. If that has ended only because of the first caller, whose context was over or who had too little time to wait for a script worker, the others ask again. Different tokens come one after the other from the same page, so those ten recordings cost one BotGuard run.
+- A caller leaves when its own context ends. While no script worker can be started, one with little time leaves at once (`MayWait`, `internal/jshost/errors.go`).
+- Nobody holds a mutex while waiting for the worker or for YouTube. The host, the token maker, the provider and the solver each have one for what they remember, and take it only for that.
 
-Each cache layer uses `time.AfterFunc` for automatic eviction on TTL expiry. The session cache key is the content binding string. The minter cache key is the challenge hash.
-
-### Cipher 10-VM LRU
-
-YouTube signature decryption requires executing JavaScript from `player.js`. This is expensive (multi-MB Goja VM):
-
-- Maximum 10 VMs cached simultaneously (`solverCacheSize`; ~30-50 MB each, so ~500 MB worst case)
-- Keyed by `player.js` URL (changes when YouTube deploys new player versions)
-- Mutex-serialized compilation: only one goroutine compiles a given player.js at a time, others wait
-- Extraction: full AST parsing of the JavaScript to find cipher functions, with regex fallback if AST fails
-- VMs are evicted LRU when the cache is full
+Details: platform-services.md § Token Caching, platform-services.md § The Four Ways to an Answer and platform-services.md § When No Worker Can Be Started.
 
 ## Panic Recovery Patterns
 

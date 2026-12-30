@@ -2,7 +2,7 @@
 
 ## Scope
 
-This document defines the security architecture of Moombox's HTTP server, authentication system, authorization model, and binary update verification. It covers the middleware stack, CSRF protection, session management, IP-based access control, client-IP resolution behind trusted reverse proxies, the passwordless-external-access policy, rate limiting, Content Security Policy, TLS configuration, Ed25519 update signing, the browser-profile-directory guard and its read-only boundary, and panic recovery requirements. Every security-relevant decision and its rationale is documented here so that an AI or developer can understand and maintain the security posture without guessing.
+This document defines the security architecture of Moombox's HTTP server, authentication system, authorization model, and binary update verification. It covers the middleware stack, CSRF protection, session management, IP-based access control, client-IP resolution behind trusted reverse proxies, the passwordless-external-access policy, rate limiting, Content Security Policy, TLS configuration, Ed25519 update signing, the browser-profile-directory guard and its read-only boundary, the scripts that Moombox runs for YouTube, and panic recovery requirements. Every security-relevant decision and its rationale is documented here so that an AI or developer can understand and maintain the security posture without guessing.
 
 ## Rules and Constraints
 
@@ -16,6 +16,7 @@ These are hard rules. They are not guidelines, suggestions, or aspirations. An A
 - **X-Forwarded-For is ignored unless the direct peer is a declared trusted proxy.** `ExtractIP` never reads proxy headers — it is `net.SplitHostPort(r.RemoteAddr)` and nothing else. Every trust decision instead calls `EffectiveClientIP(store, r)`, which returns `ExtractIP(r)` unless the *direct peer* matches an entry in `network.trusted_proxies`; only then does it walk `X-Forwarded-For` right-to-left past trusted hops (rightmost-untrusted). `trusted_proxies` is empty by default, so the default posture is identical to never trusting the header. A client-forged `X-Forwarded-For` never matters: either the peer is untrusted and the header is ignored, or a trusted proxy appended the real address to the right of the forgery. See "Client IP Resolution and Trusted Proxies" below.
 - **Loopback-gated endpoints always use the direct peer address.** `LoopbackOnly`, `IsLoopbackRequest`, first-time password setup, the setup wizard, and the four cookie auto-setup endpoints call `ExtractIP` directly and MUST continue to. "Arrived over this machine's loopback interface" is a physical-access signal, and no forwarded header may ever confer it.
 - **All goroutines must have panic recovery.** Every goroutine in the application — HTTP handlers, background workers, database callbacks, monitor callbacks — must include a `defer func() { if r := recover(); r != nil { ... } }()` block. A panic in one subsystem must never crash the application. This is enforced at multiple layers: RecoveryMiddleware for HTTP, `safeCallJobUpdate`/`safeCallJobsChange` for database subscribers, and inline defers for all other goroutines.
+- **Script from the network runs in the script worker and nowhere else.** The main program never runs any, and BotGuard's script is not even fetched before `canonicalizeChallenge` (`internal/botguard/rule.go`) has accepted its address. No part of that rule may be relaxed. See [Script from the Network](#script-from-the-network).
 - **Twitch GQL response bodies never reach a log line or an error string.** `gqlRequest` (`internal/twitch/api.go`) reports a failed Twitch GQL call by status code and body SIZE — `gqlBodySize` (`internal/twitch/api.go`) renders `"<n>-byte body"`, never the bytes — at all five failure arms, and its retry line logs `op`/`attempt`/`delay`/`prev_status`, never the previous error. The reason is concrete: an intermediary's error page can echo the request's `Authorization: OAuth …` header, and Moombox fans log lines out over the WebSocket to the dashboard and the TUI. The message prefixes are load-bearing and unchanged: `classifyProbeErr` (`internal/worker/probe_classify.go`) reads `http 5`/`http 4` out of `gql http <code> (` positionally, and the auth arm's `gql auth failure (<code>) (` deliberately contains neither substring, which is what keeps a 401 in the network (keep-waiting) class. This rule is scoped to GQL on purpose: `FetchHLSMasterPlaylist` (`internal/twitch/hls.go`) deliberately carries what an HLS playlist error body says in its returned error — a different, non-GQL response, kept for yt-dlp parity so subscriber-only/geoblocked/other failures stay distinguishable — and is not a violation of this bullet; do not remove it on the theory that this rule covers it.
 
   It carries it through `usherErrorText`: a JSON body is rendered as yt-dlp's `error_code: error` from its first entry, with the entry's `url` never shown, and only a non-JSON body keeps a bounded prefix, passed through `redact.MediaText` (see "Usher Errors" in `platform-services.md`). Nor is the 200 path: `parseGQLBody` (`internal/twitch/api.go`) renders only the modelled `errors[0].message` field decoded from Twitch's own JSON error envelope (into `gql error`, `gql batch error` and one partial-failure `Warn`), never the raw bytes — a body that is not JSON fails `json.Unmarshal`, and the decoder's own error carries at most one character of it.
@@ -507,7 +508,7 @@ All rate limiters use a 60-second sliding window. The limit constants live in `c
 |-------|-------|--------|---------|
 | Login (`/api/auth/login`) | 5 | 60s | Brute-force protection |
 | Password set/remove | 3 | 60s | Prevents rapid password changes |
-| POT generation (`/get_pot`) | 10 | 60s | Limits BotGuard work (sidecar IPC + Google WAA round-trip on cache miss) |
+| POT generation (`/get_pot`) | 10 | 60s | Limits BotGuard work: without a finished token at hand, a run in the script worker and requests to YouTube and Google |
 | Import (`/api/import`) | 5 | 60s | Limits resource-intensive archive imports |
 | API general | 20 | 60s | One shared limiter on the routes that cost something per call: `POST /api/jobs`, the FFmpeg check/install POSTs, the cookie "heavy" group, `GET /api/formats/{id}` (a YouTube extraction), `POST /api/resolve-channel` (a youtube.com fetch with retries), the same fetch when `POST /api/config/channels` or `PUT /api/config` carries a channel URL or `@handle` to resolve, and `POST /api/jobs/{id}/trims` (an FFmpeg process). Not every API route — cheap reads stay unlimited |
 
@@ -531,6 +532,53 @@ Two configurable paths name a program Moombox runs: `paths.ffmpeg_path` (`-versi
 The constructor cannot make that choice — it runs before the callback exists — which is why it computes the verdict silently. `dangerousProfilePathSubstrings` carries all three OS families: 18 Windows `%LocalAppData%`/`%AppData%` shapes, 16 Linux `~/.mozilla`, `~/.config` and dotfile shapes (snap's `~/snap/firefox/common` tree matches through the same `~/.mozilla` path, and snap Chromium — Ubuntu's default since 20.04 — has its own `~/snap/chromium/common/chromium/` entry, the one snap layout with no `.config` tree to catch it), five flatpak `~/.var/app` sandboxes, and seven macOS `~/Library/Application Support` shapes — 46 entries, every one written with `/` separators, which is all the case-insensitive match against the absolute path with `\` normalised to `/` needs to serve every OS. A Linux desktop operator who genuinely wants Moombox to read their real profile is not refused outright: the read boundary below lifts on `cookies.acquisition = "profile"`, which is the opt-in that case has always needed. What stays refused, on every OS, is LAUNCHING a browser against it.
 
 **The read boundary.** The browser-free import launches nothing. `snapshotFirefoxCookieDB` copies `cookies.sqlite` together with its `-wal` sidecar into a `0700` temp directory and opens the COPY `mode=ro`, so SQLite never writes into the user's profile — not even the WAL-index recovery a read-write open performs. That is the same line `internal/cookies/dpapi/dpapi.go` already draws. The residual risk on this path is therefore not corruption but **exfiltration**: imported cookies land in `cookies.txt`, so a config write alone would start harvesting the operator's signed-in session. So the relaxation is an explicit opt-in, `cookies.acquisition = "profile"`, exactly as `cookies.dpapi_fallback` is for the DPAPI read — and not a blanket "reads are safe" exemption. With the default mode the two read-only sites (`importProfileCookies`, `decideStartupSeed`) refuse with `ErrProfileDirNotOptedIn`, whose message names the setting rather than claiming a launch was refused. (`importProfileCookies` returns that error, so the manual refresh answers 422 with the sentence; `decideStartupSeed` stands down on it as its `autoImportNotConfigured` verdict — a Debug line — so the boot path never renders it.)
+
+## Script from the Network
+
+YouTube hands out two scripts that Moombox has to run: BotGuard's, by Google, for PO tokens, and its own video player, for signatures and `n`. Their makers change them whenever they like, so neither can be compared with a known digest. An address decides what runs, and HTTPS vouches for what comes from it. A player can also come from the disk, where Moombox has put it before.
+
+### Which scripts run
+
+**BotGuard's script** is named by YouTube's homepage, and `canonicalizeChallenge` (`internal/botguard/rule.go`) decides whether it may be fetched. The page itself cannot be believed: it carries titles and descriptions as their authors wrote them, and such a text can look exactly like YouTube's own challenge. The rule:
+
+- **Host:** one of eight, compared as a whole (`allowedInterpreterHosts`): `www.google.com`, `google.com`, `www.gstatic.com`, `ssl.gstatic.com`, `gstatic.com`, `s.ytimg.com`, `www.youtube.com`, `youtube.com`. No suffix and no pattern will do: anybody can put a file on `storage.googleapis.com`, and `google.com.se` belongs to somebody else. Only ASCII counts, because `s.ytİmg.com` is another domain and becomes `s.ytimg.com` in lower case.
+- **Path:** a static file that ends in `.js` (`staticScriptPathRe`), with no query, no fragment and no percent escape. The right host alone is not enough: `www.google.com` has addresses that send back, as script, what stands in their query.
+- **Challenge:** rebuilt from the three fields that are needed (the program, the name of the global variable, the address), so that nobody further on can read something else out of the same text.
+- **Script in the page itself** (`interpreterJavascript`) is refused. It has no origin to check.
+- **Redirects** are not followed, and only status 200 counts, because the rule has judged one address and no other. That part is the fetching client's (`ownClient`, `internal/potoken/homepage.go`).
+
+The reason names a refused host, so that a new one of Google's can be added on purpose. A forged challenge that names a genuine script gets past all this. It costs the token and does no other harm.
+
+**The player** comes from `https://www.youtube.com/s/player/<id>/`. A page gives the ID and says which of two families it is; the rest of the address is in the code (`playerVariantURL` and `familyVariantPath`, `internal/cipher/player_url.go`). Redirects are followed here (`playerHTTPClient`, `internal/cipher/player_cache.go`), so whatever YouTube itself points to would run.
+
+**A copy on the disk** takes its place at times. `PlayerCache` (`internal/cipher/player_cache.go`) keeps a player's main script, as YouTube sent it last, in `Moombox/players/player_cache` in the user's own cache folder, created like the folder of the compiled players (see below). If the system names no cache folder, it is in the temporary one, which on Linux belongs to all users. The copy runs when YouTube says that it is still the current one, and when YouTube cannot be reached or answers with an error, but only within a day after YouTube has last confirmed it. The digest beside it shows damage, and not intent.
+
+No endpoint of Moombox takes a script or a challenge.
+
+### Where they run
+
+In the script worker, one more process of the same program, which `internal/jshost` starts and `internal/childproc` ties to Moombox. For the main program these scripts are text. `main` looks for the worker's argument in its first statement, ahead of flags, settings, locks and files. The worker opens no connection and none of Moombox's files: its work comes through stdin, and its answers go to stdout. (Watched on Linux on 2026-12-29, while it made a token and solved a player: no socket, and of files only the time zone and what Go reads about the machine.)
+
+- **What a script can reach.** Every page and every player has an engine of its own (`internal/jsengine`). That knows the language and nothing else: no modules, no files, no network, not even timers. The rest of a page comes with Moombox: `internal/jsworker/page/host.js`, and jsdom, whose ways to files and to the network are stubs that refuse (`jspage/bundle/stubs`). What Go gives a script is the clock, random bytes and its own input, all as text.
+- **What a script gets to see.** BotGuard's: the settings and the challenge of a homepage that was loaded without a session, an integrity token, and what a token is for: a video, a visitor, the account's data sync ID, or whatever a program on this PC has asked for at `/get_pot`. The page is empty, and none of YouTube's HTML gets into it. The player: signatures and `n` values. No request to the worker carries a cookie or one of Moombox's settings.
+- **What a script can use up.** Each step has a time limit, from 10 s for a token to 5 minutes for a preparation by ejs (`Limit`, `internal/jsworker/wire/requests.go`). The engine cannot stop in the middle of one of its own functions, so Moombox kills a worker that has not answered 5 s after the limit (`graceTime`, `internal/jshost/host.go`). Each engine has 128 MB, and the one that runs yt-dlp's ejs 512 MB. That limit does not count everything. The frames of nested calls come straight from the system, and a few hundred bytes of script can ask for gigabytes of them. And the Go code that reads scripts, the port of ejs above all, is in no engine. So the worker watches itself ten times a second, and ends when Go has taken more than 512 MB or the whole process more than 1 GB (`watchMemory`, `internal/jsworker/memory.go`). What counts for the process is, on Windows, the memory that Windows has promised to it, used or not, and on Linux the most that it has had in RAM. The Linux figure begins with Moombox's own peak, and if this is above 1 GB, it is the limit.
+- **What gets through.** A message is one line of at most 1 MB with at most two attachments of 32 MB each (`internal/jsworker/wire/frame.go`). Moombox ends a worker that sends more than that, or something that is no message.
+
+### What the main program believes
+
+An answer is data. In the main program none of it is run, or used as the name of a host, a file or a command.
+
+- **A token** is taken as it is. It goes into player requests, and into media addresses behind `pot=` (`applyPoTokenQuery`, `internal/engine/downloader_fetch.go`) or `/pot/`, where nothing escapes it.
+- **The answer to a signature or an `n`** is refused if it is empty, and that to an `n` also if it ends in its own challenge (`checkNResult`, `internal/cipher/resolve_url.go`). It is escaped in a query, but not in the path of a manifest (`RoutedDecryptNInURL`, `internal/cipher/decrypt.go`). Like a token it stands behind the host, so a wrong one can spoil a request, but not send it somewhere else.
+- **A compiled player** goes into a file, and only a worker ever loads it (`internal/cipher/compiled_store.go`). The engine runs compiled code without checking it, so a file counts only while its SHA-256 is right. The folder is created for its owner alone; on Windows it has the permissions of the user's cache folder instead (`MkdirOwnerOnly`, `internal/utils/mkdir_owner.go`).
+- **The text of an error** can come from a script, and it gets into the log and into warnings. So `NewError` (`internal/jsworker/wire/requests.go`) makes one line of at most 300 characters of it, without any word of 32 characters or more that could be a token. The worker does that to its errors. The main program does it again to whatever a worker says, because a script can have taken that one over. Only the stacks of a crash keep their words and lose no more than what a terminal would obey.
+
+### What this does not protect against
+
+- **A script that breaks out of its engine.** The operating system puts no sandbox around the worker. It runs as the same user with the same rights, and it inherits Moombox's environment, all but a few names (`environment`, `internal/jshost/start.go`), so also the password of a proxy that is set there. The engine is QuickJS translated from C, with C's memory errors, and a script that can use one of them can do whatever the user can. The known ones are in upstream-ports.md § The script engine's open flaws. A process of its own protects recordings from a script that hangs or crashes, not the PC from one that breaks out.
+- **What YouTube and Google send.** A script that somebody has exchanged on their servers runs like the genuine one.
+- **A worker that a script has taken over.** It can give any answer, and hand back compiled code of its own making. Moombox keeps that on disk under a right digest, and later workers run it.
+- **Somebody who can write into the user's folders.** They can put a script of their own in the place of a player, raw or compiled, with a digest that is right, and the next worker runs it.
 
 ---
 
@@ -805,6 +853,8 @@ Beyond the middleware stack, the HTTP server itself is configured with security-
 - **Source: [`internal/web/server.go`](../../internal/web/server.go)** — Server struct, NewServer (middleware registration + internal token generation), AuthMiddleware, RecoveryMiddleware, CompressionMiddleware, HTTP server config.
 - **Source: [`internal/web/rate_limiter.go`](../../internal/web/rate_limiter.go)** — RateLimiter struct, sliding window algorithm, cleanup goroutine.
 - **Source: [`internal/web/tls.go`](../../internal/web/tls.go)** — LoadOrGenerateTLSConfig, self-signed certificate generation.
+- **Source: [`internal/botguard/rule.go`](../../internal/botguard/rule.go)** — the rule for BotGuard's script: hosts, path, the rebuilt challenge.
+- **Source: [`internal/jshost/start.go`](../../internal/jshost/start.go)** — how the script worker is started, what it inherits, and what ends it.
 - **Source: [`internal/updater/signing.go`](../../internal/updater/signing.go)** — Ed25519 verification and signing functions, embedded public key.
 - **Source: [`internal/updater/manifest.go`](../../internal/updater/manifest.go)** — the signed release manifest: format, builder, parser, and the checks `ApplyUpdate` makes against it.
 - **Source: [`cmd/moombox/main.go`](../../cmd/moombox/main.go)** — The rate-limit constants only.
@@ -846,6 +896,17 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 **Docker Source-IP Caveats**
 
 - Pinned by `internal/web/ipv6_classification_test.go`.
+
+**Script from the Network**
+
+- Which scripts run: `internal/botguard/rule_test.go` has a case for every way around the rule that has been found, and `TestTheClient` (`internal/potoken/routes_test.go`) a redirect that must not be followed.
+- `main` looks for the worker's argument in its first statement: `TestTheWorkerModeComesFirst` (`cmd/moombox/worker_mode_test.go`).
+- What a script can reach: `TestScriptsReachNothing` (`internal/jsengine/engine_test.go`).
+- What a script can use up: `TestHostileScripts` (`internal/jshost/host_test.go`) has a real worker run scripts that never end. `TestAWorkerThatTakesTooMuchMemoryEndsItself` (`internal/jsworker/memory_test.go`) has one take too much for Go, and one too much in nested calls.
+- What gets through: `TestTheLimits` (`internal/jsworker/wire/frame_test.go`) and `TestWhatIsNoMessage` (`internal/jshost/host_test.go`).
+- A compiled player whose digest is wrong: `TestTheCompiledStore` (`internal/cipher/compiled_store_test.go`).
+- The text of an error: `TestTheTextOfAnErrorHoldsNoSecret` (`internal/jsworker/wire/requests_test.go`).
+- The environment of the worker: `TestTheEnvironment` (`internal/jshost/host_test.go`).
 
 **Release Manifest**
 

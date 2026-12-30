@@ -1425,7 +1425,7 @@ Moombox itself still never deletes it on any of these answers. It is checked ahe
 
 **A folder Moombox has to create for either file is created for its owner.** Every cookie-side site that needs the cookie file's folder (the refresh, the browser login's finish, the import, the first-run carry and `SaveMeta`) goes through `createCookieDir` (`internal/cookies/cookie_files.go`), and `config.Save` does the same for the config file's folder: `utils.MkdirOwnerOnly` (`internal/utils/mkdir_owner.go`), which leaves an existing folder exactly as it is and creates a missing one mode 0700 on POSIX — that folder alone: a missing parent is created with the ordinary 0755, since it is not the secret's folder and may come to hold the output tree. Nothing chmods afterwards. On Windows the mode means nothing and no ACL call is made: the new folder inherits its parent's permissions, and the file restriction above is what protects the secret. These sites are rarely the ones that create the folder. With the default `./cookies.txt` and a `config.toml` beside the binary it is the working directory, which exists. And `initConfigAndLogger` opens the log file before the first save or cookie write, so a missing folder that also holds the log is created by the logger first, mode 0755; the first-run wizards' `MakeSetupDirs` likewise creates the output and staging folders, and any missing parent, 0755 before they save.
 
-**The browser profile folder is restricted only by the call that creates it.** `prepareProfileDir` (`internal/cookies/autocookies_setup.go`, called by `StartSetup`) creates missing parents with the default mode, then `os.Mkdir`s the leaf: when that succeeds the folder is Moombox's own, so it applies `utils.ApplyUserOnlyDACL` and logs `restricted folder to the current user` at Info with key `dir`; when the leaf already exists it is left alone (a file at that path is still an error). "Created" is what `os.Mkdir` answers, not a `Stat` beforehand. The path is the operator's (`cookies.browser_profile_dir`), and the browser writes the files in it, so the folder is the only thing Moombox can restrict there at all. A failed restriction is a Debug line and does not fail the setup. That Info line appears nowhere else. The sidecar cache directory is under the user cache directory and always Moombox's own; its `ApplyUserOnlyDACL` call is unconditional and unchanged.
+**The browser profile folder is restricted only by the call that creates it.** `prepareProfileDir` (`internal/cookies/autocookies_setup.go`, called by `StartSetup`) creates missing parents with the default mode, then `os.Mkdir`s the leaf: when that succeeds the folder is Moombox's own, so it applies `utils.ApplyUserOnlyDACL` and logs `restricted folder to the current user` at Info with key `dir`; when the leaf already exists it is left alone (a file at that path is still an error). "Created" is what `os.Mkdir` answers, not a `Stat` beforehand. The path is the operator's (`cookies.browser_profile_dir`), and the browser writes the files in it, so the folder is the only thing Moombox can restrict there at all. A failed restriction is a Debug line and does not fail the setup. That Info line appears nowhere else.
 
 **An already-stripped folder is noticed, never repaired.** At startup, once (`logUninheritedFolders`, `cmd/moombox/folder_permissions.go`, called from `initConfigAndLogger`), for the cookie file's folder and the config file's folder: when the folder holds shared data (`utils.DirHoldsSharedData`, `internal/utils/dedicateddir.go`) AND its DACL is protected (`utils.DACLProtected`: `SE_DACL_PROTECTED` read with `GetNamedSecurityInfo`; always false off Windows), one Info line says `this folder does not inherit permissions from its parent; an earlier Moombox version may have restricted it to one account`, with keys `dir` and `restore` = `icacls "<dir>" /inheritance:e`. Both conditions are needed — a folder holding only the secrets may be one its owner restricted on purpose, and a shared folder that inherits was never touched — a folder whose ACL cannot be read is not named, and neither is a drive root, which has no parent to inherit from. Shared data is a CONTENT test over the folder's own entries: an entry named `output`, `staging` or `logs` — by NAME before its type, so a dangling symlink at an unmounted bind target counts too — or a file whose extension is `.db`, `.sqlite`, `.sqlite3` or `.log` after SQLite's `-wal`/`-shm` suffix is stripped; a listing that reaches 512 entries, or a folder that cannot be listed, counts as shared. This is the only reader that test has left. Moombox does not change the folder: which accounts reach the operator's recordings is theirs to decide.
 
@@ -1700,7 +1700,7 @@ Log output is sent to both, in this order:
 
 **Stdout is best effort and can never cost the file a line.** The `lineSinks` fan-out writes the file first, so the line is on disk before stdout is touched, and ignores each sink's error, so neither keeps the line from the other. `io.MultiWriter(stdout, file)` would not do: it returns at the first writer's error, so a stdout that fails every write for the rest of the run — the hung-up tty of an SSH session that started `moombox --headless` and logged out (EIO), a process started with fd 1 closed (EBADF), a console-less Windows child's invalid handle — would keep every line out of `moombox.log`, the only persistent log, while the ring buffer and the dashboard looked normal. The same writer with the file first would have handed the bug to the console: a full disk would keep every line off it.
 
-**A broken pipe is an error, not a death sentence (Unix).** When stdout or stderr is a pipe whose reader went away — an `ssh host moombox --headless` session without a pty that dropped, a `| tee` that exited, and the launcher's child, which inherits the launcher's fd 1 — the Go runtime kills a process that writes to it, from inside the write, unless the process asked for SIGPIPE; a parent that started it with SIGPIPE ignored does not change that. No error would ever reach the sinks, and the process — every later line, every recording in progress — would be gone. `SurviveBrokenPipes` asks for SIGPIPE (`signal.Notify` on a channel nobody reads; not `signal.Ignore`, which FFmpeg and the Node sidecar would inherit across exec), so the write fails with EPIPE like any other and the sinks swallow it. `New` calls it, and `main` calls it before Moombox writes anything, for the launcher's crash-supervision and rollback notices and the child's startup banner, which are written without a Logger. Windows has no SIGPIPE: a broken pipe there is an ordinary write error.
+**A broken pipe is an error, not a death sentence (Unix).** When stdout or stderr is a pipe whose reader went away — an `ssh host moombox --headless` session without a pty that dropped, a `| tee` that exited, and the launcher's child, which inherits the launcher's fd 1 — the Go runtime kills a process that writes to it, from inside the write, unless the process asked for SIGPIPE; a parent that started it with SIGPIPE ignored does not change that. No error would ever reach the sinks, and the process — every later line, every recording in progress — would be gone. `SurviveBrokenPipes` asks for SIGPIPE (`signal.Notify` on a channel nobody reads; not `signal.Ignore`, which FFmpeg and the script worker would inherit across exec), so the write fails with EPIPE like any other and the sinks swallow it. `New` calls it, and `main` calls it before Moombox writes anything, for the launcher's crash-supervision and rollback notices and the child's startup banner, which are written without a Logger. Windows has no SIGPIPE: a broken pipe there is an ordinary write error.
 
 ### File Rotation
 
@@ -1768,44 +1768,33 @@ Beside the log sits `<log name>-crash.log` (`moombox-crash.log` for the default 
 
 ---
 
-## BotGuard Sidecar Cache (`%LOCALAPPDATA%/Moombox/sidecar/`)
+## Players on Disk (`Moombox/players`)
 
-Moombox extracts the embedded Node.js binary and BotGuard sidecar payload to a per-user cache directory on first launch. This is the only on-disk artifact Moombox produces outside its working directory.
-
-### Path
-
-`os.UserCacheDir() + "/Moombox/sidecar"`. On Windows: `%LOCALAPPDATA%/Moombox/sidecar`. Chosen over `%TEMP%` because Defender heuristics treat `%TEMP%` extractions of executables as more suspicious than `%LOCALAPPDATA%`.
-
-### Contents
+To answer YouTube's challenges Moombox runs YouTube's own video player (platform-services.md § Cipher Solver). It keeps what it needs for that in the user's own cache folder: `%LOCALAPPDATA%\Moombox\players` on Windows, and on Linux `$XDG_CACHE_HOME/Moombox/players`, or `~/.cache/Moombox/players` if that variable is not set (`CompiledDir`, `internal/cipher/compiled_store.go`). In the Docker image `HOME` is `/data`, so it is on the volume. The temporary folder would not do, because on Linux it belongs to all users, and the script worker runs what lies here.
 
 ```
-%LOCALAPPDATA%/Moombox/sidecar/
-├── moombox-sidecar[.exe]            (the Node binary: at v24.24.0, ~91 MB on Windows and ~123-127 MB on Linux, extracted from the platform's gzipped ~36-46 MB node-<goos>-<goarch>.gz)
-├── package.json
-├── package-lock.json
-├── version.txt                      (the embedded Node manifest + "sidecar@<sha256 of sidecar.tar.gz>" — cache-invalidation key)
-├── src/
-│   ├── server.js                    (~900 lines, JSON-RPC server)
-│   ├── cipher.js                    (ejs signature/n solving)
-│   ├── homepage.js                  (homepage challenge extraction)
-│   └── player-store.js              (the players' disk store; MOOMBOX_SIDECAR_PLAYER_DIR)
-├── vendor/                          (the vendored ejs solver)
-├── node_modules/                    (production deps: bgutils-js, jsdom, transitives — ~19 MB)
-└── players/                         (the players the sidecar has prepared, player-store.js; MOOMBOX_SIDECAR_PLAYER_DIR)
+Moombox/players/
+├── <player>-<main|tv>-<tag>.qjs     a compiled player
+└── player_cache/
+    ├── <key>.js                     a player's main script, as YouTube sent it
+    ├── <key>.meta.json              the record of that script
+    └── <key>.sigspec.json           the signature patterns learned from the player, by length
 ```
 
-All told the first extraction is roughly 110 MB on Windows, ~146 MB on linux-amd64 and ~142 MB on linux-arm64; the operator docs say "roughly 115-150 MB" so the figure survives a Node pin bump.
+Moombox creates `players` and `player_cache` for their owner alone (`utils.MkdirOwnerOnly`; on Windows they have the permissions of the user's cache folder instead). If `Moombox` above them is missing too, it gets the ordinary ones (0755), and a folder that is there is left as it is. Everything in here is made again when it is missing. Removing Moombox leaves the folder behind. It can be deleted by hand, then or at any other time. If the system names no such folder, or it cannot be used, compiled players are not kept, and the scripts go to `yt-cipher` in the temporary folder. Tokens and YouTube's homepage are never written to disk.
 
-### Lifecycle
+**A compiled player** has three parts: the SHA-256 of everything after the first line, a line of JSON, and the code. The JSON says which script the player was made from (its address, YouTube's date and its SHA-256), who prepared it, when YouTube last confirmed that script, and the four versions that the code depends on: the engine's, the port's, ejs's and that of the text around the player (`PlayerFormat`). `<tag>` stands for these four. So each version has files of its own, and two releases that share the folder, as during an update, do not take each other's.
 
-- **First launch:** `extractIfNeeded(cacheDir)` creates the dir, applies `utils.ApplyUserOnlyDACL` to tighten permissions to current-user-only (the directory is always Moombox's own), gunzips the platform's `node-<goos>-<goarch>.gz` into `moombox-sidecar[.exe]`, gunzip+tar-extracts `sidecar.tar.gz` using stdlib `archive/tar` + `compress/gzip` (no system tar required), writes `version.txt` last.
-- **Subsequent launches:** Compares the on-disk `version.txt` against the stamp `buildCacheStamp` computes: the embedded `bgembed.Version` (the Node pin) plus `sidecar@<sha256>` of the embedded tarball. The tarball hash is what makes a sidecar JS change a mismatch; `Version` alone does not move with it. On match AND key files present, skips extraction. On mismatch (Node version bump, sidecar JS update), deletes the old `version.txt`, then re-extracts the whole payload, removing what the dir held under each top-level name the tarball writes (`src`, `node_modules`, `vendor`, the manifests) so nothing from the previous payload is left behind. Files the tarball does not name are left alone.
-- **Tar-slip defense:** Rejects any tar entry whose target path escapes `cacheDir`.
-- **DACL hoist:** Runs even on cache-hit so users upgrading from v2.5.x (whose pre-existing dir was created with the looser inherited ACL) get the tightened DACL on the next launch.
+The engine believes what it loads, and damaged code can crash it or make it read memory at random. So a file that is not exactly what was written counts as missing, and is deleted. This is against damage only (security.md § Script from the Network). Files are written whole and put in their place by a rename, so nobody needs a lock, neither several goroutines nor two Moomboxes.
 
-### Cleanup
+**A script's record** has the `Last-Modified` and `ETag` that came with it, for the next conditional GET, and its length and SHA-256. `<key>` is a digest of the player's ID and its family (`CacheKey`, `internal/cipher/player_cache.go`), so addresses with another locale share the entry. A script that is empty or does not match its record counts as missing. A record from an older version may have no digest; the script is used then, and the digest is added. Without a date from YouTube the script is asked for in full and compared. The file's own date is no substitute: every answer renews it, so it can be later than that of a newer script, and YouTube would confirm the outdated one. When a script is replaced, what was made from the old one is deleted first and the record is written last. A program that ends in between then leaves nothing old beside a record of the new.
 
-Not currently auto-cleaned. The cache survives Moombox uninstall — operators wanting to reclaim the ~100 MB can manually delete the dir. A `moombox uninstall-data` CLI subcommand is planned but not in v2.6.0.
+**What is deleted, and when.** Both rules run at the start and every 24 hours:
+
+- Compiled players that nobody has asked for in 7 days (`CompiledStore.Sweep`), those of other versions among them, and what an interrupted write has left. Asking for one renews its date.
+- Scripts, records and patterns that YouTube has not confirmed for 24 hours (`PlayerCache.Evict`). Older ones count as missing anyway.
+
+**What older versions have left** goes at every start, in the background (`cmd/moombox/node_leftovers.go`): the unpacked files of the Node helper in `Moombox/sidecar` in the same cache folder, 110 to 150 MB, and the scripts in the temporary folder, unless they are still kept there (above). Nothing else in these places is touched, and a failure is no more than a Debug line. An older version that comes back unpacks its files again.
 
 ---
 
@@ -1854,6 +1843,8 @@ Not currently auto-cleaned. The cache survives Moombox uninstall — operators w
 - `internal/engine/downloader.go` -- ResumeState, resume file management
 - `internal/chat/downloader.go` -- Chat file writing, incremental append, messageCount padding
 - `internal/chat/types.go` -- ChatData, ChatMessage, ChatResumeState
+- `internal/cipher/compiled_store.go` -- the compiled players on disk: names, format, what is deleted
+- `internal/cipher/player_cache.go` -- the players' scripts, their records and the learned patterns
 
 ## Tests
 
@@ -1912,6 +1903,12 @@ The tests that pin the behaviour above, by the section they pin. Each bullet nam
 - Markers and the raw sidecar (YouTube, owner decision D16): `TestRawChatCopyFailureKeepsTheCapture`, `TestRecoveredRawChatCopyFailureKeepsTheCapture` in `internal/worker/chat_copy_failure_test.go`
 - Pinned by `TestOrphanReplacementBecomesAMessage` and `TestHeldOrphanReplacementIsStoredAtTheEnd` (`internal/chat/orphan_replacement_test.go`).
 - The derived chat and chapter files: Pinned by `TestOrphanSweepTreatsDerivedSidecarsLikeTheChat` and `TestDerivedSidecarsFollowTheParts` (`internal/worker/derived_sidecars_test.go`).
+
+**Players on Disk**
+
+- Compiled players: `TestTheCompiledStore`, `TestTwoVersionsShareTheFolder`, `TestManyUseTheFolderAtOnce`, `TestWhoMayUseTheFolder`, `TestNoFolder`, `TestCompiledDir`, `internal/cipher/compiled_store_test.go`
+- A script's record: `TestACutRawPlayerIsFetchedAgain`, `TestTheOldGoesBeforeTheNewCounts`, `internal/cipher/player_body_test.go`; `TestFetch_304_ReturnsCached`, `TestFetch_200_SameBody_TreatedAsUnchanged`, `internal/cipher/player_cache_test.go`
+- What is deleted: `TestSweep`, `internal/cipher/compiled_store_test.go`
 
 **v21**
 
