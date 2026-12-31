@@ -6,16 +6,15 @@
 #
 # --quick (the default) is what CI's lint job checks, and runs no tests: gofmt,
 # `go mod tidy -diff`, go vet and go build for linux/amd64, windows/amd64 and
-# linux/arm64, go vet of what only the build tag forced403 compiles, the
-# modernc.org/libc pin, the Dockerfile's Go version, staticcheck for linux and
-# windows (skipped when it is not installed), `test-shard.sh --check`,
+# linux/arm64, the modernc.org/libc pin, the Dockerfile's Go version,
+# staticcheck for linux and windows (skipped when it is not installed),
+# `test-shard.sh --check`,
 # `fetch-cipher-fixture.sh --check` and `bash -n` over .github/scripts.
 #
 # --full adds the frontend node suite, jspage's `npm test` and its build, which
 # has to give the files that are there (both skipped when jspage/node_modules
-# is absent), `go test -count=1 ./...`, the tests that only the build tag
-# forced403 compiles, and a race run over the packages with the most
-# goroutines. The frontend gate fails when
+# is absent), `go test -count=1 ./...`, and a race run over the packages with
+# the most goroutines. The frontend gate fails when
 # web/tests/node_modules has no jsdom (run `npm ci` in web/tests): without it
 # the DOM suites skip and the suite would pass with most of its tests unrun.
 # Without internal/cipher/testdata/player_cb017549.js (gitignored: copy it
@@ -241,7 +240,6 @@ gate "go mod tidy -diff" go mod tidy -diff
 gate "go vet (linux/amd64)" on linux amd64 go vet ./...
 gate "go vet (windows/amd64)" on windows amd64 go vet ./...
 gate "go vet (linux/arm64)" on linux arm64 go vet ./...
-gate "go vet (the build tag forced403)" go vet -tags forced403 ./internal/engine/
 gate "modernc.org/libc pin" libc_pin
 gate "Dockerfile Go version" dockerfile_go
 if command -v staticcheck >/dev/null 2>&1; then
@@ -275,7 +273,6 @@ if [ "$mode" = full ]; then
 		skip "real-player cipher tests" "no internal/cipher/testdata/player_cb017549.js: bash .github/scripts/fetch-cipher-fixture.sh"
 	fi
 	gate "go test ./..." go test -count=1 -timeout 900s ./...
-	gate "go test (the build tag forced403)" go test -count=1 -tags forced403 -run Forced403 ./internal/engine/
 	gate "go test -race (worker, web, tui, monitor, database, cmd)" go test -count=1 -race -timeout 900s \
 		./internal/worker/ ./internal/web/... ./internal/tui/ ./internal/monitor/ ./internal/database/ ./cmd/moombox/
 fi

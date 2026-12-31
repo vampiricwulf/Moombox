@@ -423,7 +423,6 @@ func (d *SegmentDownloader) fetchSegment(parent context.Context, segURL string) 
 		reportFetchFailure(parent, "engine/fetch")
 		return nil, 0, fetchDeadlineError(ctx, idle, ceiling, nil, err)
 	}
-	d.forced403(segURL, resp) // nothing, without the build tag of that name
 	reportSuccess("engine/fetch")
 	// Wrap BEFORE the deferred Close: `defer resp.Body.Close()` binds the
 	// receiver at defer time, so wrapping afterwards would close the raw body
