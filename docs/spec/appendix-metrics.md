@@ -1,6 +1,6 @@
 # Appendix: Project Metrics
 
-> **Last verified:** 2026-12-29
+> **Last verified:** 2026-12-30
 >
 > Every figure on this page was taken that day. Lines and files are counted over the tracked files, with the two commands below, and the versions are those of `go.mod`.
 >
@@ -32,7 +32,7 @@
 
 ## Test Baseline
 
-- **Packages:** 53 in `go list ./...`, 51 of them with test files; the other two have none (`web`, `internal/ffmpegtest`). The 51 is counted from the tree, not read from a `go test -count=1 ./...` run.
+- **Packages:** 52 in `go list ./...`, 50 of them with test files; the other two have none (`web`, `internal/ffmpegtest`). The 50 is counted from the tree, not read from a `go test -count=1 ./...` run.
 - **Browser detection table:** `knownBrowsers` (`internal/cookies/autocookies_detect.go`) has **10 entries** — four Gecko, six Chromium. The full table with type keys is in [data-and-storage.md](data-and-storage.md) § Cookies.
 
 ## Key Dependencies
@@ -51,6 +51,22 @@
 | coder/websocket | v1.8.15 | WebSocket (was nhooyr.io/websocket — upstream moved) |
 | BurntSushi/toml | v1.6.0 | Config parsing |
 
+## Script Worker
+
+Measured on 2026-12-30 with the program of 2.11.0 on the owner's Windows PC, signed out: a stream that had been live for two hours, recorded at 360p for 20 minutes from its beginning, with one segment forced to count as refused after 37 s; then three tokens and a video of ten minutes. Memory is the private working set.
+
+| What | Moombox | Script worker |
+|---|---|---|
+| Idle, before anything was downloaded | 19 MB | none |
+| While the stream was recorded, median and highest | 39 / 49 MB | none / 219 MB |
+| Idle after the recording | 46 MB | none |
+| Three tokens | 46 MB | 49 MB |
+| The video, highest | 64 MB | 60 MB |
+
+- The 219 MB are the second opinion after the refused link (platform-services.md § The Second Opinion): ejs prepared that day's player in 8.8 s. The Go port takes 73 MB and 0.6 s for the same one, and a player that is known 29 MB and 0.06 s.
+- The first token took 0.59 s from a cold start, the next ones less than 5 ms.
+- One second after the refusal the recording had a new link. The file had 7,942 s without a gap.
+
 ## Package Scale
 
 Source lines exclude `_test.go` files; the test-file count is listed separately. Line counts are rounded to the nearest 10. `internal/docs` is excluded from the Package Scale rows and the internal/ Totals because it carries no production code — its only non-test file is `doc.go`, a 5-line package comment that exists so the spec-citation test beside it is reachable by `go test ./...`.
@@ -60,7 +76,7 @@ Source lines exclude `_test.go` files; the test-file count is listed separately.
 | worker/ | ~47,440 | 98 | 265 | Download orchestration, strategies, queue, quality monitor, disk-full gate, channel removal |
 | tui/ | ~35,210 | 73 | 189 | 2-over-1 panel layout, overlays, chord system |
 | cookies/ | ~20,160 | 46 | 114 | Cookie jar, refresh, auto-cookie (Firefox/Chromium), Job Object |
-| engine/ | ~13,400 | 31 | 93 | Segment downloader (DASH/HLS/VOD), manifest, resume, eviction probe, reorder budget |
+| engine/ | ~13,340 | 29 | 92 | Segment downloader (DASH/HLS/VOD), manifest, resume, eviction probe, reorder budget |
 | web/routes/ | ~12,550 | 31 | 117 | REST handlers (jobs, config, stats, output, staging, cookies, import) |
 | youtube/ | ~11,690 | 23 | 62 | YouTube service, player API, format selector, membership tab |
 | twitch/ | ~10,240 | 18 | 64 | Twitch GQL API, auth, HLS, IRC chat, VOD chat, emotes |
@@ -107,9 +123,9 @@ Source lines exclude `_test.go` files; the test-file count is listed separately.
 ### Totals
 
 - **cmd/:** ~15,760 lines across 49 source files (48 in `cmd/moombox` — entry/launcher/adapters/wiring — plus the sign tool), plus 150 test files (~25,470 lines)
-- **internal/ packages:** ~208,030 lines across 529 source files in 46 packages
-- **Test code:** ~331,410 lines across 1,279 test files under `internal/` (`internal/docs`'s 5 included)
-- **tools/:** ~2,820 lines across 18 source files, plus 11 test files (~2,240 lines): `jspage-compile` (makes the files in `internal/jsassets`), `live-tests` (the live test runner's helper), `session-report` (measures a session of the finished program)
+- **internal/ packages:** ~207,970 lines across 527 source files in 46 packages
+- **Test code:** ~331,350 lines across 1,278 test files under `internal/` (`internal/docs`'s 5 included)
+- **tools/:** ~1,110 lines across 7 source files, plus 4 test files (~1,000 lines): `jspage-compile` (makes the files in `internal/jsassets`), `live-tests` (the live test runner's helper)
 - **Frontend:** ~29,360 lines across 29 files (~1,250 KB) — `app.js`, `boot-theme.js`, `favicon.svg`, `index.html`, `login.html`, `login.js`, `moombox.css`, plus 22 ES modules under `web/public/modules/` (`chapter-import.js`, `chat-timeline.js`, `cookie-setup-session.js`, `files.js`, `filter-bar.js`, `filter-engine.js`, `filter-parser.js`, `imports.js`, `job-details.js`, `log-panel.js`, `logout.js`, `nico-geometry.js`, `nico-lanes.js`, `nico-scheduler.js`, `player.js`, `segments.js`, `settings.js`, `setup.js`, `stats.js`, `trimmer.js`, `update-indicator.js`, `utils.js`)
 
 ## Entry Points

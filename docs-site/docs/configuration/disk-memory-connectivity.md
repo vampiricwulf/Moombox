@@ -179,11 +179,12 @@ The [YouTube helper](../guide/youtube.md#po-tokens-and-the-youtube-helper), whic
 Moombox starts for moments to run YouTube's scripts, has fixed limits of its
 own and no settings. As rough figures:
 
-- While it runs, it usually adds some tens of MB. In a measured session with
-  one small download at a time (360p), Moombox and its helper together peaked
-  at about 100 MB.
+- While it runs, it adds 30 to 75 MB. In a measured session with one small
+  download at a time (360p), Moombox itself took 20 to 60 MB, and both together
+  up to 120 MB.
 - When yt-dlp's own solver has to prepare a player, the helper takes 170 to
-  230 MB for some seconds, and longer on a small board.
+  230 MB for some seconds, and longer on a small board. Moombox also has it do
+  that once to check its own solver, after YouTube has refused a link.
 - When the helper ends, all of its memory goes with it.
 
 If you limit the memory of a container, give it
