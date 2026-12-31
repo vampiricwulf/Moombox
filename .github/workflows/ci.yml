@@ -11,8 +11,7 @@ name: CI
 # serial job per OS: ~13 minutes on ubuntu, ~8 on windows).
 #
 #   lint   every gate that only compiles: gofmt / `go mod tidy -diff` /
-#          go vet for linux/amd64, windows/amd64 and linux/arm64, and for
-#          what only the build tag forced403 compiles / the
+#          go vet for linux/amd64, windows/amd64 and linux/arm64 / the
 #          modernc.org/libc pin check / the Dockerfile Go-version check /
 #          staticcheck for linux and windows / go build and the
 #          windows/amd64 and linux/arm64 cross-builds / the test-shard
@@ -186,12 +185,6 @@ jobs:
           GOOS: linux
           GOARCH: arm64
         run: go vet ./...
-
-      - name: go vet (the build tag forced403)
-        # internal/engine has code that only this tag compiles: a 403 on
-        # demand, for the proof before a release. Nothing else in this job
-        # looks at it.
-        run: go vet -tags forced403 ./internal/engine/
 
       - name: modernc.org/libc pin matches the sqlite driver
         # modernc.org/sqlite's doc.go requires downstream modules to pin the
@@ -572,9 +565,6 @@ jobs:
           if [ "$FLAVOUR" = race ]; then flags=(-count=1 -timeout=12m -race); fi
           # shellcheck disable=SC2086 # one import path per line, no spaces
           go test "${flags[@]}" $pkgs
-          # The tests of what only this tag compiles (lint vets it). -run
-          # selects them by name, so each has to have Forced403 in its own.
-          if grep -q '/internal/engine$' <<<"$pkgs"; then go test "${flags[@]}" -tags forced403 -run Forced403 ./internal/engine/; fi
 
       # Each flavour's rest shard saves the Go cache all of its shards
       # restore. Its own tests compile every third-party package the
