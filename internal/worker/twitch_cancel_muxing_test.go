@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -112,12 +113,11 @@ func TestTwitchLiveCaptureStopNeverWritesMuxing(t *testing.T) {
 				if !errors.Is(err, ErrCancelled) || !errors.Is(err, context.Canceled) {
 					t.Errorf("a cancelled capture returned %v, want ErrCancelled with the context's error", err)
 				}
-				for i, s := range seq {
-					if s == database.StatusCancelled {
-						if rest := seq[i+1:]; len(rest) != 0 {
-							t.Errorf("after the Cancel the row was written %v (statuses %v)", rest, seq)
-						}
-						break
+				// A write that was on its way, the progress for one, can land after
+				// the Cancel. What counts is that the row stays Cancelled.
+				if i := slices.Index(seq, database.StatusCancelled); i >= 0 {
+					if other := slices.IndexFunc(seq[i:], func(s database.JobStatus) bool { return s != database.StatusCancelled }); other >= 0 {
+						t.Errorf("after the Cancel the row was written %s (statuses %v)", seq[i+other], seq)
 					}
 				}
 				if row.Status != database.StatusCancelled {

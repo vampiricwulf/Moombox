@@ -120,16 +120,19 @@ func TestOutermostRecovery(t *testing.T) {
 	}
 
 	t.Run("a gate that panics", func(t *testing.T) {
-		// A nil store makes interceptUpgrades' IP gate panic, as a gate bug
-		// would.
-		rec, recovered, log := serve(interceptUpgrades(nil, http.NotFoundHandler(), func(http.ResponseWriter, *http.Request) {}))
+		// The gate panics by itself. A real one handed a nil store would
+		// panic too, but through a memory fault, and a test must not raise
+		// one: Windows writes what it knows of a fault onto the stack of the
+		// goroutine that faulted, on some processors more than a small stack
+		// holds, and Go then ends the whole test program.
+		rec, recovered, log := serve(http.HandlerFunc(upgradeThatPanics))
 		if recovered != nil {
 			t.Fatalf("the panic escaped the wrapper: %v", recovered)
 		}
 		if rec.Code != http.StatusInternalServerError {
 			t.Errorf("status %d, want 500", rec.Code)
 		}
-		if !strings.Contains(log.line, "ipAllowedByNetworkAccess") && !strings.Contains(log.line, "EffectiveClientIP") {
+		if !strings.Contains(log.line, ".upgradeThatPanics") {
 			t.Errorf("the line must locate the gate that panicked: %s", log.line)
 		}
 	})
